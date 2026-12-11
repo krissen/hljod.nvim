@@ -124,6 +124,14 @@ function M.select_tracks(session, done)
       end
       local want_original = config.current.subs_original and vim.fn.filereadable(session.original_srt) == 1
       if (not revised_id or (want_original and not original_id)) and attempts < 30 then
+        -- Re-issue sub-add for the missing track(s): a sub-add that
+        -- raced the file load can be dropped by mpv without a trace.
+        if not revised_id then
+          send({ "sub-add", session.revised_srt, "auto" })
+        end
+        if want_original and not original_id then
+          send({ "sub-add", session.original_srt, "auto" })
+        end
         vim.defer_fn(try_select, 100)
         return
       end
