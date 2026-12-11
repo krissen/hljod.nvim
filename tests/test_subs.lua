@@ -137,6 +137,7 @@ local T = MiniTest.new_set({
       end
       local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/subs-' || true")
       MiniTest.expect.equality(vim.trim(leftovers), "")
+      MiniTest.expect.equality(vim.fn.getftype(player.socket_path_for(fixture_dir .. "/tone.mp3")), "")
     end,
   },
 })
@@ -227,6 +228,29 @@ T["non-monotonic edit at save leaves the previous revised srt untouched"] = func
   vim.cmd.write()
   local after = read_file(fixture_dir .. "/tone_korr.srt")
   MiniTest.expect.equality(after, before)
+end
+
+T["unparseable lines warn once per save with line numbers (D4)"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 6, -1, false, {
+    "a continuation line without a timestamp",
+    "[1:02.5]SPEAKER_00: no space after the bracket",
+  })
+  vim.cmd.write()
+  vim.notify = original_notify
+  local found = false
+  for _, message in ipairs(messages) do
+    if message:find("lines 7, 8", 1, true) then
+      found = true
+    end
+  end
+  MiniTest.expect.equality(found, true)
+  local generated = read_file(fixture_dir .. "/tone_korr.srt")
+  MiniTest.expect.equality(generated:find("continuation line", 1, true), nil)
 end
 
 return T

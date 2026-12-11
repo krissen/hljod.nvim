@@ -15,8 +15,12 @@ local function write_atomic(path, text)
   if not file then
     return false, "could not open " .. tmp
   end
-  file:write(text)
-  file:close()
+  local written, write_err = file:write(text)
+  local closed, close_err = file:close()
+  if not written or not closed then
+    os.remove(tmp)
+    return false, "could not write " .. tmp .. ": " .. tostring(write_err or close_err)
+  end
   local ok = os.rename(tmp, path)
   if not ok then
     os.remove(tmp)
@@ -39,6 +43,22 @@ end
 --- Generate the revised srt from buffer lines. Returns true on success.
 function M.write_revised(session, bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local unparsed = {}
+  for i, line in ipairs(lines) do
+    if line:match("%S") and not parser.parse_line(line) then
+      unparsed[#unparsed + 1] = i
+    end
+  end
+  if #unparsed > 0 then
+    notify(
+      "hljod: "
+        .. tostring(#unparsed)
+        .. " line(s) do not parse as segments (lines "
+        .. table.concat(unparsed, ", ")
+        .. "); skipped in revised srt",
+      vim.log.levels.WARN
+    )
+  end
   session.segments = parser.parse_lines(lines)
   local text, ok = parser.to_srt(lines, last_end_for(session))
   if not ok or not text then
@@ -94,6 +114,13 @@ function M.select_tracks(session, done)
             end
           end
         end
+      end
+      if err == "connection closed" or err == "mpv is not running" then
+        session.sub_ids = { revised = revised_id, original = original_id }
+        if done then
+          done()
+        end
+        return
       end
       if not revised_id and attempts < 10 then
         vim.defer_fn(try_select, 100)

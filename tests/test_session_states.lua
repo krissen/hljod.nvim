@@ -276,6 +276,7 @@ local T = MiniTest.new_set({
       end
       local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/states-' || true")
       MiniTest.expect.equality(vim.trim(leftovers), "")
+      MiniTest.expect.equality(vim.fn.getftype(player.socket_path_for(fixture_dir .. "/tone.mp3")), "")
     end,
   },
 })
@@ -434,6 +435,11 @@ T["after mpv death: every action fails via callback, never raises"] = function()
   )
   local pid = vim.fn.jobpid(session.job)
   MiniTest.expect.equality(pid > 0, true)
+  local notify_messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    notify_messages[#notify_messages + 1] = msg
+  end
   os.execute("kill -9 " .. pid)
   MiniTest.expect.equality(
     wait_until(function()
@@ -442,6 +448,16 @@ T["after mpv death: every action fails via callback, never raises"] = function()
     true
   )
   MiniTest.expect.equality(session.state, "dead")
+  local death_notified = wait_until(function()
+    for _, message in ipairs(notify_messages) do
+      if message:find("mpv exited", 1, true) then
+        return true
+      end
+    end
+    return false
+  end, 3000)
+  vim.notify = original_notify
+  MiniTest.expect.equality(death_notified, true)
   for _, action in ipairs(actions()) do
     expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
   end
@@ -496,6 +512,43 @@ T["failed connect: queued actions fail via callback, state dead"] = function()
     end, 5000),
     true
   )
+end
+
+T["stop of a never-started session leaves a foreign socket alone (D1)"] = function()
+  local socket_path = session.socket_path
+  MiniTest.expect.equality(session.owns_socket, false)
+  if vim.fn.getftype(socket_path) ~= "" then
+    vim.uv.fs_unlink(socket_path)
+  end
+  local server = vim.uv.new_pipe(false)
+  MiniTest.expect.equality(server:bind(socket_path), 0)
+  MiniTest.expect.equality(server:listen(128, function() end), 0)
+  local ok = pcall(player.stop, session)
+  MiniTest.expect.equality(ok, true)
+  MiniTest.expect.equality(vim.fn.getftype(socket_path) ~= "", true)
+  server:close()
+  vim.wait(300, function()
+    return false
+  end, 25)
+  if vim.fn.getftype(socket_path) ~= "" then
+    vim.uv.fs_unlink(socket_path)
+  end
+end
+
+T["detaching the last buffer without mpv removes session and band (D7)"] = function()
+  local waveform_mod = require("hljod.waveform")
+  hljod.setup({
+    window = false,
+    waveform_editor = true,
+    mpv_args_extra = { "--ao=null", "--vo=null" },
+    keys_preset = "terminal",
+  })
+  MiniTest.expect.equality(waveform_mod.open(session), true)
+  local win = session.wave_win
+  MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), true)
+  player.detach_buffer(bufnr)
+  MiniTest.expect.equality(hljod.get_session(bufnr), nil)
+  MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), false)
 end
 
 return T

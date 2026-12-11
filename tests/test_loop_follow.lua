@@ -158,6 +158,7 @@ local T = MiniTest.new_set({
       end
       local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/loop-' || true")
       MiniTest.expect.equality(vim.trim(leftovers), "")
+      MiniTest.expect.equality(vim.fn.getftype(player.socket_path_for(fixture_dir .. "/tone.mp3")), "")
     end,
   },
 })
@@ -209,6 +210,126 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   MiniTest.expect.equality(mini_diff_overlay(), false)
 end
 
+T["loop entry uses the fresh time-pos, not the last observed one (D3)"] = function()
+  seek_paused(47)
+  session.last_time_pos = 5 -- falsified observer value; must be ignored
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return done
+    end),
+    true
+  )
+  MiniTest.expect.equality(session.loop_a, 27)
+  MiniTest.expect.equality(session.loop_b, 57)
+end
+
+T["loop exit clears bounds and preserves position and pause (D3)"] = function()
+  seek_paused(47)
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return (session.last_time_pos or 0) >= 33
+    end),
+    true
+  )
+  player.set_pause(session, true)
+  vim.wait(300, function()
+    return false
+  end, 25)
+  local pos_before = session.last_time_pos
+  local off_done = false
+  player.toggle_loop(bufnr, function()
+    off_done = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return off_done
+    end),
+    true
+  )
+  MiniTest.expect.equality(session.loop_on, false)
+  MiniTest.expect.equality(
+    wait_property(session, "ab-loop-a", function(data)
+      return data == "no"
+    end),
+    true
+  )
+  MiniTest.expect.equality(
+    wait_property(session, "ab-loop-b", function(data)
+      return data == "no"
+    end),
+    true
+  )
+  MiniTest.expect.equality(
+    wait_property(session, "pause", function(data)
+      return data == true
+    end),
+    true
+  )
+  MiniTest.expect.equality(
+    wait_property(session, "time-pos", function(data)
+      return type(data) == "number" and data >= pos_before - 0.5 and data < pos_before + 3
+    end),
+    true
+  )
+end
+
+T["cursor follow is suspended while looping (D3)"] = function()
+  MiniTest.expect.equality(player.toggle_follow(bufnr), true)
+  seek_paused(47)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 5)
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end)
+  -- Entry seeked back to 27 and plays; park the cursor on line 1 and
+  -- watch the heard line cross into line 4 (30 s) a few seconds later.
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.current_lnum == 4
+    end),
+    true
+  )
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 1)
+  player.toggle_follow(bufnr)
+end
+
+T["loop entry and shift clamp at the end of the file (D3)"] = function()
+  seek_paused(115)
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end)
+  MiniTest.expect.equality(session.loop_a, 95)
+  MiniTest.expect.equality(session.loop_b, 120)
+  local shifted = false
+  player.shift_loop(bufnr, 1, function()
+    shifted = true
+  end)
+  wait_until(function()
+    return shifted
+  end)
+  MiniTest.expect.equality(session.loop_a, 95)
+  MiniTest.expect.equality(session.loop_b, 120)
+end
+
 T["loop toggle near start clamps the span at zero"] = function()
   seek_paused(5)
   local done = false
@@ -250,6 +371,11 @@ T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
   MiniTest.expect.equality(near(session.loop_a, 60, 0.01), true)
   MiniTest.expect.equality(near(session.loop_b, 90, 0.01), true)
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 7)
+  -- D9: turning the overlay off by hand must survive a shift.
+  local mini_diff = package.loaded["mini.diff"]
+  MiniTest.expect.equality(mini_diff_overlay(), true)
+  mini_diff.toggle_overlay(bufnr)
+  MiniTest.expect.equality(mini_diff_overlay(), false)
 
   shifted = false
   player.shift_loop(bufnr, -1, function()
@@ -263,6 +389,7 @@ T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
   )
   MiniTest.expect.equality(near(session.loop_a, 30, 0.01), true)
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 4)
+  MiniTest.expect.equality(mini_diff_overlay(), false)
 
   local off_done = false
   player.toggle_loop(bufnr, function()

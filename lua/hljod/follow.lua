@@ -69,6 +69,9 @@ function M.on_time_pos(session)
   local lnum = entry and entry.lnum or nil
   local changed = lnum ~= session.current_lnum
   session.current_lnum = lnum
+  if not changed then
+    return false
+  end
   for bufnr in pairs(session.buffers) do
     if vim.api.nvim_buf_is_valid(bufnr) then
       local ns = M.namespace()

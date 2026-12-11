@@ -128,6 +128,7 @@ local function new_session(paths)
     job = nil,
     proc_dead = true,
     ipc = ipc_module.new(),
+    owns_socket = false,
     state = "idle",
     command_queue = {},
     not_running_warned = false,
@@ -180,20 +181,6 @@ function M.attach_buffer(bufnr, audio_override)
   return session
 end
 
-function M.detach_buffer(bufnr)
-  local session = M.get_session_for_buffer(bufnr)
-  vim.b[bufnr].hljod_audio_key = nil
-  if not session then
-    return
-  end
-  session.buffers[bufnr] = nil
-  if next(session.buffers) == nil and session.job then
-    M.stop(session)
-  else
-    session.buffers[bufnr] = nil
-  end
-end
-
 local function mpv_args(session)
   local cfg = config.current
   local args = {
@@ -232,11 +219,31 @@ local function cleanup_session(session)
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
-  if vim.fn.filereadable(session.socket_path) == 1 or vim.fn.getftype(session.socket_path) ~= "" then
-    vim.uv.fs_unlink(session.socket_path)
+  if session.owns_socket then
+    session.owns_socket = false
+    if vim.fn.filereadable(session.socket_path) == 1 or vim.fn.getftype(session.socket_path) ~= "" then
+      vim.uv.fs_unlink(session.socket_path)
+    end
   end
   if M.sessions[session.key] == session then
     M.sessions[session.key] = nil
+  end
+end
+
+function M.detach_buffer(bufnr)
+  local session = M.get_session_for_buffer(bufnr)
+  vim.b[bufnr].hljod_audio_key = nil
+  if not session then
+    return
+  end
+  session.buffers[bufnr] = nil
+  if next(session.buffers) == nil then
+    waveform.close(session)
+    if session.job then
+      M.stop(session)
+    else
+      cleanup_session(session)
+    end
   end
 end
 
@@ -262,6 +269,7 @@ end
 local function launch(session)
   local args = mpv_args(session)
   set_state(session, "connecting")
+  session.stop_requested = false
   session.proc_dead = false
   session.job = vim.fn.jobstart(args, {
     on_stdout = function(_, data)
@@ -284,13 +292,27 @@ local function launch(session)
         end
       end
     end,
-    on_exit = function()
+    on_exit = function(_, code)
       vim.schedule(function()
         session.ipc:close()
+        if not session.stop_requested then
+          local tail_lines = {}
+          for i = math.max(1, #session.log_tail - 2), #session.log_tail do
+            tail_lines[#tail_lines + 1] = session.log_tail[i]
+          end
+          local tail = table.concat(tail_lines, " | ")
+          notify(
+            "hljod: mpv exited (code " .. tostring(code) .. ")" .. (tail ~= "" and ": " .. tail or ""),
+            vim.log.levels.ERROR
+          )
+        end
         cleanup_session(session)
       end)
     end,
   })
+  if session.job > 0 then
+    session.owns_socket = true
+  end
   if session.job <= 0 then
     session.proc_dead = true
     set_state(session, "dead")
@@ -357,10 +379,7 @@ function M.start(bufnr)
     end
     if connectable then
       set_state(session, "dead")
-      local type_ = vim.fn.getftype(socket_path)
-      if type_ ~= "" then
-        notify("mpv socket already in use: " .. socket_path, vim.log.levels.ERROR)
-      end
+      notify("mpv socket already in use: " .. socket_path, vim.log.levels.ERROR)
       return
     end
     if vim.fn.getftype(socket_path) ~= "" then
@@ -392,6 +411,7 @@ function M.stop(session_or_bufnr)
     return
   end
   local was_connected = session.state == "connected"
+  session.stop_requested = true
   set_state(session, "stopped")
   local client = session.ipc
   local job = session.job
@@ -577,18 +597,14 @@ function M.toggle_loop(bufnr, cb)
   end
   local cfg = config.current
   M.get_property(session, "time-pos", function(err, data)
-    if err == NOT_RUNNING_ERR then
+    if err or type(data) ~= "number" then
+      notify("hljod: no playback position; loop not engaged", vim.log.levels.WARN)
       if cb then
-        cb(err)
+        cb(err or "no position")
       end
       return
     end
-    local pos = nil
-    if not err and type(data) == "number" then
-      pos = data
-    else
-      pos = session.last_time_pos
-    end
+    local pos = data
 
     if session.loop_on then
       session.loop_on = false
@@ -607,19 +623,6 @@ function M.toggle_loop(bufnr, cb)
         end
       end)
       return
-    end
-
-    if pos == nil then
-      local segment = M.segment_for_line(session, vim.api.nvim_win_get_cursor(0)[1])
-      if segment then
-        pos = segment.start
-      else
-        notify("hljod: no playback position yet", vim.log.levels.WARN)
-        if cb then
-          cb("no position")
-        end
-        return
-      end
     end
 
     local function proceed(duration)
@@ -698,7 +701,7 @@ function M.shift_loop(bufnr, direction, cb)
   session.loop_a, session.loop_b = new_a, new_b
   local entry = parser.line_for_time(session.time_table, new_a)
   move_cursor_to_entry(bufnr, session, entry, false)
-  diff.set_overlay(session, bufnr, true)
+  -- Shifting leaves the overlay exactly as the user left it (D9).
   set_loop_bounds(session, new_a, new_b, function()
     dispatch(session, { "seek", new_a, "absolute+exact" }, function()
       M.set_property(session, "pause", false, function(err)

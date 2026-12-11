@@ -1,4 +1,5 @@
 local waveform = require("hljod.waveform")
+local config = require("hljod.config")
 
 local T = MiniTest.new_set()
 
@@ -84,6 +85,38 @@ T["render one row maps silence to the lowest block"] = function()
   MiniTest.expect.equality(rendered.waveform[1], "▁▁▁▁")
   MiniTest.expect.equality(rendered.span, nil)
   MiniTest.expect.equality(rendered.time, nil)
+end
+
+T["render does not leak the next column's bucket (D10)"] = function()
+  local rendered = waveform.render({ 0, 100, 0, 100 }, 100, {
+    width = 4,
+    rows = 1,
+    span_rows = 0,
+    time_rows = 0,
+    view_start = 0,
+    view_seconds = 4,
+    bucket_seconds = 1,
+  })
+  MiniTest.expect.equality(rendered.waveform[1], "▁█▁█")
+end
+
+T["compute_peaks finishes after stdout EOF with all buckets (D6)"] = function()
+  config.setup({})
+  local done = false
+  local peaks, peak_max, err = nil, nil, "pending"
+  waveform.compute_peaks("tests/fixtures/samtal/samtal.mp3", function(p, m, e)
+    peaks, peak_max, err = p, m, e
+    done = true
+  end)
+  MiniTest.expect.equality(
+    vim.wait(15000, function()
+      return done
+    end, 50),
+    true
+  )
+  MiniTest.expect.equality(err, nil)
+  MiniTest.expect.equality(#peaks >= 625 and #peaks <= 635, true)
+  MiniTest.expect.equality(peak_max > 0, true)
 end
 
 return T

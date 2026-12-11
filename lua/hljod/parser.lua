@@ -73,9 +73,9 @@ end
 -- SRT generation lives here too (used from step 5 on); keep it pure.
 
 local function format_srt_time(seconds)
-  local cs = math.floor(seconds * 1000 + 0.5)
-  local ms = cs % 1000
-  local total_s = math.floor(cs / 1000)
+  local total_ms = math.floor(seconds * 1000 + 0.5)
+  local ms = total_ms % 1000
+  local total_s = math.floor(total_ms / 1000)
   local s = total_s % 60
   local total_m = math.floor(total_s / 60)
   local m = total_m % 60

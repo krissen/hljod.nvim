@@ -42,7 +42,7 @@ function Ipc:_fail_pending(message)
   end
 end
 
-function Ipc:_handle_close(from_reader)
+function Ipc:_handle_close()
   if self.closed then
     return
   end
@@ -73,7 +73,6 @@ function Ipc:_handle_close(from_reader)
     local on_close = self.on_close
     vim.schedule(on_close)
   end
-  local _ = from_reader
 end
 
 function Ipc:_process_line(line)
@@ -102,13 +101,13 @@ function Ipc:_start_reading()
   self.pipe:read_start(function(err, data)
     if err then
       vim.schedule(function()
-        self:_handle_close(true)
+        self:_handle_close()
       end)
       return
     end
     if data == nil then
       vim.schedule(function()
-        self:_handle_close(true)
+        self:_handle_close()
       end)
       return
     end
@@ -201,7 +200,7 @@ function Ipc:_try_connect(path, callbacks, delays)
         if callbacks.on_error then
           invoke(callbacks.on_error, "could not connect to mpv socket " .. path .. ": " .. tostring(err))
         end
-        self:_handle_close(false)
+        self:_handle_close()
         return
       end
       local timer = vim.uv.new_timer()
@@ -247,7 +246,7 @@ function Ipc:unobserve(id)
 end
 
 function Ipc:close()
-  self:_handle_close(false)
+  self:_handle_close()
 end
 
 -- Probe whether something accepts connections on path (stale-socket check).

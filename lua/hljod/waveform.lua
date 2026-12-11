@@ -79,18 +79,33 @@ function M.compute_peaks(audio_path, on_done)
   local stdout = vim.uv.new_pipe(false)
   local stderr = vim.uv.new_pipe(false)
   local stderr_tail = {}
-  local handle
-  local function finish(code)
+  local handle = nil
+  local exit_code = nil
+  local stdout_eof = false
+  local finished = false
+  -- Finish only after BOTH process exit and stdout EOF: libuv does not
+  -- guarantee EOF (final chunk) has been delivered when exit fires (D6).
+  local function finish()
+    if finished or exit_code == nil or not stdout_eof then
+      return
+    end
+    finished = true
     if handle then
       handle:close()
       handle = nil
     end
+    pcall(function()
+      stdout:close()
+    end)
+    pcall(function()
+      stderr:close()
+    end)
     local peaks, peak_max = bucketizer:finish()
     vim.schedule(function()
-      if code == 0 and #peaks > 0 then
+      if exit_code == 0 and #peaks > 0 then
         on_done(peaks, peak_max, nil)
       else
-        on_done(nil, nil, "ffmpeg peaks failed (" .. tostring(code) .. "): " .. table.concat(stderr_tail, " | "))
+        on_done(nil, nil, "ffmpeg peaks failed (" .. tostring(exit_code) .. "): " .. table.concat(stderr_tail, " | "))
       end
     end)
   end
@@ -98,7 +113,8 @@ function M.compute_peaks(audio_path, on_done)
     args = { "-v", "error", "-i", audio_path, "-f", "s16le", "-ac", "1", "-ar", tostring(SAMPLE_RATE), "-" },
     stdio = { nil, stdout, stderr },
   }, function(code)
-    finish(code)
+    exit_code = code
+    finish()
   end)
   if not handle then
     vim.schedule(function()
@@ -108,7 +124,12 @@ function M.compute_peaks(audio_path, on_done)
   end
   stdout:read_start(function(_, data)
     if data then
-      bucketizer:feed(data)
+      if not finished then
+        bucketizer:feed(data)
+      end
+    else
+      stdout_eof = true
+      finish()
     end
   end)
   stderr:read_start(function(_, data)
@@ -201,7 +222,7 @@ function M.render(peaks, peak_max, opts)
     local t0 = opts.view_start + (column / width) * opts.view_seconds
     local t1 = opts.view_start + ((column + 1) / width) * opts.view_seconds
     local first_bucket = math.floor(t0 / opts.bucket_seconds) + 1
-    local last_bucket = math.max(first_bucket, math.floor(t1 / opts.bucket_seconds) + 1)
+    local last_bucket = math.max(first_bucket, math.ceil(t1 / opts.bucket_seconds))
     local value = 0
     if peaks and peak_max and peak_max > 0 then
       for bucket = first_bucket, last_bucket do
@@ -274,7 +295,7 @@ end
 
 -- Window management (one band window per session).
 
-local function band_lines(session)
+local function effective_view(session)
   local cfg = config.current
   local width = 80
   if session.wave_win and vim.api.nvim_win_is_valid(session.wave_win) then
@@ -295,6 +316,12 @@ local function band_lines(session)
   if duration and view_start + view_seconds > duration then
     view_start = math.max(0, duration - view_seconds)
   end
+  return view_start, view_seconds, width
+end
+
+local function band_lines(session)
+  local cfg = config.current
+  local view_start, view_seconds, width = effective_view(session)
   session.wave_view_start = view_start
   session.wave_view_seconds = view_seconds
   local rendered = M.render(session.peaks, session.peak_max, {
@@ -346,7 +373,9 @@ function M.update(session)
     end
   end
 
-  local lines, view_start, view_seconds, width = band_lines(session)
+  -- Cache guard BEFORE rendering: most time-pos events keep the same
+  -- position column, view and loop bounds, so there is nothing to do.
+  local view_start, view_seconds, width = effective_view(session)
   local pos_col = nil
   if pos ~= nil then
     pos_col = M.column_for_time(pos, view_start, view_seconds, width)
@@ -356,14 +385,20 @@ function M.update(session)
     and session.wave_last_view_start == view_start
     and session.wave_last_width == width
     and session.wave_last_loop_a == session.loop_a
+    and session.wave_last_loop_b == session.loop_b
+    and session.wave_last_duration == session.duration
     and session.peaks == session.wave_rendered_peaks
   then
     return true
   end
+
+  local lines = band_lines(session)
   session.wave_last_col = pos_col
   session.wave_last_view_start = view_start
   session.wave_last_width = width
   session.wave_last_loop_a = session.loop_a
+  session.wave_last_loop_b = session.loop_b
+  session.wave_last_duration = session.duration
   session.wave_rendered_peaks = session.peaks
 
   vim.bo[session.wave_buf].modifiable = true

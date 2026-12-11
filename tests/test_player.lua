@@ -137,6 +137,7 @@ local T = MiniTest.new_set({
       end
       local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/player-' || true")
       MiniTest.expect.equality(vim.trim(leftovers), "")
+      MiniTest.expect.equality(vim.fn.getftype(player.socket_path_for(fixture_dir .. "/tone.mp3")), "")
     end,
   },
 })
