@@ -345,7 +345,7 @@ local function launch(session)
         -- Direct client send: this fetch is what opens the player
         -- queue, so it must not queue behind itself.
         client:send({ "get_property", "duration" }, function(err, data)
-          if (err or type(data) ~= "number") and duration_attempts < 20 and session.state == "connected" then
+          if (err or type(data) ~= "number") and duration_attempts < 50 and session.state == "connected" then
             vim.defer_fn(fetch_duration, 100)
             return
           end
