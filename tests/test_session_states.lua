@@ -623,4 +623,39 @@ T["connecting gate opens promptly after first time-pos (D4)"] = function()
   MiniTest.expect.equality(delta <= 2000, true)
 end
 
+T["stop followed by start restarts after the old mpv exits (H3)"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(wait_until(function()
+    session = hljod.get_session(bufnr)
+    return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
+  end, "connected before stop"), true)
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  player.stop(session)
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  local reconnected = wait_until(function()
+    local current = hljod.get_session(bufnr)
+    return current ~= nil and current.state == "connected" and current.last_time_pos ~= nil
+  end, "restarted after stop")
+  vim.notify = original_notify
+  MiniTest.expect.equality(reconnected, true)
+  for _, message in ipairs(messages) do
+    MiniTest.expect.equality(message:find("mpv is not running", 1, true), nil)
+  end
+  local procs = run_system("pgrep -f '[m]pv.*" .. fixture_dir .. "' || true")
+  local count = 0
+  for _ in procs:gmatch("%d+") do
+    count = count + 1
+  end
+  MiniTest.expect.equality(count, 1)
+  local restarted = hljod.get_session(bufnr)
+  player.stop(restarted)
+  MiniTest.expect.equality(wait_until(function()
+    return restarted.proc_dead
+  end, "restarted session stops"), true)
+end
+
 return T

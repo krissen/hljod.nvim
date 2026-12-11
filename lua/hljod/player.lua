@@ -95,7 +95,7 @@ local function dispatch(session, command, cb)
     session.command_queue[#session.command_queue + 1] = { command = command, cb = cb }
     return true
   end
-  if not session.not_running_warned then
+  if not session.not_running_warned and not session.stop_requested then
     session.not_running_warned = true
     notify("hljod: mpv is not running (start it with :HljodStart)", vim.log.levels.WARN)
   end
@@ -239,6 +239,15 @@ local function cleanup_session(session)
   if M.sessions[session.key] == session then
     M.sessions[session.key] = nil
   end
+  if session.restart_pending then
+    session.restart_pending = false
+    for buf in pairs(session.buffers) do
+      if vim.api.nvim_buf_is_valid(buf) then
+        M.start(buf)
+        break
+      end
+    end
+  end
 end
 
 function M.detach_buffer(bufnr)
@@ -284,6 +293,7 @@ end
 local function launch(session)
   local args = mpv_args(session)
   set_state(session, "connecting")
+  session.restart_pending = false
   session.stop_requested = false
   session.proc_dead = false
   session.job = vim.fn.jobstart(args, {
@@ -458,7 +468,15 @@ function M.start(bufnr)
   if not session then
     return false
   end
-  if session.job or session.state == "connecting" then
+  if session.state == "connecting" then
+    return true
+  end
+  if session.job then
+    if session.state == "stopped" then
+      -- Previous mpv still exiting: start again once it has died
+      -- (cleanup_session honours restart_pending).
+      session.restart_pending = true
+    end
     return true
   end
   if vim.fn.exepath("mpv") == "" then
@@ -475,6 +493,10 @@ function M.start(bufnr)
   local socket_path = session.socket_path
   ipc_module.probe(socket_path, function(connectable)
     if session.state == "stopped" then
+      return
+    end
+    if not vim.api.nvim_buf_is_valid(bufnr) then
+      set_state(session, "dead")
       return
     end
     if connectable then
@@ -511,6 +533,7 @@ function M.stop(session_or_bufnr)
     return
   end
   local was_connected = session.state == "connected"
+  session.restart_pending = false
   session.stop_requested = true
   set_state(session, "stopped")
   local client = session.ipc
