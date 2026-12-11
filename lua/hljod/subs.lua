@@ -1,0 +1,145 @@
+-- Revised subtitles generated from the korr buffer, and the two mpv
+-- subtitle tracks (revised primary, machine original secondary).
+local config = require("hljod.config")
+local parser = require("hljod.parser")
+
+local M = {}
+
+local function notify(message, level)
+  vim.notify(message, level or vim.log.levels.INFO, { title = "hljod" })
+end
+
+local function write_atomic(path, text)
+  local tmp = path .. ".tmp-" .. tostring(vim.fn.getpid())
+  local file = io.open(tmp, "w")
+  if not file then
+    return false, "could not open " .. tmp
+  end
+  file:write(text)
+  file:close()
+  local ok = os.rename(tmp, path)
+  if not ok then
+    os.remove(tmp)
+    return false, "could not rename " .. tmp .. " to " .. path
+  end
+  return true
+end
+
+local function last_end_for(session)
+  if session.duration then
+    return session.duration
+  end
+  local last = session.segments[#session.segments]
+  if last then
+    return last.start + config.current.srt_last_seconds
+  end
+  return nil
+end
+
+--- Generate the revised srt from buffer lines. Returns true on success.
+function M.write_revised(session, bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  session.segments = parser.parse_lines(lines)
+  local text, ok = parser.to_srt(lines, last_end_for(session))
+  if not ok or not text then
+    notify("hljod: segment times are not monotonic; revised srt not written", vim.log.levels.WARN)
+    return false
+  end
+  local wrote, err = write_atomic(session.revised_srt, text)
+  if not wrote then
+    notify("hljod: " .. tostring(err), vim.log.levels.ERROR)
+    return false
+  end
+  return true
+end
+
+--- BufWritePost handler: regenerate and reload the primary track in mpv.
+function M.on_buf_write(session, bufnr)
+  if not session then
+    return
+  end
+  if not M.write_revised(session, bufnr) then
+    return
+  end
+  if session.ipc and session.ipc.connected then
+    session.ipc:send({ "sub-reload" }, function(err)
+      if err then
+        notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
+      end
+    end)
+  end
+end
+
+local function canonical(path)
+  return vim.fn.fnamemodify(path, ":p")
+end
+
+--- Select the revised and original subtitle tracks by track-list id.
+--- (sub-add with "auto" alone selects nothing in mpv 0.42 headless.)
+function M.select_tracks(session, done)
+  local client = session.ipc
+  local attempts = 0
+  local function try_select()
+    attempts = attempts + 1
+    client:send({ "get_property", "track-list" }, function(err, tracks)
+      local revised_id, original_id = nil, nil
+      if not err and type(tracks) == "table" then
+        for _, track in ipairs(tracks) do
+          if track.type == "sub" and track["external-filename"] then
+            local path = canonical(track["external-filename"])
+            if path == canonical(session.revised_srt) then
+              revised_id = track.id
+            elseif path == canonical(session.original_srt) then
+              original_id = track.id
+            end
+          end
+        end
+      end
+      if not revised_id and attempts < 10 then
+        vim.defer_fn(try_select, 100)
+        return
+      end
+      session.sub_ids = { revised = revised_id, original = original_id }
+      local function finish()
+        if done then
+          done()
+        end
+      end
+      if not revised_id then
+        notify("hljod: revised subtitle track not found in mpv", vim.log.levels.WARN)
+        finish()
+        return
+      end
+      client:send({ "set_property", "sid", revised_id }, function()
+        if original_id then
+          client:send({ "set_property", "secondary-sid", original_id }, finish)
+        else
+          finish()
+        end
+      end)
+    end)
+  end
+  try_select()
+end
+
+--- Load revised (and optionally original) subtitles and select them.
+function M.load_tracks(session, done)
+  local client = session.ipc
+  if not client then
+    if done then
+      done()
+    end
+    return
+  end
+  client:send({ "sub-add", session.revised_srt, "auto" }, function()
+    if config.current.subs_original and vim.fn.filereadable(session.original_srt) == 1 then
+      client:send({ "sub-add", session.original_srt, "auto" }, function()
+        M.select_tracks(session, done)
+      end)
+    else
+      M.select_tracks(session, done)
+    end
+  end)
+end
+
+return M

@@ -2,6 +2,7 @@
 local config = require("hljod.config")
 local keys = require("hljod.keys")
 local player = require("hljod.player")
+local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
 
 local M = {}
@@ -69,6 +70,15 @@ local function attach_buffer(bufnr, audio_override)
     callback = function()
       if vim.api.nvim_buf_is_valid(bufnr) then
         player.rebuild_table(session, bufnr)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      if vim.api.nvim_buf_is_valid(bufnr) then
+        subs.on_buf_write(session, bufnr)
       end
     end,
   })

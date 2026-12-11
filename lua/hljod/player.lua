@@ -4,6 +4,7 @@ local diff = require("hljod.diff")
 local follow = require("hljod.follow")
 local ipc_module = require("hljod.ipc")
 local parser = require("hljod.parser")
+local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
 
 local M = {}
@@ -239,7 +240,14 @@ local function launch(session)
       M.get_property(session, "duration", function(err, data)
         if not err and type(data) == "number" then
           session.duration = data
+          for buf in pairs(session.buffers) do
+            if vim.api.nvim_buf_is_valid(buf) then
+              subs.write_revised(session, buf)
+              break
+            end
+          end
         end
+        subs.load_tracks(session)
       end)
     end,
     on_error = function(message)
@@ -284,6 +292,9 @@ function M.start(bufnr)
     end
     session.buffers[bufnr] = true
     vim.b[bufnr].hljod_audio_key = session.key
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      subs.write_revised(session, bufnr)
+    end
     launch(session)
   end)
   return true
