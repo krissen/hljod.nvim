@@ -121,23 +121,34 @@ end
 --- for use as the mini.diff reference text. Returns a list of lines.
 function M.srt_to_korr_lines(srt_text)
   local lines = {}
-  local block_start, block_text = nil, nil
+  local block_start_cs, block_text = nil, nil
   local function flush()
-    if block_start then
+    if block_start_cs then
       local text = table.concat(block_text, " ")
-      local minutes = math.floor(block_start / 60)
-      local seconds = block_start - minutes * 60
-      lines[#lines + 1] = string.format("[%02d:%05.2f] %s", minutes, seconds, text)
+      -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; korr lines
+      -- use "SPEAKER_01:". Normalize so overlay reference lines align.
+      local speaker, rest = text:match("^%[(SPEAKER_%d+)%]:(.*)$")
+      if speaker then
+        text = speaker .. ":" .. rest
+      end
+      -- Round to centiseconds with integer arithmetic: a 59.996 s cue
+      -- becomes 6000 cs and lands at [01:00.00], not [00:60.00] (H1).
+      -- (The korr files stamp the raw float times rounded to cs, so
+      -- this aligns overlay reference lines with the buffer.)
+      local minutes = math.floor(block_start_cs / 6000)
+      local sec_cs = block_start_cs % 6000
+      lines[#lines + 1] = string.format("[%02d:%02d.%02d] %s", minutes, math.floor(sec_cs / 100), sec_cs % 100, text)
     end
-    block_start, block_text = nil, nil
+    block_start_cs, block_text = nil, nil
   end
   for line in tostring(srt_text):gmatch("[^\n]+") do
     local h, m, s, ms = line:match("^(%d+):(%d+):(%d+),(%d+)")
     if h then
       flush()
-      block_start = tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s) + tonumber(ms) / 1000
+      local total_ms = ((tonumber(h) * 60 + tonumber(m)) * 60 + tonumber(s)) * 1000 + tonumber(ms)
+      block_start_cs = math.floor((total_ms + 5) / 10)
       block_text = {}
-    elseif block_start and line:match("%S") and not line:match("^%d+$") then
+    elseif block_start_cs and line:match("%S") and not line:match("^%d+$") then
       block_text[#block_text + 1] = line
     elseif line == "" then
       flush()

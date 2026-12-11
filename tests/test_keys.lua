@@ -33,10 +33,10 @@ T["neovide preset has no Alt combos and no Cmd+Shift+Space"] = function()
   end
 end
 
-T["default waveform band height is 4+1+1 rows and stays configurable"] = function()
+T["default waveform band height is 6+1+1 rows and stays configurable"] = function()
   config.setup({})
-  MiniTest.expect.equality(config.current.waveform_rows, 4)
-  MiniTest.expect.equality(config.waveform_height(), 6)
+  MiniTest.expect.equality(config.current.waveform_rows, 6)
+  MiniTest.expect.equality(config.waveform_height(), 8)
   config.setup({ waveform_rows = 2, waveform_span_rows = 0, waveform_time_rows = 1 })
   MiniTest.expect.equality(config.waveform_height(), 3)
   config.setup({})

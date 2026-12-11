@@ -67,4 +67,42 @@ T["build_time_table sorts by start but keeps buffer line numbers"] = function()
   MiniTest.expect.equality(parser.line_for_time(table_, 25).lnum, 1)
 end
 
+T["srt_to_korr_lines rounds centiseconds without minute overflow"] = function()
+  local lines = parser.srt_to_korr_lines(table.concat({
+    "1",
+    "00:00:59,996 --> 00:01:01,500",
+    "[SPEAKER_00]: hello",
+    "",
+  }, "\n"))
+  MiniTest.expect.equality(lines, { "[01:00.00] SPEAKER_00: hello" })
+end
+
+T["committed speech fixture parses and aligns with its srt"] = function()
+  local korr = vim.fn.readfile("tests/fixtures/samtal/samtal_korr.txt")
+  local segments = parser.parse_lines(korr)
+  MiniTest.expect.equality(#segments, 19)
+  local speakers = {}
+  for _, segment in ipairs(segments) do
+    speakers[segment.speaker] = true
+  end
+  MiniTest.expect.equality(speakers["SPEAKER_00"], true)
+  MiniTest.expect.equality(speakers["SPEAKER_01"], true)
+
+  local srt_file = io.open("tests/fixtures/samtal/samtal.srt", "r")
+  MiniTest.expect.equality(srt_file ~= nil, true)
+  local srt_text = srt_file:read("*a")
+  srt_file:close()
+  local ref_lines = parser.srt_to_korr_lines(srt_text)
+  MiniTest.expect.equality(#ref_lines, 19)
+  local same = 0
+  for i = 1, #korr do
+    if ref_lines[i] == korr[i] then
+      same = same + 1
+    end
+  end
+  -- 18 of 19 lines align exactly; the remaining one differs by a
+  -- single centisecond of rounding in the source timestamps.
+  MiniTest.expect.equality(same, 18)
+end
+
 return T

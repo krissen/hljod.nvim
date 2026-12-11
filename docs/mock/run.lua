@@ -5,11 +5,14 @@
 -- or from a terminal:
 --   nvim -l docs/mock/run.lua
 --
--- It generates speech-like test audio (sine bursts with pauses, never a
--- real recording) and an invented korr file plus machine transcript in
--- ./.grunt-tmp/mock/, opens the editor waveform layout on the plugin's
--- own code, starts playback, and engages loop mode (with the mini.diff
--- overlay) a few seconds in so the whole layout can be seen at work.
+-- It copies the committed speech fixture from tests/fixtures/samtal/
+-- (synthetic macOS `say` speech with two voices plus its real machine
+-- transcript; see that directory's meta.yaml -- no real recordings)
+-- into ./.grunt-tmp/mock/, opens the editor waveform layout on the
+-- plugin's own code with the machine transcript as the korr file,
+-- starts playback, and engages loop mode (with the mini.diff overlay)
+-- a few seconds in so the whole layout can be seen at work. Correct
+-- the machine errors yourself in the mock; each run resets the copy.
 --
 -- Smoke check (headless, exits by itself, prints MOCK_CHECK_OK):
 --   HLJOD_MOCK_CHECK=1 nvim --headless -u NONE -c "luafile docs/mock/run.lua"
@@ -37,70 +40,16 @@ end)
 
 local fixture_dir = root .. "/.grunt-tmp/mock"
 vim.fn.mkdir(fixture_dir, "p")
-local audio_path = fixture_dir .. "/mock.mp3"
-local korr_path = fixture_dir .. "/mock_korr.txt"
-local srt_path = fixture_dir .. "/mock.srt"
-
-if vim.fn.filereadable(audio_path) ~= 1 then
-  local command = "ffmpeg -y -v error -f lavfi -i 'sine=frequency=180:duration=72' "
-    .. "-af \"volume='if(lt(mod(t\\,8)\\,5)\\,0.85\\,0.08)':eval=frame\" "
-    .. "-c:a libmp3lame -b:a 128k -ar 44100 "
-    .. vim.fn.shellescape(audio_path)
-  local ok = os.execute(command)
-  if not ok or vim.fn.filereadable(audio_path) ~= 1 then
-    error("hljod mock: could not generate test audio with ffmpeg")
+local fixture_src = root .. "/tests/fixtures/samtal"
+local korr_path = fixture_dir .. "/samtal_korr.txt"
+for _, name in ipairs({ "samtal.mp3", "samtal_korr.txt", "samtal.srt" }) do
+  local ok = os.execute(
+    "cp " .. vim.fn.shellescape(fixture_src .. "/" .. name) .. " " .. vim.fn.shellescape(fixture_dir .. "/" .. name)
+  )
+  if not ok or vim.fn.filereadable(fixture_dir .. "/" .. name) ~= 1 then
+    error("hljod mock: could not copy fixture file " .. name .. " from " .. fixture_src)
   end
 end
-
-local starts = { 0, 6, 13, 21, 29, 37, 46, 55 }
-local korr_texts = {
-  "SPEAKER_00: ja, det var på tisdagen som vi fick beskedet om beslutet.",
-  "SPEAKER_01: och vem var det som ringde upp då, minns du det?",
-  "SPEAKER_00: det var Anna-Lena från kommunen, hon sa att beslutet gällde från första maj.",
-  "SPEAKER_01: mm, och ni hann inte överklaga det innan dess?",
-  "SPEAKER_00: nej, och det var därför vi samlades på torsdagskvällen i stället.",
-  "SPEAKER_01: vad sa hon om ersättningen till familjerna som berörs?",
-  "SPEAKER_00: att den skulle betalas ut i tre omgångar under året som kommer.",
-  "SPEAKER_01: och det accepterade ni utan några invändningar alls?",
-}
-local srt_texts = {
-  "SPEAKER_00: ja, det var på tisdagen som vi fick beskedet om beslutet.",
-  "SPEAKER_01: och vem var det som ringde upp då, minns du det?",
-  "SPEAKER_00: det var Anna-Lena från kommunen, hon sa att beslutet gällde från första maj.",
-  "SPEAKER_01: mm, och ni hann inte överklaga det innan dess?",
-  "SPEAKER_00: nej, och det var därför vi samlades på onsdagskvällen i stället.",
-  "SPEAKER_01: vad sa hon om ersättningen till familjerna som berörs?",
-  "SPEAKER_00: att den skulle betalas ut i en omgång under året som kommer.",
-  "SPEAKER_01: och det accepterade ni utan några invändningar alls?",
-}
-
-local function mmss(seconds)
-  return string.format("%02d:%05.2f", math.floor(seconds / 60), seconds % 60)
-end
-
-local function srt_time(seconds)
-  local ms = math.floor(seconds * 1000 + 0.5)
-  return string.format(
-    "%02d:%02d:%02d,%03d",
-    math.floor(ms / 3600000),
-    math.floor(ms / 60000) % 60,
-    math.floor(ms / 1000) % 60,
-    ms % 1000
-  )
-end
-
-local korr_lines = {}
-local srt_lines = {}
-for i, start in ipairs(starts) do
-  korr_lines[#korr_lines + 1] = string.format("[%s] %s", mmss(start), korr_texts[i])
-  local finish = starts[i + 1] or 72
-  srt_lines[#srt_lines + 1] = tostring(i)
-  srt_lines[#srt_lines + 1] = srt_time(start) .. " --> " .. srt_time(finish)
-  srt_lines[#srt_lines + 1] = srt_texts[i]
-  srt_lines[#srt_lines + 1] = ""
-end
-vim.fn.writefile(korr_lines, korr_path)
-vim.fn.writefile(srt_lines, srt_path)
 
 local check_mode = vim.env.HLJOD_MOCK_CHECK == "1"
 local silent = check_mode or vim.env.HLJOD_MOCK_SILENT == "1"

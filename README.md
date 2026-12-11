@@ -44,7 +44,7 @@ Open a proofreading file named `<clip>_korr.txt` (one segment per line: `[mm:ss.
 
 Start playback with `:HljodStart`, then proofread by ear: the heard line is highlighted, `play_pause` toggles playback, and pressing the loop key while something sounds wrong seeks back N seconds (default 20), loops M seconds (default 30), puts your cursor on the heard line, and turns on the mini.diff overlay against the machine transcript so corrections compare word by word; press it again to return to continuous listening. Shift the loop span when a passage is checked. Saving the buffer regenerates the revised subtitle and reloads it in mpv. Stop with `:HljodStop`.
 
-The editor waveform is a thin band (default 6 rows: 4 waveform rows with 32 stacked levels, 1 loop-span row, 1 time row) opened above the korr buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
+The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the korr buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
 Commands: `:HljodStart`, `:HljodStop`, `:HljodAttach [audio]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`.
 
@@ -76,7 +76,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `audio_exts` | `{ ".mp3", ".wav", ".m4a", ".flac" }` | extensions tried for the audio file |
 | `window` | `false` | mpv's own window (showwaves + rendered subtitles) |
 | `waveform_editor` | `true` | editor waveform band above the korr buffer |
-| `waveform_rows` | `4` | waveform rows (8 block levels each, 32 by default) |
+| `waveform_rows` | `6` | waveform rows (8 block levels each, 48 by default) |
 | `waveform_span_rows` | `1` | loop-span marker rows (0 hides) |
 | `waveform_time_rows` | `1` | time/position label rows (0 hides) |
 | `waveform_view_seconds` | `120` | visible waveform window length |
@@ -100,7 +100,7 @@ Example — a taller waveform band with a wider view:
 
 ```lua
 require("hljod").setup({
-  waveform_rows = 6,
+  waveform_rows = 8,
   waveform_view_seconds = 180,
   loop_back_seconds = 15,
 })
