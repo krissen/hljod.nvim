@@ -89,6 +89,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `waveform_bucket_seconds` | `0.1` | peak bucket size when computing peaks |
 | `waveform_pos_hl` / `waveform_loop_hl` | `"CursorLine"` / `"Visual"` | highlight groups for position and loop span |
 | `hl_group` | `"CursorLine"` | highlight for the currently heard line |
+| `loop_mark` | `"sign"` | loop span marking in the korr buffer: `"sign"` (gutter only), `"line"`, `"both"` or `"none"` |
 | `loop_back_seconds` | `20` | N: seconds back when loop mode engages |
 | `loop_seconds` | `30` | M: loop span length |
 | `loop_shift_seconds` | `nil` (= M) | step for shifting the span |

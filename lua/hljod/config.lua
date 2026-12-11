@@ -15,6 +15,7 @@ M.defaults = {
   mpv_args_extra = {},
   hl_group = "CursorLine",
   loop_range_hl = "HljodLoopLine",
+  loop_mark = "sign",
   loop_back_seconds = 20,
   loop_seconds = 30,
   loop_shift_seconds = nil,
@@ -43,6 +44,14 @@ local function validate(config)
   end
   if type(config.window) ~= "boolean" then
     fail("window must be a boolean")
+  end
+  if
+    config.loop_mark ~= "sign"
+    and config.loop_mark ~= "line"
+    and config.loop_mark ~= "both"
+    and config.loop_mark ~= "none"
+  then
+    fail('loop_mark must be "sign", "line", "both" or "none"')
   end
   if type(config.waveform_editor) ~= "boolean" then
     fail("waveform_editor must be a boolean")

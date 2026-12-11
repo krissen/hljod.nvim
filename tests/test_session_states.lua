@@ -616,19 +616,25 @@ T["connecting gate opens promptly after first time-pos (D4)"] = function()
     end
     return session.duration ~= nil
   end, "duration known")
-  MiniTest.expect.equality(wait_until(function()
-    return session.state == "connected"
-  end, "connected promptly after duration"), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.state == "connected"
+    end, "connected promptly after duration"),
+    true
+  )
   local delta = vim.uv.now() - t_duration
   MiniTest.expect.equality(delta <= 2000, true)
 end
 
 T["stop followed by start restarts after the old mpv exits (H3)"] = function()
   MiniTest.expect.equality(hljod.start(bufnr), true)
-  MiniTest.expect.equality(wait_until(function()
-    session = hljod.get_session(bufnr)
-    return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
-  end, "connected before stop"), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
+    end, "connected before stop"),
+    true
+  )
   local messages = {}
   local original_notify = vim.notify
   vim.notify = function(msg)
@@ -653,9 +659,12 @@ T["stop followed by start restarts after the old mpv exits (H3)"] = function()
   MiniTest.expect.equality(count, 1)
   local restarted = hljod.get_session(bufnr)
   player.stop(restarted)
-  MiniTest.expect.equality(wait_until(function()
-    return restarted.proc_dead
-  end, "restarted session stops"), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return restarted.proc_dead
+    end, "restarted session stops"),
+    true
+  )
 end
 
 return T

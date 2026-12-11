@@ -521,9 +521,12 @@ T["continuation lines are marked together with their segment"] = function()
   player.toggle_loop(bufnr, function()
     done = true
   end)
-  MiniTest.expect.equality(wait_until(function()
-    return done
-  end), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return done
+    end),
+    true
+  )
   MiniTest.expect.equality(loop_mark_rows(), { 0, 1, 2, 3 })
   local off = false
   player.toggle_loop(bufnr, function()
@@ -583,16 +586,22 @@ T["loop exit from playing stays playing (H5)"] = function()
   wait_until(function()
     return done
   end)
-  MiniTest.expect.equality(wait_until(function()
-    return (session.last_time_pos or 0) >= 33
-  end), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return (session.last_time_pos or 0) >= 33
+    end),
+    true
+  )
   local off_done = false
   player.toggle_loop(bufnr, function()
     off_done = true
   end)
-  MiniTest.expect.equality(wait_until(function()
-    return off_done
-  end), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return off_done
+    end),
+    true
+  )
   MiniTest.expect.equality(session.loop_on, false)
   MiniTest.expect.equality(
     wait_property(session, "pause", function(data)
@@ -601,6 +610,54 @@ T["loop exit from playing stays playing (H5)"] = function()
     true
   )
   player.set_pause(session, true)
+end
+
+T["loop_mark modes sign/line/both/none (K1)"] = function()
+  local config = require("hljod.config")
+  local buf = vim.api.nvim_create_buf(false, true)
+  local lines = {
+    "[00:03.50] SPEAKER_00: late first",
+    "[00:10.00] SPEAKER_00: second",
+    "[00:20.00] SPEAKER_01: third",
+    "[00:40.00] SPEAKER_01: fourth",
+  }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  local segments = parser.parse_lines(lines)
+  local fake_session = {
+    buffers = { [buf] = true },
+    segments = segments,
+    time_table = parser.build_time_table(segments),
+    loop_on = true,
+    loop_a = 0,
+    loop_b = 30,
+  }
+  local function marks()
+    return vim.api.nvim_buf_get_extmarks(buf, follow.loop_namespace(), 0, -1, { details = true })
+  end
+  config.setup({ loop_mark = "sign" })
+  follow.apply_loop_range(fake_session)
+  local sign_marks = marks()
+  MiniTest.expect.equality(#sign_marks, 3)
+  for _, mark in ipairs(sign_marks) do
+    MiniTest.expect.equality((mark[4].sign_text or ""):gsub("%s", ""), "▸")
+    MiniTest.expect.equality(mark[4].hl_group, nil)
+  end
+  config.setup({ loop_mark = "line" })
+  follow.apply_loop_range(fake_session)
+  local line_marks = marks()
+  MiniTest.expect.equality(#line_marks, 3)
+  for _, mark in ipairs(line_marks) do
+    MiniTest.expect.equality(mark[4].hl_group, config.current.loop_range_hl)
+    MiniTest.expect.equality(mark[4].sign_text, nil)
+  end
+  config.setup({ loop_mark = "both" })
+  follow.apply_loop_range(fake_session)
+  MiniTest.expect.equality(#marks(), 3)
+  MiniTest.expect.equality(marks()[1][4].hl_group, config.current.loop_range_hl)
+  config.setup({ loop_mark = "none" })
+  follow.apply_loop_range(fake_session)
+  MiniTest.expect.equality(#marks(), 0)
+  vim.cmd("bwipeout! " .. buf)
 end
 
 return T

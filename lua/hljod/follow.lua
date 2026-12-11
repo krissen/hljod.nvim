@@ -24,8 +24,9 @@ end
 
 local function ensure_loop_hl()
   local name = config.current.loop_range_hl
-  if name == "HljodLoopLine" and vim.fn.hlexists(name) == 0 then
-    vim.api.nvim_set_hl(0, name, { link = "Visual" })
+  if name == "HljodLoopLine" then
+    -- default=true: a user/colorscheme definition always wins.
+    pcall(vim.api.nvim_set_hl, 0, name, { link = "Visual", default = true })
   end
 end
 
@@ -47,16 +48,21 @@ function M.apply_loop_range(session)
             end
           end
         end
-        if first and last then
+        local mode = config.current.loop_mark
+        if first and last and mode ~= "none" then
           for lnum = first.lnum, last.lnum do
             local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ""
-            vim.api.nvim_buf_set_extmark(bufnr, M.loop_namespace(), lnum - 1, 0, {
-              end_line = lnum - 1,
-              end_col = #line,
-              hl_group = config.current.loop_range_hl,
-              sign_text = "▸",
-              sign_hl_group = config.current.loop_range_hl,
-            })
+            local opts = {}
+            if mode == "line" or mode == "both" then
+              opts.end_line = lnum - 1
+              opts.end_col = #line
+              opts.hl_group = config.current.loop_range_hl
+            end
+            if mode == "sign" or mode == "both" then
+              opts.sign_text = "▸"
+              opts.sign_hl_group = config.current.loop_range_hl
+            end
+            vim.api.nvim_buf_set_extmark(bufnr, M.loop_namespace(), lnum - 1, 0, opts)
           end
         end
       end
