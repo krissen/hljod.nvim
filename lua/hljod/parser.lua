@@ -25,6 +25,33 @@ function M.parse_line(line)
   }
 end
 
+local function known_speakers(lines)
+  local known = {}
+  for _, line in ipairs(lines) do
+    local segment = M.parse_line(line)
+    if segment and segment.speaker ~= "" then
+      known[segment.speaker] = true
+    end
+  end
+  return known
+end
+
+local function speaker_label_of(line, known)
+  local label, text = line:match("^([%a_][%w_]*):%s+(.+)$")
+  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
+    return label, text
+  end
+  return nil
+end
+
+local function empty_speaker_label(line, known)
+  local label = line:match("^([%a_][%w_]*):%s*$")
+  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
+    return label
+  end
+  return nil
+end
+
 --- Parse buffer lines into segments with 1-based line numbers.
 --- A segment is a timestamped line plus any following continuation
 --- lines (ORDER 12): a line starting with a speaker label switches
@@ -35,6 +62,7 @@ end
 --- before the first timestamped line are skipped here (orphans are
 --- reported by unparsed_lines for the D4 warning).
 function M.parse_lines(lines)
+  local known = known_speakers(lines)
   local segments = {}
   local current = nil
   for i, line in ipairs(lines) do
@@ -47,7 +75,7 @@ function M.parse_lines(lines)
       segments[#segments + 1] = segment
       current = segment
     elseif current and line:match("%S") then
-      local speaker, text = line:match("^(SPEAKER_%d+):%s+(.*)$")
+      local speaker, text = speaker_label_of(line, known)
       if speaker then
         current.parts[#current.parts + 1] = {
           lnum = i,
@@ -55,6 +83,8 @@ function M.parse_lines(lines)
           text = text,
           text_col0 = #line - #text,
         }
+      elseif empty_speaker_label(line, known) then
+        -- Warned via unparsed_lines; contributes no part (H4).
       else
         current.parts[#current.parts + 1] = {
           lnum = i,
@@ -73,12 +103,13 @@ end
 --- that start like a timestamp (`^%[%d`) but do not parse -- those are
 --- kept as continuation text, but never silently (D2).
 function M.unparsed_lines(lines)
+  local known = known_speakers(lines)
   local bad = {}
   local seen_segment = false
   for i, line in ipairs(lines) do
     if M.parse_line(line) then
       seen_segment = true
-    elseif line:match("%S") and (not seen_segment or line:match("^%[%d")) then
+    elseif line:match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known)) then
       bad[#bad + 1] = i
     end
   end

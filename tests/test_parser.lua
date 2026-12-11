@@ -200,4 +200,30 @@ T["overlay reference pairs cues to korr lines by time (A1 matrix)"] = function()
   MiniTest.expect.equality(nc, 1)
 end
 
+T["known speaker labels switch speakers, other colon text does not (H4)"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] Klara: hej",
+    "Oskar: Ja.",
+    "Hon sa: ja",
+    "[00:05.00] Oskar: next segment",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "Oskar")
+  MiniTest.expect.equality(segments[1].parts[3].speaker, "Oskar")
+  MiniTest.expect.equality(segments[1].parts[3].text, "Hon sa: ja")
+end
+
+T["speaker label needs a space after the colon and text after it (H4)"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_00: first",
+    "SPEAKER_01:Ja.",
+    "SPEAKER_01: ",
+    "[00:05.00] SPEAKER_01: second",
+  }
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments[1].parts, 2)
+  MiniTest.expect.equality(segments[1].parts[2].text, "SPEAKER_01:Ja.")
+  MiniTest.expect.equality(parser.unparsed_lines(lines), { 3 })
+end
+
 return T
