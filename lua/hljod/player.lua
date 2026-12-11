@@ -261,6 +261,9 @@ local function on_time_pos(session, data)
   session.last_time_pos = data
   follow.on_time_pos(session)
   waveform.update(session)
+  if session.duration ~= nil and session.finish_connect then
+    session.finish_connect()
+  end
 end
 
 function M.get_property(session, name, cb)
@@ -336,16 +339,35 @@ local function launch(session)
       client:observe(OBSERVE_TIME_POS_ID, "time-pos", function(data)
         on_time_pos(session, data)
       end)
-      -- The socket can come up before the file is loaded; retry the
-      -- duration read briefly instead of proceeding without it (the
-      -- revised srt's last segment end depends on it).
+      -- The socket can come up before the file is loaded. Fetch the
+      -- duration with retries (direct client send: this fetch is part
+      -- of opening the player queue, so it must not queue behind
+      -- itself), and only then -- once a first numeric time-pos has
+      -- also been observed, or after a generous fallback -- flip to
+      -- "connected" and flush the queue. That keeps seeks issued
+      -- while connecting from hitting a still-loading demuxer.
+      local function finish_connect()
+        if session.state ~= "connecting" then
+          return
+        end
+        set_state(session, "connected")
+        M.get_property(session, "speed", function(err_speed, data_speed)
+          if not err_speed and type(data_speed) == "number" then
+            session.speed_cache = data_speed
+          end
+          status.update(session)
+        end)
+        subs.load_tracks(session)
+      end
+      session.finish_connect = finish_connect
+      vim.defer_fn(function()
+        finish_connect()
+      end, 10000)
       local duration_attempts = 0
       local function fetch_duration()
         duration_attempts = duration_attempts + 1
-        -- Direct client send: this fetch is what opens the player
-        -- queue, so it must not queue behind itself.
         client:send({ "get_property", "duration" }, function(err, data)
-          if (err or type(data) ~= "number") and duration_attempts < 50 and session.state == "connected" then
+          if (err or type(data) ~= "number") and duration_attempts < 100 and session.state == "connecting" then
             vim.defer_fn(fetch_duration, 100)
             return
           end
@@ -357,20 +379,14 @@ local function launch(session)
                 break
               end
             end
-          end
-          -- "Connected" means the file is loaded: only now flush the
-          -- queued commands, so a seek issued while connecting cannot
-          -- hit an mpv that is still loading ("error running command").
-          if session.state == "connecting" then
-            set_state(session, "connected")
-          end
-          M.get_property(session, "speed", function(err_speed, data_speed)
-            if not err_speed and type(data_speed) == "number" then
-              session.speed_cache = data_speed
+            if session.last_time_pos ~= nil then
+              finish_connect()
             end
-            status.update(session)
-          end)
-          subs.load_tracks(session)
+            -- Otherwise on_time_pos completes the connection when
+            -- the first numeric time-pos arrives.
+          else
+            finish_connect()
+          end
         end)
       end
       fetch_duration()
