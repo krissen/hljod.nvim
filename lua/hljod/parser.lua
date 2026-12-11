@@ -83,9 +83,8 @@ function M.parse_lines(lines)
           text = text,
           text_col0 = #line - #text,
         }
-      elseif empty_speaker_label(line, known) then
-        -- Warned via unparsed_lines; contributes no part (H4).
-      else
+      elseif not empty_speaker_label(line, known) then
+        -- Empty speaker labels contribute no part (warned via unparsed_lines, H4).
         current.parts[#current.parts + 1] = {
           lnum = i,
           speaker = current.parts[#current.parts].speaker,
