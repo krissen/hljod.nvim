@@ -259,7 +259,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/states-' || true")
+      local leftovers = run_system("pgrep -f '[m]pv.*" .. fixture_dir .. "' || true")
       MiniTest.expect.equality(vim.trim(leftovers), "")
       MiniTest.expect.equality(vim.fn.getftype(player.socket_path_for(fixture_dir .. "/tone.mp3")), "")
     end,
@@ -325,7 +325,7 @@ T["connecting: actions queue in order and succeed on connect"] = function()
   MiniTest.expect.equality(results.speed.err, nil)
   MiniTest.expect.equality(results.pause_cycle.err, nil)
   MiniTest.expect.equality(session.state, "connected")
-  local procs = run_system("pgrep -f '[m]pv.*hljod-.*tests/states-' || true")
+  local procs = run_system("pgrep -f '[m]pv.*" .. fixture_dir .. "' || true")
   local proc_count = 0
   for _ in procs:gmatch("%d+") do
     proc_count = proc_count + 1

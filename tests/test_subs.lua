@@ -120,7 +120,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/subs-' || true")
+      local leftovers = run_system("pgrep -f '[m]pv.*" .. fixture_dir .. "' || true")
       MiniTest.expect.equality(vim.trim(leftovers), "")
       MiniTest.expect.equality(vim.fn.getftype(player.socket_path_for(fixture_dir .. "/tone.mp3")), "")
     end,
