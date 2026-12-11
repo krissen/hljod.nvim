@@ -2,6 +2,8 @@
 local config = require("hljod.config")
 local keys = require("hljod.keys")
 local player = require("hljod.player")
+local help = require("hljod.help")
+local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
 
@@ -51,6 +53,9 @@ local function actions_for(bufnr)
     follow_toggle = function()
       player.toggle_follow(bufnr)
     end,
+    help = function()
+      help.open()
+    end,
     stop = function()
       player.stop(bufnr)
     end,
@@ -85,6 +90,7 @@ local function attach_buffer(bufnr, audio_override)
   if config.current.waveform_editor and config.waveform_height() > 0 then
     waveform.open(session)
   end
+  status.update(session)
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group,
     buffer = bufnr,
@@ -148,6 +154,10 @@ function M.shift_loop(direction, bufnr, cb)
   player.shift_loop(bufnr or vim.api.nvim_get_current_buf(), direction, cb)
 end
 
+function M.help()
+  return help.open()
+end
+
 function M.toggle_follow(bufnr)
   return player.toggle_follow(bufnr or vim.api.nvim_get_current_buf())
 end
@@ -199,6 +209,9 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodLoopShiftBack", function()
     M.shift_loop(-1)
   end, { desc = "Shift loop span back" })
+  vim.api.nvim_create_user_command("HljodHelp", function()
+    M.help()
+  end, { desc = "Show hljod key help" })
   vim.api.nvim_create_user_command("HljodFollowToggle", function()
     M.toggle_follow()
   end, { desc = "Toggle cursor following the audio" })

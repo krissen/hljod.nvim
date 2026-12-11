@@ -14,6 +14,7 @@ M.defaults = {
   waveform_loop_hl = "Visual",
   mpv_args_extra = {},
   hl_group = "CursorLine",
+  loop_range_hl = "HljodLoopLine",
   loop_back_seconds = 20,
   loop_seconds = 30,
   loop_shift_seconds = nil,
@@ -23,7 +24,7 @@ M.defaults = {
   speed_max = 4.0,
   diff_overlay = true,
   subs_original = true,
-  keys_preset = nil,
+  keys_prefix = "'",
   keys = {},
   keys_modes = { "n" },
 }
@@ -77,8 +78,8 @@ local function validate(config)
   if type(config.speed_max) ~= "number" or config.speed_max < config.speed_min then
     fail("speed_max must be >= speed_min")
   end
-  if config.keys_preset ~= nil and config.keys_preset ~= "neovide" and config.keys_preset ~= "terminal" then
-    fail('keys_preset must be "neovide", "terminal" or nil')
+  if type(config.keys_prefix) ~= "string" or config.keys_prefix == "" then
+    fail("keys_prefix must be a non-empty string")
   end
   if type(config.keys) ~= "table" then
     fail("keys must be a table")
@@ -101,16 +102,6 @@ function M.waveform_height()
     return 0
   end
   return M.current.waveform_rows + M.current.waveform_span_rows + M.current.waveform_time_rows
-end
-
-function M.effective_keys_preset()
-  if M.current.keys_preset then
-    return M.current.keys_preset
-  end
-  if vim.g.neovide then
-    return "neovide"
-  end
-  return "terminal"
 end
 
 --- Resolve the full file layout for a korr buffer path.

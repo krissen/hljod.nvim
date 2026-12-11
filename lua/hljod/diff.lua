@@ -36,7 +36,23 @@ function M.ref_lines(session)
   end
   local text = file:read("*a")
   file:close()
-  session.ref_lines = parser.srt_to_korr_lines(text)
+  local lines = parser.srt_to_korr_lines(text)
+  -- Compare on text, not timestamps (ORDER 9 point 5): stamp each
+  -- reference line with the korr buffer's own timestamp for the same
+  -- segment, so centisecond rounding in the srt cannot fake a change.
+  local prefixes = {}
+  for _, line in ipairs(session.lines or {}) do
+    if parser.parse_line(line) then
+      prefixes[#prefixes + 1] = line:match("^%[[^%]]+%]")
+    end
+  end
+  for i, ref_line in ipairs(lines) do
+    local prefix = prefixes[i]
+    if prefix then
+      lines[i] = ref_line:gsub("^%[[^%]]+%]", prefix, 1)
+    end
+  end
+  session.ref_lines = lines
   return session.ref_lines
 end
 

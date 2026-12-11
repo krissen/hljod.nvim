@@ -105,4 +105,15 @@ T["committed speech fixture parses and aligns with its srt"] = function()
   MiniTest.expect.equality(same, 18)
 end
 
+T["diff reference lines carry korr timestamps (no false changes)"] = function()
+  local diff = require("hljod.diff")
+  local korr = vim.fn.readfile("tests/fixtures/samtal/samtal_korr.txt")
+  local session = {
+    original_srt = "tests/fixtures/samtal/samtal.srt",
+    lines = korr,
+  }
+  local ref_lines = diff.ref_lines(session)
+  MiniTest.expect.equality(ref_lines, korr)
+end
+
 return T

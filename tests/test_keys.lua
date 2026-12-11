@@ -1,36 +1,67 @@
--- Key table data and waveform band defaults (ORDER 6).
+-- Key table as data (single prefix scheme, ORDER 9) and waveform
+-- band defaults.
 
 local keys = require("hljod.keys")
 local config = require("hljod.config")
 
 local T = MiniTest.new_set()
 
-T["neovide preset uses Cmd+Return for pause and Cmd+Shift+Return for play-from-line"] = function()
-  local preset = keys.presets.neovide
-  MiniTest.expect.equality(preset.play_pause, "<D-CR>")
-  MiniTest.expect.equality(preset.play_from_line, "<D-S-CR>")
-  MiniTest.expect.equality(preset.play_from_start, "<D-S-R>")
-  MiniTest.expect.equality(preset.seek_back_3, "<D-S-Left>")
-  MiniTest.expect.equality(preset.seek_forward_3, "<D-S-Right>")
-  MiniTest.expect.equality(preset.speed_70, "<D-S-7>")
-  MiniTest.expect.equality(preset.speed_100, "<D-S-0>")
-  MiniTest.expect.equality(preset.speed_140, "<D-S-8>")
-  MiniTest.expect.equality(preset.speed_step_up, "<D-S-+>")
-  MiniTest.expect.equality(preset.speed_step_down, "<D-S-->")
-  MiniTest.expect.equality(preset.loop_toggle, "<D-S-B>")
-  MiniTest.expect.equality(preset.loop_shift_back, "<D-S-H>")
-  MiniTest.expect.equality(preset.loop_shift_forward, "<D-S-L>")
-  MiniTest.expect.equality(preset.follow_toggle, "<D-S-F>")
+T["default prefix scheme: apostrophe prefix, memorable suffixes"] = function()
+  config.setup({})
+  local effective = keys.effective()
+  MiniTest.expect.equality(effective.play_pause, "'<Space>")
+  MiniTest.expect.equality(effective.play_from_line, "'<CR>")
+  MiniTest.expect.equality(effective.seek_back_3, "'h")
+  MiniTest.expect.equality(effective.seek_forward_3, "'l")
+  MiniTest.expect.equality(effective.loop_toggle, "'b")
+  MiniTest.expect.equality(effective.loop_shift_back, "'[")
+  MiniTest.expect.equality(effective.loop_shift_forward, "']")
+  MiniTest.expect.equality(effective.follow_toggle, "'f")
+  MiniTest.expect.equality(effective.speed_70, "'7")
+  MiniTest.expect.equality(effective.speed_100, "'0")
+  MiniTest.expect.equality(effective.speed_140, "'8")
+  MiniTest.expect.equality(effective.speed_step_up, "'+")
+  MiniTest.expect.equality(effective.speed_step_down, "'-")
+  MiniTest.expect.equality(effective.play_from_start, "'r")
+  MiniTest.expect.equality(effective.stop, "'s")
+  MiniTest.expect.equality(effective.help, "'?")
 end
 
-T["neovide preset has no Alt combos and no Cmd+Shift+Space"] = function()
-  for _, lhs in pairs(keys.presets.neovide) do
-    if type(lhs) == "string" then
-      MiniTest.expect.equality(lhs:find("<A-", 1, true), nil)
-      MiniTest.expect.equality(lhs:find("<M-", 1, true), nil)
-      MiniTest.expect.equality(lhs:find("Space", 1, true), nil)
-    end
+T["no Cmd or Alt combos in the default scheme"] = function()
+  config.setup({})
+  for _, lhs in pairs(keys.effective()) do
+    MiniTest.expect.equality(lhs:find("<D-", 1, true), nil)
+    MiniTest.expect.equality(lhs:find("<A-", 1, true), nil)
+    MiniTest.expect.equality(lhs:find("<M-", 1, true), nil)
   end
+end
+
+T["every action has a description for which-key and help"] = function()
+  for action in pairs(keys.suffixes) do
+    MiniTest.expect.equality(type(keys.descriptions[action]), "string")
+  end
+end
+
+T["prefix is configurable"] = function()
+  config.setup({ keys_prefix = "<leader>j" })
+  MiniTest.expect.equality(keys.effective().play_pause, "<leader>j<Space>")
+  MiniTest.expect.equality(keys.effective().loop_toggle, "<leader>jb")
+  config.setup({})
+end
+
+T["help window lists the whole table and closes with q"] = function()
+  local hljod = require("hljod")
+  hljod.setup({})
+  local win = hljod.help()
+  MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), true)
+  local buf = vim.api.nvim_win_get_buf(win)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local joined = table.concat(lines, "\n")
+  MiniTest.expect.equality(joined:find("play/pause", 1, true) ~= nil, true)
+  MiniTest.expect.equality(joined:find("'<Space>", 1, true) ~= nil, true)
+  local qmap = vim.fn.maparg("q", "n", false, true)
+  MiniTest.expect.equality(pcall(qmap.callback), true)
+  MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), false)
 end
 
 T["default waveform band height is 6+1+1 rows and stays configurable"] = function()

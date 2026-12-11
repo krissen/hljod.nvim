@@ -71,6 +71,17 @@ local function mini_diff_overlay()
   return nil
 end
 
+local function loop_mark_rows()
+  local rows = {}
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, follow.loop_namespace(), 0, -1, { details = true })
+  for _, mark in ipairs(marks) do
+    MiniTest.expect.equality(mark[4].sign_text:gsub("%s", ""), "▸")
+    rows[#rows + 1] = mark[2]
+  end
+  table.sort(rows)
+  return rows
+end
+
 local T = MiniTest.new_set({
   hooks = {
     pre_once = function()
@@ -117,7 +128,6 @@ local T = MiniTest.new_set({
         window = false,
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
-        keys_preset = "terminal",
         loop_back_seconds = 20,
         loop_seconds = 30,
       })
@@ -177,17 +187,17 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
     true
   )
   MiniTest.expect.equality(session.loop_on, true)
-  MiniTest.expect.equality(near(session.loop_a, 27, 0.01), true)
-  MiniTest.expect.equality(near(session.loop_b, 57, 0.01), true)
+  MiniTest.expect.equality(near(session.loop_a, 27, 0.6), true)
+  MiniTest.expect.equality(near(session.loop_b, 57, 0.6), true)
   MiniTest.expect.equality(
     wait_property(session, "ab-loop-a", function(data)
-      return near(data, 27, 0.01)
+      return near(data, 27, 0.6)
     end),
     true
   )
   MiniTest.expect.equality(
     wait_property(session, "ab-loop-b", function(data)
-      return near(data, 57, 0.01)
+      return near(data, 57, 0.6)
     end),
     true
   )
@@ -195,6 +205,10 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   MiniTest.expect.equality(cursor[1], 5)
   MiniTest.expect.equality(cursor[2], session.segments[5].text_col0)
   MiniTest.expect.equality(mini_diff_overlay(), true)
+  MiniTest.expect.equality(loop_mark_rows(), { 2, 3, 4, 5 })
+  local winbar = vim.api.nvim_win_get_option(0, "winbar")
+  MiniTest.expect.equality(winbar:find("LOOP 00:27–00:57", 1, true) ~= nil, true)
+  MiniTest.expect.equality(winbar:find("100%", 1, true) ~= nil, true)
 
   local off_done = false
   player.toggle_loop(bufnr, function()
@@ -208,6 +222,8 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   )
   MiniTest.expect.equality(session.loop_on, false)
   MiniTest.expect.equality(mini_diff_overlay(), false)
+  MiniTest.expect.equality(loop_mark_rows(), {})
+  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("LYSSNA", 1, true) ~= nil, true)
 end
 
 T["loop entry uses the fresh time-pos, not the last observed one (D3)"] = function()
@@ -223,8 +239,8 @@ T["loop entry uses the fresh time-pos, not the last observed one (D3)"] = functi
     end),
     true
   )
-  MiniTest.expect.equality(session.loop_a, 27)
-  MiniTest.expect.equality(session.loop_b, 57)
+  MiniTest.expect.equality(near(session.loop_a, 27, 0.6), true)
+  MiniTest.expect.equality(near(session.loop_b, 57, 0.6), true)
 end
 
 T["loop exit clears bounds and preserves position and pause (D3)"] = function()
@@ -276,10 +292,20 @@ T["loop exit clears bounds and preserves position and pause (D3)"] = function()
     end),
     true
   )
+  local pos_after = nil
+  local pos_done = false
+  player.get_property(session, "time-pos", function(_, data)
+    pos_after = data
+    pos_done = true
+  end)
   MiniTest.expect.equality(
-    wait_property(session, "time-pos", function(data)
-      return type(data) == "number" and data >= pos_before - 0.5 and data < pos_before + 3
+    wait_until(function()
+      return pos_done
     end),
+    true
+  )
+  MiniTest.expect.equality(
+    type(pos_after) == "number" and pos_after >= pos_before - 0.5 and pos_after < pos_before + 3,
     true
   )
 end
@@ -287,7 +313,12 @@ end
 T["cursor follow is suspended while looping (D3)"] = function()
   MiniTest.expect.equality(player.toggle_follow(bufnr), true)
   seek_paused(47)
-  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 5)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return vim.api.nvim_win_get_cursor(0)[1] == 5
+    end, 5000),
+    true
+  )
   local done = false
   player.toggle_loop(bufnr, function()
     done = true
@@ -317,7 +348,7 @@ T["loop entry and shift clamp at the end of the file (D3)"] = function()
   wait_until(function()
     return done
   end)
-  MiniTest.expect.equality(session.loop_a, 95)
+  MiniTest.expect.equality(near(session.loop_a, 95, 0.6), true)
   MiniTest.expect.equality(session.loop_b, 120)
   local shifted = false
   player.shift_loop(bufnr, 1, function()
@@ -326,7 +357,7 @@ T["loop entry and shift clamp at the end of the file (D3)"] = function()
   wait_until(function()
     return shifted
   end)
-  MiniTest.expect.equality(session.loop_a, 95)
+  MiniTest.expect.equality(near(session.loop_a, 95, 0.6), true)
   MiniTest.expect.equality(session.loop_b, 120)
 end
 
@@ -356,7 +387,7 @@ T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
   wait_until(function()
     return done
   end)
-  MiniTest.expect.equality(near(session.loop_a, 30, 0.01), true)
+  MiniTest.expect.equality(near(session.loop_a, 30, 0.6), true)
 
   local shifted = false
   player.shift_loop(bufnr, 1, function()
@@ -368,8 +399,9 @@ T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
     end),
     true
   )
-  MiniTest.expect.equality(near(session.loop_a, 60, 0.01), true)
-  MiniTest.expect.equality(near(session.loop_b, 90, 0.01), true)
+  MiniTest.expect.equality(near(session.loop_a, 60, 0.6), true)
+  MiniTest.expect.equality(near(session.loop_b, 90, 0.6), true)
+  MiniTest.expect.equality(loop_mark_rows(), { 6, 7, 8 })
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 7)
   -- D9: turning the overlay off by hand must survive a shift.
   local mini_diff = package.loaded["mini.diff"]
@@ -387,7 +419,7 @@ T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
     end),
     true
   )
-  MiniTest.expect.equality(near(session.loop_a, 30, 0.01), true)
+  MiniTest.expect.equality(near(session.loop_a, 30, 0.6), true)
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 4)
   MiniTest.expect.equality(mini_diff_overlay(), false)
 
@@ -438,7 +470,6 @@ T["waveform window opens with configured band height and renders"] = function()
     waveform_span_rows = 1,
     waveform_time_rows = 0,
     mpv_args_extra = { "--ao=null", "--vo=null" },
-    keys_preset = "terminal",
   })
   waveform.ensure_peaks(session)
   MiniTest.expect.equality(

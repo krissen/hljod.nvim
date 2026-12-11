@@ -98,7 +98,6 @@ local T = MiniTest.new_set({
         window = false,
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
-        keys_preset = "terminal",
       })
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
       bufnr = vim.api.nvim_get_current_buf()

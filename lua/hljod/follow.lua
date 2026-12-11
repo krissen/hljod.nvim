@@ -14,6 +14,57 @@ function M.namespace()
   return namespace_id
 end
 
+local loop_namespace_id = nil
+function M.loop_namespace()
+  if not loop_namespace_id then
+    loop_namespace_id = vim.api.nvim_create_namespace("hljod_loop")
+  end
+  return loop_namespace_id
+end
+
+local function ensure_loop_hl()
+  local name = config.current.loop_range_hl
+  if name == "HljodLoopLine" and vim.fn.hlexists(name) == 0 then
+    vim.api.nvim_set_hl(0, name, { link = "Visual" })
+  end
+end
+
+--- Mark every korr line inside the loop span with its own highlight
+--- group and a sign-column marker (ORDER 9 point 3). No-op when the
+--- loop is off.
+function M.apply_loop_range(session)
+  ensure_loop_hl()
+  for bufnr in pairs(session.buffers) do
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      vim.api.nvim_buf_clear_namespace(bufnr, M.loop_namespace(), 0, -1)
+      if session.loop_on and session.loop_a ~= nil and session.loop_b ~= nil then
+        local first = parser.line_for_time(session.time_table, session.loop_a)
+        local last = parser.line_for_time(session.time_table, session.loop_b - 1e-6) or first
+        if first and last then
+          for lnum = first.lnum, last.lnum do
+            local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ""
+            vim.api.nvim_buf_set_extmark(bufnr, M.loop_namespace(), lnum - 1, 0, {
+              end_line = lnum - 1,
+              end_col = #line,
+              hl_group = config.current.loop_range_hl,
+              sign_text = "▸",
+              sign_hl_group = config.current.loop_range_hl,
+            })
+          end
+        end
+      end
+    end
+  end
+end
+
+function M.clear_loop_range(session)
+  for bufnr in pairs(session.buffers) do
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      vim.api.nvim_buf_clear_namespace(bufnr, M.loop_namespace(), 0, -1)
+    end
+  end
+end
+
 function M.clear_buffer(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, M.namespace(), 0, -1)
@@ -98,6 +149,7 @@ function M.clear_session(session)
   for bufnr in pairs(session.buffers) do
     M.clear_buffer(bufnr)
   end
+  M.clear_loop_range(session)
   session.current_lnum = nil
 end
 

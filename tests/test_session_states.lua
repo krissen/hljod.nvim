@@ -244,7 +244,6 @@ local T = MiniTest.new_set({
         window = false,
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
-        keys_preset = "terminal",
       })
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
       bufnr = vim.api.nvim_get_current_buf()
@@ -289,10 +288,10 @@ T["idle: every action fails via callback, never raises"] = function()
   MiniTest.expect.equality(player.toggle_follow(bufnr), false)
   -- ORDER 8.1: an actual key press before :HljodStart (the A1 scenario:
   -- buffer attached, mpv never started) must not raise either.
-  local pause_map = vim.fn.maparg("<leader>a<Space>", "n", false, true)
+  local pause_map = vim.fn.maparg("'<Space>", "n", false, true)
   MiniTest.expect.equality(type(pause_map.callback), "function")
   MiniTest.expect.equality(pcall(pause_map.callback), true)
-  local loop_map = vim.fn.maparg("<leader>al", "n", false, true)
+  local loop_map = vim.fn.maparg("'b", "n", false, true)
   MiniTest.expect.equality(type(loop_map.callback), "function")
   MiniTest.expect.equality(pcall(loop_map.callback), true)
   MiniTest.expect.equality(session.state, "idle")
@@ -541,7 +540,6 @@ T["detaching the last buffer without mpv removes session and band (D7)"] = funct
     window = false,
     waveform_editor = true,
     mpv_args_extra = { "--ao=null", "--vo=null" },
-    keys_preset = "terminal",
   })
   MiniTest.expect.equality(waveform_mod.open(session), true)
   local win = session.wave_win

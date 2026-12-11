@@ -4,6 +4,7 @@ local diff = require("hljod.diff")
 local follow = require("hljod.follow")
 local ipc_module = require("hljod.ipc")
 local parser = require("hljod.parser")
+local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
 
@@ -49,6 +50,9 @@ function M.rebuild_table(session, bufnr)
   session.segments = parser.parse_lines(lines)
   session.time_table = parser.build_time_table(session.segments)
   session.lines = lines
+  if session.loop_on then
+    follow.apply_loop_range(session)
+  end
   return session.segments
 end
 
@@ -342,6 +346,12 @@ local function launch(session)
             end
           end
         end
+        M.get_property(session, "speed", function(err_speed, data_speed)
+          if not err_speed and type(data_speed) == "number" then
+            session.speed_cache = data_speed
+          end
+          status.update(session)
+        end)
         subs.load_tracks(session)
       end)
     end,
@@ -476,7 +486,10 @@ end
 function M.set_speed(session_or_bufnr, factor, cb)
   local session = require_session(session_or_bufnr)
   if session then
-    M.set_property(session, "speed", clamp_speed(factor), cb)
+    local clamped = clamp_speed(factor)
+    session.speed_cache = clamped
+    status.update(session)
+    M.set_property(session, "speed", clamped, cb)
   end
 end
 
@@ -499,7 +512,13 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
     local next_percent = percent + delta_percent
     next_percent =
       math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
-    M.set_property(session, "speed", next_percent / 100, cb)
+    session.speed_cache = next_percent / 100
+    M.set_property(session, "speed", next_percent / 100, function(set_err)
+      status.update(session)
+      if cb then
+        cb(set_err)
+      end
+    end)
   end)
 end
 
@@ -613,6 +632,8 @@ function M.toggle_loop(bufnr, cb)
       dispatch(session, { "set_property", "ab-loop-a", "no" })
       dispatch(session, { "set_property", "ab-loop-b", "no" }, function(err2)
         diff.set_overlay(session, bufnr, false)
+        follow.clear_loop_range(session)
+        status.update(session)
         waveform.update(session)
         if session.follow_cursor and pos ~= nil then
           local entry = parser.line_for_time(session.time_table, pos)
@@ -638,6 +659,8 @@ function M.toggle_loop(bufnr, cb)
       session.loop_on = true
       session.loop_a = start_t
       session.loop_b = end_t
+      follow.apply_loop_range(session)
+      status.update(session)
       move_cursor_to_entry(bufnr, session, entry, false)
       diff.set_overlay(session, bufnr, true)
       set_loop_bounds(session, start_t, end_t, function()
@@ -699,6 +722,8 @@ function M.shift_loop(bufnr, direction, cb)
     new_b = math.min(new_b, session.duration)
   end
   session.loop_a, session.loop_b = new_a, new_b
+  follow.apply_loop_range(session)
+  status.update(session)
   local entry = parser.line_for_time(session.time_table, new_a)
   move_cursor_to_entry(bufnr, session, entry, false)
   -- Shifting leaves the overlay exactly as the user left it (D9).

@@ -1,90 +1,89 @@
--- Key table as data: action name -> lhs. Neovide preset uses Cmd combos
--- exclusively (Option is not Alt in Neovide by default, see design (f));
--- play_pause is plain Cmd+Return because Cmd+Shift+Space is taken by
--- macOS before it ever reaches Neovide (ORDER 6).
+-- Key table as data: action name -> suffix after the common prefix.
+-- One scheme for Neovide and terminal alike (ORDER 9): every action is
+-- `<keys_prefix>` + suffix, normal mode only. The prefix shadows mark
+-- jumps ('x) for these suffix letters in korr buffers -- see README.
 local config = require("hljod.config")
 
 local M = {}
 
-M.presets = {
-  neovide = {
-    play_pause = "<D-CR>",
-    play_from_start = "<D-S-R>",
-    play_from_line = "<D-S-CR>",
-    seek_back_3 = "<D-S-Left>",
-    seek_forward_3 = "<D-S-Right>",
-    speed_70 = "<D-S-7>",
-    speed_100 = "<D-S-0>",
-    speed_140 = "<D-S-8>",
-    speed_step_up = "<D-S-+>",
-    speed_step_down = "<D-S-->",
-    loop_toggle = "<D-S-B>",
-    loop_shift_back = "<D-S-H>",
-    loop_shift_forward = "<D-S-L>",
-    follow_toggle = "<D-S-F>",
-    stop = false,
-  },
-  terminal = {
-    play_pause = "<leader>a<Space>",
-    play_from_start = "<leader>a<BS>",
-    play_from_line = "<leader>a<CR>",
-    seek_back_3 = "<leader>a<Left>",
-    seek_forward_3 = "<leader>a<Right>",
-    speed_70 = "<leader>a7",
-    speed_100 = "<leader>a0",
-    speed_140 = "<leader>a8",
-    speed_step_up = "<leader>a+",
-    speed_step_down = "<leader>a-",
-    loop_toggle = "<leader>al",
-    loop_shift_back = "<leader>a<lt>",
-    loop_shift_forward = "<leader>a>",
-    follow_toggle = "<leader>af",
-    stop = false,
-  },
+-- Suffixes after the prefix, chosen to be reachable without Shift
+-- where possible (ORDER 9).
+M.suffixes = {
+  play_pause = "<Space>",
+  play_from_line = "<CR>",
+  seek_back_3 = "h",
+  seek_forward_3 = "l",
+  loop_toggle = "b",
+  loop_shift_back = "[",
+  loop_shift_forward = "]",
+  follow_toggle = "f",
+  speed_70 = "7",
+  speed_100 = "0",
+  speed_140 = "8",
+  speed_step_up = "+",
+  speed_step_down = "-",
+  play_from_start = "r",
+  stop = "s",
+  help = "?",
 }
 
--- Actions that are also safe to press while typing in insert mode under
--- the Neovide preset (Cmd+Shift combos never produce text characters).
-local INSERT_ACTIONS = {
-  play_pause = true,
-  seek_back_3 = true,
-  seek_forward_3 = true,
+M.descriptions = {
+  play_pause = "play/pause",
+  play_from_line = "play from this line",
+  seek_back_3 = "seek back 3 s",
+  seek_forward_3 = "seek forward 3 s",
+  loop_toggle = "loop on/off",
+  loop_shift_back = "shift loop back",
+  loop_shift_forward = "shift loop forward",
+  follow_toggle = "cursor follow on/off",
+  speed_70 = "speed 70%",
+  speed_100 = "speed 100%",
+  speed_140 = "speed 140%",
+  speed_step_up = "speed +3 percentage points",
+  speed_step_down = "speed -3 percentage points",
+  play_from_start = "play from start",
+  stop = "stop mpv",
+  help = "show this help",
 }
 
+--- Full lhs table: prefix + suffix, with user overrides from
+--- config.keys (values there are complete lhs strings, or false to
+--- disable an action).
 function M.effective()
-  local preset_name = config.effective_keys_preset()
-  local preset = vim.deepcopy(M.presets[preset_name])
-  for action, lhs in pairs(config.current.keys) do
-    preset[action] = lhs
+  local prefix = config.current.keys_prefix
+  local effective = {}
+  for action, suffix in pairs(M.suffixes) do
+    effective[action] = prefix .. suffix
   end
-  return preset, preset_name
+  for action, lhs in pairs(config.current.keys) do
+    effective[action] = lhs
+  end
+  return effective
 end
 
---- Apply buffer-local mappings. actions maps action name -> function(bufnr).
+local function register_which_key_group()
+  local ok, which_key = pcall(require, "which-key")
+  if not ok then
+    return
+  end
+  local spec = { mode = "n", group = "+hljod" }
+  spec[1] = config.current.keys_prefix
+  pcall(which_key.add, { spec })
+end
+
+--- Apply buffer-local mappings. actions maps action name ->
+--- function(bufnr). Every mapping carries a desc, so which-key (when
+--- the user has it) shows descriptions after the prefix; without
+--- which-key everything works exactly the same.
 function M.apply(bufnr, actions)
-  local effective, preset_name = M.effective()
-  local modes = config.current.keys_modes
+  local effective = M.effective()
   for action, lhs in pairs(effective) do
     if type(lhs) == "string" and lhs ~= "" and actions[action] then
-      local action_modes = {}
-      for _, mode in ipairs(modes) do
-        action_modes[#action_modes + 1] = mode
-      end
-      if preset_name == "neovide" and INSERT_ACTIONS[action] then
-        local has_insert = false
-        for _, mode in ipairs(action_modes) do
-          if mode == "i" then
-            has_insert = true
-          end
-        end
-        if not has_insert then
-          action_modes[#action_modes + 1] = "i"
-        end
-      end
-      for _, mode in ipairs(action_modes) do
+      for _, mode in ipairs(config.current.keys_modes) do
         vim.api.nvim_buf_set_keymap(bufnr, mode, lhs, "", {
           noremap = true,
           silent = true,
+          desc = "hljod: " .. (M.descriptions[action] or action),
           callback = function()
             actions[action](bufnr)
           end,
@@ -92,6 +91,7 @@ function M.apply(bufnr, actions)
       end
     end
   end
+  register_which_key_group()
 end
 
 return M

@@ -88,7 +88,6 @@ local T = MiniTest.new_set({
         window = false,
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
-        keys_preset = "terminal",
       })
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
       bufnr = vim.api.nvim_get_current_buf()
@@ -212,12 +211,14 @@ T["play from start seeks to zero"] = function()
   MiniTest.expect.equality(ok, true)
 end
 
-T["buffer-local terminal preset keys are applied"] = function()
-  local mapping = vim.fn.maparg("<leader>a<Space>", "n", false, true)
+T["buffer-local prefix keys are applied in normal mode only"] = function()
+  local mapping = vim.fn.maparg("'<Space>", "n", false, true)
   MiniTest.expect.equality(vim.tbl_isempty(mapping), false)
   MiniTest.expect.equality(mapping.buffer, 1)
-  local seek = vim.fn.maparg("<leader>a<Right>", "n", false, true)
+  local seek = vim.fn.maparg("'l", "n", false, true)
   MiniTest.expect.equality(vim.tbl_isempty(seek), false)
+  local insert_mapping = vim.fn.maparg("'<Space>", "i", false, true)
+  MiniTest.expect.equality(vim.tbl_isempty(insert_mapping), true)
 end
 
 T["observe_property time-pos survives across several commands"] = function()

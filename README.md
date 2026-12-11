@@ -46,25 +46,27 @@ Start playback with `:HljodStart`, then proofread by ear: the heard line is high
 
 The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the korr buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
-Commands: `:HljodStart`, `:HljodStop`, `:HljodAttach [audio]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`.
+Commands: `:HljodStart`, `:HljodStop`, `:HljodAttach [audio]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
 
 ## Keys
 
-Mappings are buffer-local (only on korr buffers) and are data: override any lhs in `setup({ keys = { play_pause = "..." } })`, or set it to `false` to disable an action. In Neovide the default preset is Cmd-based (pause is plain Cmd+Return, because Cmd+Shift+Space is taken by macOS before it reaches Neovide), because Option does not reach Neovide as Alt unless `neovide_input_macos_option_key_is_meta` is set — and your Option characters stay yours. Every Cmd combination in the table was audited against this machine's macOS system shortcuts (`AppleSymbolicHotKeys`) and is free; see `docs/design.md` point (f).
+One scheme everywhere (Neovide and terminal alike): a common prefix — an apostrophe (`'`) by default — followed by a short suffix. Normal mode only in v1 (press Esc first, then the chord; an insert-mode chord may come later). The prefix shadows mark jumps (`'x`) for exactly these suffix letters inside korr buffers — that is the accepted cost of a single memorable prefix; change `keys_prefix` in setup if you need your marks back.
 
-| Action | Neovide | Terminal |
-|---|---|---|
-| Play/pause | `<D-CR>` | `<leader>a<Space>` |
-| Play from start | `<D-S-R>` | `<leader>a<BS>` |
-| Play from cursor line | `<D-S-CR>` | `<leader>a<CR>` |
-| Seek -3 s / +3 s (exact) | `<D-S-Left>` / `<D-S-Right>` | `<leader>a<Left>` / `<leader>a<Right>` |
-| Speed 70 / 100 / 140 % | `<D-S-7>` / `<D-S-0>` / `<D-S-8>` | `<leader>a7` / `<leader>a0` / `<leader>a8` |
-| Speed ±3 percentage points | `<D-S-+>` / `<D-S-->` | `<leader>a+` / `<leader>a-` |
-| Loop on/off | `<D-S-B>` | `<leader>al` |
-| Shift loop span back / forward | `<D-S-H>` / `<D-S-L>` | `<leader>a<` / `<leader>a>` |
-| Cursor follow on/off | `<D-S-F>` | `<leader>af` |
+| Action | Keys |
+|---|---|
+| Play/pause | `'<Space>` |
+| Play from cursor line | `'<CR>` |
+| Seek -3 s / +3 s (exact) | `'h` / `'l` |
+| Speed 70 / 100 / 140 % | `'7` / `'0` / `'8` |
+| Speed ±3 percentage points | `'+` / `'-` |
+| Loop on/off | `'b` |
+| Shift loop span back / forward | `'[`, `']` |
+| Cursor follow on/off | `'f` |
+| Play from start | `'r` |
+| Stop mpv | `'s` |
+| Help | `'?` (or `:HljodHelp`) |
 
-The preset is chosen automatically (`vim.g.neovide` present → Neovide, otherwise terminal) and can be forced with `keys_preset = "neovide"` or `"terminal"`. In the Neovide preset, play/pause and ±3 s are also mapped in insert mode (Cmd+Shift combinations never type text); `keys_modes` controls modes for the rest.
+Mappings are buffer-local (only on korr buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type — without which-key everything works the same. The winbar shows the current mode (`LYSSNA` / `LOOP mm:ss–mm:ss`), the speed, and a short key reminder.
 
 ## Settings
 
@@ -91,8 +93,8 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
 | `diff_overlay` | `true` | mini.diff overlay in loop mode (needs mini.diff set up) |
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
-| `keys_preset` | `nil` (auto) | `"neovide"`, `"terminal"`, or auto-detect |
-| `keys` | `{}` | per-action lhs overrides (table as data) |
+| `keys_prefix` | `"'"` | common key prefix for every action |
+| `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
 | `keys_modes` | `{ "n" }` | modes the keys apply in |
 | `mpv_args_extra` | `{}` | extra arguments passed to mpv |
 
