@@ -1,0 +1,3 @@
+.grunt-tmp/
+.grunt-*.log
+.grunt-*.pid
