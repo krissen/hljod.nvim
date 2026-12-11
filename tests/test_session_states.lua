@@ -1,0 +1,478 @@
+-- Invariant matrix (ORDER 7): every public playback action in every
+-- session state must either succeed via its callback or fail via its
+-- callback -- never a Lua error. States: idle (attached, never
+-- started), connecting (delayed wrapper mpv), connected, after mpv
+-- death, after stop, and failed connect. The delayed wrapper sleeps
+-- 2 s before exec'ing the real mpv, which is what exposed the nil-ipc
+-- crash in play_from_start (player.lua:453) that headless runs hid.
+
+local hljod = require("hljod")
+local player = require("hljod.player")
+
+local NOT_RUNNING = "mpv is not running"
+
+local fixture_dir = nil
+local real_mpv = nil
+local original_path = nil
+local session = nil
+local bufnr = nil
+
+local PRISTINE = {
+  "[00:00.00] SPEAKER_00: segment one",
+  "[00:10.00] SPEAKER_00: segment two",
+  "[00:20.00] SPEAKER_00: segment three",
+  "[00:30.00] SPEAKER_00: segment four",
+  "[00:40.00] SPEAKER_00: segment five",
+  "[00:50.00] SPEAKER_00: segment six",
+}
+
+local function run_system(command)
+  local handle = io.popen(command .. " 2>/dev/null")
+  if not handle then
+    return ""
+  end
+  local output = handle:read("*a") or ""
+  handle:close()
+  return output
+end
+
+local function wait_until(condition, timeout_ms)
+  return vim.wait(timeout_ms or 10000, condition, 50)
+end
+
+local function wait_property(session_, name, predicate, timeout_ms)
+  local found = false
+  local issued = false
+  return wait_until(function()
+    if not issued then
+      issued = true
+      player.get_property(session_, name, function(_, data)
+        issued = false
+        if predicate(data) then
+          found = true
+        end
+      end)
+    end
+    return found
+  end, timeout_ms)
+end
+
+local function set_path_mode(mode)
+  if mode == "delay" then
+    vim.env.PATH = fixture_dir .. "/bin-delay:" .. original_path
+  elseif mode == "fail" then
+    vim.env.PATH = fixture_dir .. "/bin-fail:" .. original_path
+  else
+    vim.env.PATH = original_path
+  end
+end
+
+local function actions()
+  return {
+    {
+      "toggle_pause",
+      function(cb)
+        player.toggle_pause(session, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "set_pause",
+      function(cb)
+        player.set_pause(session, true, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "seek_absolute",
+      function(cb)
+        player.seek_absolute(session, 5, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "seek_relative",
+      function(cb)
+        player.seek_relative(session, 3, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "set_speed",
+      function(cb)
+        player.set_speed_percent(session, 70, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "speed_step",
+      function(cb)
+        player.speed_step(session, 3, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "play_from_start",
+      function(cb)
+        player.play_from_start(session, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "play_from_line",
+      function(cb)
+        player.play_from_line(bufnr, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "toggle_loop",
+      function(cb)
+        player.toggle_loop(bufnr, cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "shift_loop",
+      function(cb)
+        player.shift_loop(bufnr, 1, cb)
+      end,
+      "loop off",
+    },
+    {
+      "get_property",
+      function(cb)
+        player.get_property(session, "speed", cb)
+      end,
+      NOT_RUNNING,
+    },
+    {
+      "set_property",
+      function(cb)
+        player.set_property(session, "speed", 1, cb)
+      end,
+      NOT_RUNNING,
+    },
+  }
+end
+
+--- Run one action; returns ok (no Lua error), called, err.
+local function run_action(fn)
+  local result = { called = false, err = "__pending__" }
+  local ok, call_err = pcall(fn, function(err)
+    result.called = true
+    result.err = err
+  end)
+  result.ok = ok
+  result.call_err = call_err
+  if ok then
+    vim.wait(3000, function()
+      return result.called
+    end, 25)
+  end
+  return result
+end
+
+local function expect_action_failure(name, fn, expected_err)
+  local result = run_action(fn)
+  MiniTest.expect.equality(result.ok, true, { fail_reason = name .. " must not raise: " .. tostring(result.call_err) })
+  MiniTest.expect.equality(result.called, true, { fail_reason = name .. " must call back: " .. tostring(result.err) })
+  MiniTest.expect.equality(result.err, expected_err, { fail_reason = name .. " error" })
+end
+
+local function expect_failure_any(name, fn, allowed)
+  local result = run_action(fn)
+  MiniTest.expect.equality(result.ok, true, { fail_reason = name .. " must not raise: " .. tostring(result.call_err) })
+  MiniTest.expect.equality(result.called, true, { fail_reason = name .. " must call back" })
+  local found = false
+  for _, allowed_err in ipairs(allowed) do
+    if result.err == allowed_err then
+      found = true
+    end
+  end
+  MiniTest.expect.equality(
+    found,
+    true,
+    { fail_reason = name .. " error " .. tostring(result.err) .. " not in allowed set" }
+  )
+end
+
+local function dead_or_stopped_expectation(action_name, default_err)
+  -- Buffer-resolved actions can legitimately see either the session
+  -- object (state dead/stopped) or no session at all (registry cleaned).
+  if action_name == "play_from_line" or action_name == "toggle_loop" then
+    return { NOT_RUNNING, "no session" }
+  end
+  if action_name == "shift_loop" then
+    return { "loop off", NOT_RUNNING, "no session" }
+  end
+  return { default_err }
+end
+
+local T = MiniTest.new_set({
+  hooks = {
+    pre_once = function()
+      real_mpv = vim.fn.exepath("mpv")
+      if real_mpv == "" or vim.fn.exepath("ffmpeg") == "" then
+        error("integration tests require mpv and ffmpeg on PATH")
+      end
+      original_path = vim.env.PATH
+      fixture_dir = vim.fn.getcwd()
+        .. "/.grunt-tmp/tests/states-"
+        .. tostring(os.time())
+        .. "-"
+        .. tostring(vim.fn.getpid())
+      vim.fn.mkdir(fixture_dir .. "/bin-delay", "p")
+      vim.fn.mkdir(fixture_dir .. "/bin-fail", "p")
+      vim.fn.writefile({ "#!/bin/sh", "sleep 2", "exec " .. real_mpv .. ' "$@"' }, fixture_dir .. "/bin-delay/mpv")
+      vim.fn.writefile({ "#!/bin/sh", "exit 1" }, fixture_dir .. "/bin-fail/mpv")
+      os.execute("chmod +x " .. vim.fn.shellescape(fixture_dir .. "/bin-delay/mpv"))
+      os.execute("chmod +x " .. vim.fn.shellescape(fixture_dir .. "/bin-fail/mpv"))
+      local mp3 = fixture_dir .. "/tone.mp3"
+      local output = run_system(
+        "ffmpeg -y -v error -f lavfi -i 'sine=frequency=330:duration=60' -c:a libmp3lame -b:a 128k "
+          .. vim.fn.shellescape(mp3)
+      )
+      if vim.fn.filereadable(mp3) ~= 1 then
+        error("ffmpeg fixture generation failed: " .. output)
+      end
+    end,
+    pre_case = function()
+      set_path_mode("real")
+      vim.fn.writefile(PRISTINE, fixture_dir .. "/tone_korr.txt")
+      hljod.setup({
+        window = false,
+        waveform_editor = false,
+        mpv_args_extra = { "--ao=null", "--vo=null" },
+        keys_preset = "terminal",
+      })
+      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      bufnr = vim.api.nvim_get_current_buf()
+      session = hljod.attach(bufnr)
+      MiniTest.expect.equality(session ~= nil, true)
+      MiniTest.expect.equality(session.state, "idle")
+      session = hljod.get_session(bufnr)
+    end,
+    post_case = function()
+      set_path_mode("real")
+      if session then
+        pcall(function()
+          player.stop(session)
+        end)
+        wait_until(function()
+          return session.proc_dead
+        end, 5000)
+      end
+      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+        pcall(vim.cmd, "bwipeout! " .. bufnr)
+      end
+      session = nil
+      bufnr = nil
+    end,
+    post_once = function()
+      set_path_mode("real")
+      if fixture_dir then
+        vim.fn.delete(fixture_dir, "rf")
+      end
+      local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/states-' || true")
+      MiniTest.expect.equality(vim.trim(leftovers), "")
+    end,
+  },
+})
+
+T["idle: every action fails via callback, never raises"] = function()
+  for _, action in ipairs(actions()) do
+    expect_action_failure(action[1], action[2], action[3])
+  end
+  MiniTest.expect.equality(player.toggle_follow(bufnr), true)
+  MiniTest.expect.equality(player.toggle_follow(bufnr), false)
+  MiniTest.expect.equality(pcall(player.stop, session), true)
+  MiniTest.expect.equality(session.state, "stopped")
+end
+
+T["connecting: actions queue in order and succeed on connect"] = function()
+  set_path_mode("delay")
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  session = hljod.get_session(bufnr)
+  MiniTest.expect.equality(session.state, "connecting")
+
+  local results = {}
+  local function issue(name, fn)
+    results[name] = { called = false, err = "__pending__" }
+    local record = results[name]
+    local ok, call_err = pcall(fn, function(err)
+      record.called = true
+      record.err = err
+    end)
+    MiniTest.expect.equality(ok, true, { fail_reason = name .. " raised: " .. tostring(call_err) })
+  end
+  issue("seek", function(cb)
+    player.seek_absolute(session, 45, cb)
+  end)
+  issue("speed", function(cb)
+    player.set_speed_percent(session, 140, cb)
+  end)
+  issue("pause_cycle", function(cb)
+    player.toggle_pause(session, cb)
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return results.seek.called and results.speed.called and results.pause_cycle.called
+    end),
+    true
+  )
+  MiniTest.expect.equality(results.seek.err, nil)
+  MiniTest.expect.equality(results.speed.err, nil)
+  MiniTest.expect.equality(results.pause_cycle.err, nil)
+  MiniTest.expect.equality(session.state, "connected")
+
+  local speed_ok = wait_property(session, "speed", function(data)
+    return data == 1.4
+  end)
+  MiniTest.expect.equality(speed_ok, true)
+
+  local loop_err = "__pending__"
+  player.toggle_loop(bufnr, function(err)
+    loop_err = err
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return loop_err ~= "__pending__"
+    end),
+    true
+  )
+  MiniTest.expect.equality(loop_err, nil)
+  MiniTest.expect.equality(session.loop_a >= 24 and session.loop_a <= 28, true)
+  MiniTest.expect.equality(session.loop_b - session.loop_a, 30)
+end
+
+T["connecting then stop: queued actions fail via callback, no process left"] = function()
+  set_path_mode("delay")
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  session = hljod.get_session(bufnr)
+  MiniTest.expect.equality(session.state, "connecting")
+  local queued = { called = false, err = nil }
+  local ok = pcall(function()
+    player.seek_absolute(session, 10, function(err)
+      queued.called = true
+      queued.err = err
+    end)
+  end)
+  MiniTest.expect.equality(ok, true)
+  player.stop(session)
+  MiniTest.expect.equality(session.state, "stopped")
+  MiniTest.expect.equality(
+    wait_until(function()
+      return queued.called
+    end, 3000),
+    true
+  )
+  MiniTest.expect.equality(queued.err, NOT_RUNNING)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.proc_dead
+    end, 5000),
+    true
+  )
+end
+
+T["connected: every action succeeds via callback"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected"
+    end),
+    true
+  )
+  for _, action in ipairs(actions()) do
+    if action[1] ~= "shift_loop" then
+      local result = run_action(action[2])
+      MiniTest.expect.equality(result.ok, true, { fail_reason = action[1] .. " raised: " .. tostring(result.call_err) })
+      MiniTest.expect.equality(result.called, true, { fail_reason = action[1] .. " must call back" })
+      MiniTest.expect.equality(result.err, nil, { fail_reason = action[1] .. " error: " .. tostring(result.err) })
+    end
+  end
+  local shift = run_action(function(cb)
+    player.shift_loop(bufnr, 1, cb)
+  end)
+  MiniTest.expect.equality(shift.err, nil) -- loop was toggled on above
+  player.set_pause(session, true)
+end
+
+T["after mpv death: every action fails via callback, never raises"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected"
+    end),
+    true
+  )
+  local pid = vim.fn.jobpid(session.job)
+  MiniTest.expect.equality(pid > 0, true)
+  os.execute("kill -9 " .. pid)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.state == "dead" or session.proc_dead
+    end, 5000),
+    true
+  )
+  MiniTest.expect.equality(session.state, "dead")
+  for _, action in ipairs(actions()) do
+    expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
+  end
+  local follow_ok, follow_result = pcall(player.toggle_follow, bufnr)
+  MiniTest.expect.equality(follow_ok, true)
+  MiniTest.expect.equality(type(follow_result), "boolean")
+end
+
+T["after stop: every action fails via callback, never raises"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected"
+    end),
+    true
+  )
+  player.stop(session)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.proc_dead
+    end, 5000),
+    true
+  )
+  for _, action in ipairs(actions()) do
+    expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
+  end
+end
+
+T["failed connect: queued actions fail via callback, state dead"] = function()
+  set_path_mode("fail")
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  session = hljod.get_session(bufnr)
+  local queued = { called = false, err = nil }
+  local ok = pcall(function()
+    player.seek_absolute(session, 10, function(err)
+      queued.called = true
+      queued.err = err
+    end)
+  end)
+  MiniTest.expect.equality(ok, true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return queued.called
+    end, 8000),
+    true
+  )
+  MiniTest.expect.equality(queued.err, NOT_RUNNING)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.state == "dead"
+    end, 5000),
+    true
+  )
+end
+
+return T

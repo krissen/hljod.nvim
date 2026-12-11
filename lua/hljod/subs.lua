@@ -61,13 +61,11 @@ function M.on_buf_write(session, bufnr)
   if not M.write_revised(session, bufnr) then
     return
   end
-  if session.ipc and session.ipc.connected then
-    session.ipc:send({ "sub-reload" }, function(err)
-      if err then
-        notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
-      end
-    end)
-  end
+  session.send_command({ "sub-reload" }, function(err)
+    if err and err ~= "mpv is not running" then
+      notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
+    end
+  end)
 end
 
 local function canonical(path)
@@ -77,11 +75,13 @@ end
 --- Select the revised and original subtitle tracks by track-list id.
 --- (sub-add with "auto" alone selects nothing in mpv 0.42 headless.)
 function M.select_tracks(session, done)
-  local client = session.ipc
+  local send = function(command, cb)
+    session.send_command(command, cb)
+  end
   local attempts = 0
   local function try_select()
     attempts = attempts + 1
-    client:send({ "get_property", "track-list" }, function(err, tracks)
+    send({ "get_property", "track-list" }, function(err, tracks)
       local revised_id, original_id = nil, nil
       if not err and type(tracks) == "table" then
         for _, track in ipairs(tracks) do
@@ -110,9 +110,9 @@ function M.select_tracks(session, done)
         finish()
         return
       end
-      client:send({ "set_property", "sid", revised_id }, function()
+      send({ "set_property", "sid", revised_id }, function()
         if original_id then
-          client:send({ "set_property", "secondary-sid", original_id }, finish)
+          send({ "set_property", "secondary-sid", original_id }, finish)
         else
           finish()
         end
@@ -124,16 +124,12 @@ end
 
 --- Load revised (and optionally original) subtitles and select them.
 function M.load_tracks(session, done)
-  local client = session.ipc
-  if not client then
-    if done then
-      done()
-    end
-    return
+  local send = function(command, cb)
+    session.send_command(command, cb)
   end
-  client:send({ "sub-add", session.revised_srt, "auto" }, function()
+  send({ "sub-add", session.revised_srt, "auto" }, function()
     if config.current.subs_original and vim.fn.filereadable(session.original_srt) == 1 then
-      client:send({ "sub-add", session.original_srt, "auto" }, function()
+      send({ "sub-add", session.original_srt, "auto" }, function()
         M.select_tracks(session, done)
       end)
     else

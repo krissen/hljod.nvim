@@ -52,6 +52,70 @@ function M.rebuild_table(session, bufnr)
   return session.segments
 end
 
+-- Central command dispatch: the ONE place that touches session.ipc.
+-- States: "idle" (attached, never started), "connecting" (start/probe/
+-- connect in flight; commands queue FIFO and flush on connect),
+-- "connected", "dead" (mpv died or connect failed), "stopped".
+-- In idle/dead/stopped commands fail via cb with NOT_RUNNING_ERR and a
+-- single notification per state entry — never a Lua error. Every public
+-- playback action in every module goes through dispatch (directly or
+-- via session.send_command), so there are no per-call-site nil checks.
+local NOT_RUNNING_ERR = "mpv is not running"
+
+local function fail_queue(session, err)
+  local queue = session.command_queue
+  session.command_queue = {}
+  for _, item in ipairs(queue) do
+    if item.cb then
+      local cb = item.cb
+      vim.schedule(function()
+        cb(err)
+      end)
+    end
+  end
+end
+
+local function dispatch(session, command, cb)
+  if session.state == "connected" then
+    session.ipc:send(command, cb)
+    return true
+  end
+  if session.state == "connecting" then
+    session.command_queue[#session.command_queue + 1] = { command = command, cb = cb }
+    return true
+  end
+  if not session.not_running_warned then
+    session.not_running_warned = true
+    notify("hljod: mpv is not running (start it with :HljodStart)", vim.log.levels.WARN)
+  end
+  if cb then
+    vim.schedule(function()
+      cb(NOT_RUNNING_ERR)
+    end)
+  end
+  return false
+end
+M.dispatch = dispatch
+M.NOT_RUNNING_ERR = NOT_RUNNING_ERR
+
+local function flush_queue(session)
+  local queue = session.command_queue
+  session.command_queue = {}
+  for _, item in ipairs(queue) do
+    dispatch(session, item.command, item.cb)
+  end
+end
+
+local function set_state(session, state)
+  session.state = state
+  if state == "connected" then
+    session.not_running_warned = false
+    flush_queue(session)
+  elseif state == "dead" or state == "stopped" then
+    fail_queue(session, NOT_RUNNING_ERR)
+  end
+end
+
 local function new_session(paths)
   local session = {
     key = audio_key(paths.audio),
@@ -63,7 +127,10 @@ local function new_session(paths)
     buffers = {},
     job = nil,
     proc_dead = true,
-    ipc = nil,
+    ipc = ipc_module.new(),
+    state = "idle",
+    command_queue = {},
+    not_running_warned = false,
     duration = nil,
     last_time_pos = nil,
     current_lnum = nil,
@@ -76,6 +143,9 @@ local function new_session(paths)
     follow_cursor = false,
     log_tail = {},
   }
+  session.send_command = function(command, cb)
+    return dispatch(session, command, cb)
+  end
   return session
 end
 
@@ -149,6 +219,9 @@ local function mpv_args(session)
 end
 
 local function cleanup_session(session)
+  if session.state == "connecting" or session.state == "connected" then
+    set_state(session, "dead")
+  end
   follow.clear_session(session)
   waveform.close(session)
   session.job = nil
@@ -179,15 +252,16 @@ local function on_time_pos(session, data)
 end
 
 function M.get_property(session, name, cb)
-  session.ipc:send({ "get_property", name }, cb)
+  dispatch(session, { "get_property", name }, cb)
 end
 
 function M.set_property(session, name, value, cb)
-  session.ipc:send({ "set_property", name, value }, cb)
+  dispatch(session, { "set_property", name, value }, cb)
 end
 
 local function launch(session)
   local args = mpv_args(session)
+  set_state(session, "connecting")
   session.proc_dead = false
   session.job = vim.fn.jobstart(args, {
     on_stdout = function(_, data)
@@ -212,28 +286,27 @@ local function launch(session)
     end,
     on_exit = function()
       vim.schedule(function()
-        if session.ipc then
-          local client = session.ipc
-          session.ipc = nil
-          client:close()
-        end
+        session.ipc:close()
         cleanup_session(session)
-        for _, bufnr in ipairs(session_buffers(session)) do
-          -- Buffers stay attached for a restart; only stop state is cleared.
-          local _ = bufnr
-        end
       end)
     end,
   })
   if session.job <= 0 then
     session.proc_dead = true
+    set_state(session, "dead")
     notify("could not start mpv", vim.log.levels.ERROR)
     return false
   end
   local client = ipc_module.new()
   session.ipc = client
+  client.on_close = function()
+    if session.state == "connecting" or session.state == "connected" then
+      set_state(session, "dead")
+    end
+  end
   client:connect(session.socket_path, {
     on_connect = function()
+      set_state(session, "connected")
       client:observe(OBSERVE_TIME_POS_ID, "time-pos", function(data)
         on_time_pos(session, data)
       end)
@@ -251,6 +324,7 @@ local function launch(session)
       end)
     end,
     on_error = function(message)
+      set_state(session, "dead")
       session.connect_error = message
       notify(message, vim.log.levels.ERROR)
       if session.job then
@@ -268,16 +342,21 @@ function M.start(bufnr)
   if not session then
     return false
   end
-  if session.job then
+  if session.job or session.state == "connecting" then
     return true
   end
   if vim.fn.exepath("mpv") == "" then
     notify("mpv not found on PATH", vim.log.levels.ERROR)
     return false
   end
+  set_state(session, "connecting")
   local socket_path = session.socket_path
   ipc_module.probe(socket_path, function(connectable)
+    if session.state == "stopped" then
+      return
+    end
     if connectable then
+      set_state(session, "dead")
       local type_ = vim.fn.getftype(socket_path)
       if type_ ~= "" then
         notify("mpv socket already in use: " .. socket_path, vim.log.levels.ERROR)
@@ -309,17 +388,18 @@ function M.stop(session_or_bufnr)
   if not session then
     return
   end
+  if session.state == "stopped" then
+    return
+  end
+  local was_connected = session.state == "connected"
+  set_state(session, "stopped")
   local client = session.ipc
   local job = session.job
-  if client and client.connected then
+  if was_connected then
     client:send({ "quit" })
   end
   vim.defer_fn(function()
-    if session.ipc then
-      local closing = session.ipc
-      session.ipc = nil
-      closing:close()
-    end
+    client:close()
     if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
       vim.fn.jobstop(job)
     end
@@ -343,7 +423,7 @@ end
 function M.toggle_pause(session_or_bufnr, cb)
   local session = require_session(session_or_bufnr)
   if session then
-    session.ipc:send({ "cycle", "pause" }, cb)
+    dispatch(session, { "cycle", "pause" }, cb)
   end
 end
 
@@ -357,14 +437,14 @@ end
 function M.seek_absolute(session_or_bufnr, time, cb)
   local session = require_session(session_or_bufnr)
   if session then
-    session.ipc:send({ "seek", time, "absolute+exact" }, cb)
+    dispatch(session, { "seek", time, "absolute+exact" }, cb)
   end
 end
 
 function M.seek_relative(session_or_bufnr, delta, cb)
   local session = require_session(session_or_bufnr)
   if session then
-    session.ipc:send({ "seek", delta, "relative+exact" }, cb)
+    dispatch(session, { "seek", delta, "relative+exact" }, cb)
   end
 end
 
@@ -416,6 +496,11 @@ end
 function M.play_from_line(bufnr, cb)
   local session = require_session(bufnr)
   if not session then
+    if cb then
+      vim.schedule(function()
+        cb("no session")
+      end)
+    end
     return
   end
   M.rebuild_table(session, bufnr)
@@ -435,7 +520,7 @@ function M.play_from_line(bufnr, cb)
     notify("hljod: no segment on this line", vim.log.levels.WARN)
     return
   end
-  session.ipc:send({ "seek", segment.start, "absolute+exact" }, function(err)
+  dispatch(session, { "seek", segment.start, "absolute+exact" }, function(err)
     if not err then
       M.set_property(session, "pause", false, cb)
     elseif cb then
@@ -450,7 +535,7 @@ function M.play_from_start(session_or_bufnr, cb)
   if not session then
     return
   end
-  session.ipc:send({ "seek", 0, "absolute+exact" }, function(err)
+  dispatch(session, { "seek", 0, "absolute+exact" }, function(err)
     if not err then
       M.set_property(session, "pause", false, cb)
     elseif cb then
@@ -469,8 +554,8 @@ local function move_cursor_to_entry(bufnr, session, entry, keep_column)
 end
 
 local function set_loop_bounds(session, start_t, end_t, cb)
-  session.ipc:send({ "set_property", "ab-loop-a", start_t }, function(err1)
-    session.ipc:send({ "set_property", "ab-loop-b", end_t }, function(err2)
+  dispatch(session, { "set_property", "ab-loop-a", start_t }, function(err1)
+    dispatch(session, { "set_property", "ab-loop-b", end_t }, function(err2)
       if cb then
         cb(err2 or err1)
       end
@@ -484,7 +569,7 @@ end
 --- cursor following if it is enabled. cb(err) optional.
 function M.toggle_loop(bufnr, cb)
   local session = require_session(bufnr)
-  if not session or not session.ipc then
+  if not session then
     if cb then
       cb("no session")
     end
@@ -492,6 +577,12 @@ function M.toggle_loop(bufnr, cb)
   end
   local cfg = config.current
   M.get_property(session, "time-pos", function(err, data)
+    if err == NOT_RUNNING_ERR then
+      if cb then
+        cb(err)
+      end
+      return
+    end
     local pos = nil
     if not err and type(data) == "number" then
       pos = data
@@ -503,8 +594,8 @@ function M.toggle_loop(bufnr, cb)
       session.loop_on = false
       session.loop_a = nil
       session.loop_b = nil
-      session.ipc:send({ "set_property", "ab-loop-a", "no" })
-      session.ipc:send({ "set_property", "ab-loop-b", "no" }, function(err2)
+      dispatch(session, { "set_property", "ab-loop-a", "no" })
+      dispatch(session, { "set_property", "ab-loop-b", "no" }, function(err2)
         diff.set_overlay(session, bufnr, false)
         waveform.update(session)
         if session.follow_cursor and pos ~= nil then
@@ -547,7 +638,7 @@ function M.toggle_loop(bufnr, cb)
       move_cursor_to_entry(bufnr, session, entry, false)
       diff.set_overlay(session, bufnr, true)
       set_loop_bounds(session, start_t, end_t, function()
-        session.ipc:send({ "seek", start_t, "absolute+exact" }, function()
+        dispatch(session, { "seek", start_t, "absolute+exact" }, function()
           M.set_property(session, "pause", false, function(err3)
             waveform.update(session)
             if cb then
@@ -575,7 +666,7 @@ end
 --- Only meaningful in loop mode; otherwise a notification and no-op.
 function M.shift_loop(bufnr, direction, cb)
   local session = require_session(bufnr)
-  if not session or not session.ipc then
+  if not session then
     if cb then
       cb("no session")
     end
@@ -609,7 +700,7 @@ function M.shift_loop(bufnr, direction, cb)
   move_cursor_to_entry(bufnr, session, entry, false)
   diff.set_overlay(session, bufnr, true)
   set_loop_bounds(session, new_a, new_b, function()
-    session.ipc:send({ "seek", new_a, "absolute+exact" }, function()
+    dispatch(session, { "seek", new_a, "absolute+exact" }, function()
       M.set_property(session, "pause", false, function(err)
         waveform.update(session)
         if cb then

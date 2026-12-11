@@ -116,28 +116,28 @@ function M.stop(bufnr)
   player.stop(bufnr or vim.api.nvim_get_current_buf())
 end
 
-function M.toggle_pause(bufnr)
-  player.toggle_pause(bufnr or vim.api.nvim_get_current_buf())
+function M.toggle_pause(bufnr, cb)
+  player.toggle_pause(bufnr or vim.api.nvim_get_current_buf(), cb)
 end
 
-function M.play_from_line(bufnr)
-  player.play_from_line(bufnr or vim.api.nvim_get_current_buf())
+function M.play_from_line(bufnr, cb)
+  player.play_from_line(bufnr or vim.api.nvim_get_current_buf(), cb)
 end
 
-function M.play_from_start(bufnr)
-  player.play_from_start(bufnr or vim.api.nvim_get_current_buf())
+function M.play_from_start(bufnr, cb)
+  player.play_from_start(bufnr or vim.api.nvim_get_current_buf(), cb)
 end
 
-function M.seek_relative(delta, bufnr)
-  player.seek_relative(bufnr or vim.api.nvim_get_current_buf(), delta)
+function M.seek_relative(delta, bufnr, cb)
+  player.seek_relative(bufnr or vim.api.nvim_get_current_buf(), delta, cb)
 end
 
-function M.set_speed_percent(percent, bufnr)
-  player.set_speed_percent(bufnr or vim.api.nvim_get_current_buf(), percent)
+function M.set_speed_percent(percent, bufnr, cb)
+  player.set_speed_percent(bufnr or vim.api.nvim_get_current_buf(), percent, cb)
 end
 
-function M.speed_step(delta_percent, bufnr)
-  player.speed_step(bufnr or vim.api.nvim_get_current_buf(), delta_percent)
+function M.speed_step(delta_percent, bufnr, cb)
+  player.speed_step(bufnr or vim.api.nvim_get_current_buf(), delta_percent, cb)
 end
 
 function M.toggle_loop(bufnr, cb)

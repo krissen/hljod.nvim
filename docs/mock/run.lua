@@ -105,6 +105,20 @@ vim.fn.writefile(srt_lines, srt_path)
 local check_mode = vim.env.HLJOD_MOCK_CHECK == "1"
 local silent = check_mode or vim.env.HLJOD_MOCK_SILENT == "1"
 
+if check_mode then
+  -- Delayed-mpv wrapper: sleep 2 s before exec'ing the real mpv, so the
+  -- check exercises the connecting state (and would have caught the
+  -- nil-ipc crash in play_from_start that headless runs hid, ORDER 7).
+  local real_mpv = vim.fn.exepath("mpv")
+  if real_mpv ~= "" then
+    local bin_dir = fixture_dir .. "/bin-delay"
+    vim.fn.mkdir(bin_dir, "p")
+    vim.fn.writefile({ "#!/bin/sh", "sleep 2", "exec " .. real_mpv .. ' "$@"' }, bin_dir .. "/mpv")
+    os.execute("chmod +x " .. vim.fn.shellescape(bin_dir .. "/mpv"))
+    vim.env.PATH = bin_dir .. ":" .. vim.env.PATH
+  end
+end
+
 local hljod = require("hljod")
 hljod.setup({
   window = false,
@@ -132,6 +146,21 @@ end
 if check_mode then
   local session = nil
   local started = hljod.start(bufnr)
+  -- Issue play_from_start immediately, while still connecting (the
+  -- delayed wrapper guarantees this window): on the pre-fix code this
+  -- raised "attempt to index field 'ipc'" (ORDER 7); now it queues.
+  local early = { called = false, err = "__pending__" }
+  local early_ok, early_err = pcall(function()
+    hljod.play_from_start(bufnr, function(err)
+      early.called = true
+      early.err = err
+    end)
+  end)
+  if not early_ok then
+    print("MOCK_CHECK_FAIL play_from_start while connecting raised: " .. tostring(early_err))
+    vim.cmd("cquit 1")
+    return
+  end
   local connected = vim.wait(10000, function()
     session = hljod.get_session(bufnr)
     return started and session ~= nil and session.ipc ~= nil and session.ipc.connected and session.peaks ~= nil
@@ -141,7 +170,14 @@ if check_mode then
     vim.cmd("cquit 1")
     return
   end
-  hljod.play_from_start(bufnr)
+  local early_done = vim.wait(8000, function()
+    return early.called
+  end, 50)
+  if not early_done or early.err ~= nil then
+    print("MOCK_CHECK_FAIL queued play_from_start err=" .. tostring(early.err))
+    vim.cmd("cquit 1")
+    return
+  end
   local playing = vim.wait(8000, function()
     return session.last_time_pos ~= nil and session.last_time_pos >= 2
   end, 50)
