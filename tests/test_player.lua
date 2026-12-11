@@ -86,6 +86,7 @@ local T = MiniTest.new_set({
     pre_case = function()
       hljod.setup({
         window = false,
+        waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
         keys_preset = "terminal",
       })

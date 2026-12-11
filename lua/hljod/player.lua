@@ -1,7 +1,10 @@
 -- mpv process lifecycle and playback commands, one session per audio file.
 local config = require("hljod.config")
+local diff = require("hljod.diff")
+local follow = require("hljod.follow")
 local ipc_module = require("hljod.ipc")
 local parser = require("hljod.parser")
+local waveform = require("hljod.waveform")
 
 local M = {}
 M.sessions = {}
@@ -100,6 +103,9 @@ function M.attach_buffer(bufnr, audio_override)
   session.buffers[bufnr] = true
   vim.b[bufnr].hljod_audio_key = key
   M.rebuild_table(session, bufnr)
+  if config.current.waveform_editor then
+    waveform.ensure_peaks(session)
+  end
   return session
 end
 
@@ -142,6 +148,8 @@ local function mpv_args(session)
 end
 
 local function cleanup_session(session)
+  follow.clear_session(session)
+  waveform.close(session)
   session.job = nil
   session.proc_dead = true
   session.duration = nil
@@ -165,8 +173,8 @@ local function on_time_pos(session, data)
     return
   end
   session.last_time_pos = data
-  local entry = parser.line_for_time(session.time_table, data)
-  session.current_lnum = entry and entry.lnum or nil
+  follow.on_time_pos(session)
+  waveform.update(session)
 end
 
 function M.get_property(session, name, cb)
@@ -438,6 +446,183 @@ function M.play_from_start(session_or_bufnr, cb)
       cb(err)
     end
   end)
+end
+
+local function move_cursor_to_entry(bufnr, session, entry, keep_column)
+  if not entry then
+    return
+  end
+  local segment = M.segment_for_line(session, entry.lnum)
+  local col = segment and segment.text_col0 or 0
+  follow.set_cursor(bufnr, entry.lnum, col, keep_column)
+end
+
+local function set_loop_bounds(session, start_t, end_t, cb)
+  session.ipc:send({ "set_property", "ab-loop-a", start_t }, function(err1)
+    session.ipc:send({ "set_property", "ab-loop-b", end_t }, function(err2)
+      if cb then
+        cb(err2 or err1)
+      end
+    end)
+  end)
+end
+
+--- Toggle loop mode (design point c). Entering seeks back N seconds,
+--- loops M seconds, puts the cursor on the heard line and turns the
+--- mini.diff overlay on. Leaving clears the bounds in place and resumes
+--- cursor following if it is enabled. cb(err) optional.
+function M.toggle_loop(bufnr, cb)
+  local session = require_session(bufnr)
+  if not session or not session.ipc then
+    if cb then
+      cb("no session")
+    end
+    return
+  end
+  local cfg = config.current
+  M.get_property(session, "time-pos", function(err, data)
+    local pos = nil
+    if not err and type(data) == "number" then
+      pos = data
+    else
+      pos = session.last_time_pos
+    end
+
+    if session.loop_on then
+      session.loop_on = false
+      session.loop_a = nil
+      session.loop_b = nil
+      session.ipc:send({ "set_property", "ab-loop-a", "no" })
+      session.ipc:send({ "set_property", "ab-loop-b", "no" }, function(err2)
+        diff.set_overlay(session, bufnr, false)
+        waveform.update(session)
+        if session.follow_cursor and pos ~= nil then
+          local entry = parser.line_for_time(session.time_table, pos)
+          move_cursor_to_entry(bufnr, session, entry, true)
+        end
+        if cb then
+          cb(err2)
+        end
+      end)
+      return
+    end
+
+    if pos == nil then
+      local segment = M.segment_for_line(session, vim.api.nvim_win_get_cursor(0)[1])
+      if segment then
+        pos = segment.start
+      else
+        notify("hljod: no playback position yet", vim.log.levels.WARN)
+        if cb then
+          cb("no position")
+        end
+        return
+      end
+    end
+
+    local function proceed(duration)
+      local entry = parser.line_for_time(session.time_table, pos) or session.time_table[1]
+      local start_t = math.max(0, pos - cfg.loop_back_seconds)
+      local end_t = start_t + cfg.loop_seconds
+      if duration then
+        end_t = math.min(end_t, duration)
+      end
+      if end_t <= start_t then
+        end_t = start_t + cfg.loop_seconds
+      end
+      session.loop_on = true
+      session.loop_a = start_t
+      session.loop_b = end_t
+      move_cursor_to_entry(bufnr, session, entry, false)
+      diff.set_overlay(session, bufnr, true)
+      set_loop_bounds(session, start_t, end_t, function()
+        session.ipc:send({ "seek", start_t, "absolute+exact" }, function()
+          M.set_property(session, "pause", false, function(err3)
+            waveform.update(session)
+            if cb then
+              cb(err3)
+            end
+          end)
+        end)
+      end)
+    end
+
+    if session.duration then
+      proceed(session.duration)
+    else
+      M.get_property(session, "duration", function(err2, duration)
+        if not err2 and type(duration) == "number" then
+          session.duration = duration
+        end
+        proceed(session.duration)
+      end)
+    end
+  end)
+end
+
+--- Shift the loop span by the configured step (default: loop_seconds).
+--- Only meaningful in loop mode; otherwise a notification and no-op.
+function M.shift_loop(bufnr, direction, cb)
+  local session = require_session(bufnr)
+  if not session or not session.ipc then
+    if cb then
+      cb("no session")
+    end
+    return
+  end
+  if not session.loop_on or session.loop_a == nil or session.loop_b == nil then
+    notify("hljod: loop is off (shift ignored)", vim.log.levels.WARN)
+    if cb then
+      cb("loop off")
+    end
+    return
+  end
+  local cfg = config.current
+  local length = session.loop_b - session.loop_a
+  local step = cfg.loop_shift_seconds or cfg.loop_seconds
+  local new_a = session.loop_a + direction * step
+  local max_a = nil
+  if session.duration then
+    max_a = math.max(0, session.duration - length)
+  end
+  new_a = math.max(0, new_a)
+  if max_a then
+    new_a = math.min(new_a, max_a)
+  end
+  local new_b = new_a + length
+  if session.duration then
+    new_b = math.min(new_b, session.duration)
+  end
+  session.loop_a, session.loop_b = new_a, new_b
+  local entry = parser.line_for_time(session.time_table, new_a)
+  move_cursor_to_entry(bufnr, session, entry, false)
+  diff.set_overlay(session, bufnr, true)
+  set_loop_bounds(session, new_a, new_b, function()
+    session.ipc:send({ "seek", new_a, "absolute+exact" }, function()
+      M.set_property(session, "pause", false, function(err)
+        waveform.update(session)
+        if cb then
+          cb(err)
+        end
+      end)
+    end)
+  end)
+end
+
+--- Flip cursor following for a buffer's session. Returns the new state.
+--- Enabling syncs the cursor to the currently heard line immediately.
+function M.toggle_follow(bufnr)
+  local session = require_session(bufnr)
+  if not session then
+    return false
+  end
+  session.follow_cursor = not session.follow_cursor
+  if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
+    local entry = parser.line_for_time(session.time_table, session.last_time_pos)
+    move_cursor_to_entry(bufnr, session, entry, true)
+  end
+  notify("hljod: cursor follow " .. (session.follow_cursor and "on" or "off"))
+  return session.follow_cursor
 end
 
 return M

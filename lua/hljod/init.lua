@@ -2,6 +2,7 @@
 local config = require("hljod.config")
 local keys = require("hljod.keys")
 local player = require("hljod.player")
+local waveform = require("hljod.waveform")
 
 local M = {}
 
@@ -38,16 +39,16 @@ local function actions_for(bufnr)
       player.speed_step(bufnr, -3)
     end,
     loop_toggle = function()
-      vim.notify("hljod: loop mode arrives in step 4", vim.log.levels.WARN)
+      player.toggle_loop(bufnr)
     end,
     loop_shift_back = function()
-      vim.notify("hljod: loop mode arrives in step 4", vim.log.levels.WARN)
+      player.shift_loop(bufnr, -1)
     end,
     loop_shift_forward = function()
-      vim.notify("hljod: loop mode arrives in step 4", vim.log.levels.WARN)
+      player.shift_loop(bufnr, 1)
     end,
     follow_toggle = function()
-      vim.notify("hljod: cursor follow arrives in step 4", vim.log.levels.WARN)
+      player.toggle_follow(bufnr)
     end,
     stop = function()
       player.stop(bufnr)
@@ -71,6 +72,9 @@ local function attach_buffer(bufnr, audio_override)
       end
     end,
   })
+  if config.current.waveform_editor and config.waveform_height() > 0 then
+    waveform.open(session)
+  end
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group,
     buffer = bufnr,
@@ -126,6 +130,18 @@ function M.speed_step(delta_percent, bufnr)
   player.speed_step(bufnr or vim.api.nvim_get_current_buf(), delta_percent)
 end
 
+function M.toggle_loop(bufnr, cb)
+  player.toggle_loop(bufnr or vim.api.nvim_get_current_buf(), cb)
+end
+
+function M.shift_loop(direction, bufnr, cb)
+  player.shift_loop(bufnr or vim.api.nvim_get_current_buf(), direction, cb)
+end
+
+function M.toggle_follow(bufnr)
+  return player.toggle_follow(bufnr or vim.api.nvim_get_current_buf())
+end
+
 local function create_commands()
   vim.api.nvim_create_user_command("HljodStart", function()
     M.start()
@@ -164,6 +180,18 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodSpeedStepDown", function()
     M.speed_step(-3)
   end, { desc = "Speed -3 percentage points" })
+  vim.api.nvim_create_user_command("HljodLoopToggle", function()
+    M.toggle_loop()
+  end, { desc = "Toggle loop mode (seek back N, loop M)" })
+  vim.api.nvim_create_user_command("HljodLoopShiftForward", function()
+    M.shift_loop(1)
+  end, { desc = "Shift loop span forward" })
+  vim.api.nvim_create_user_command("HljodLoopShiftBack", function()
+    M.shift_loop(-1)
+  end, { desc = "Shift loop span back" })
+  vim.api.nvim_create_user_command("HljodFollowToggle", function()
+    M.toggle_follow()
+  end, { desc = "Toggle cursor following the audio" })
 end
 
 function M.setup(user_config)

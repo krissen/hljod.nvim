@@ -3,7 +3,15 @@ local M = {}
 M.defaults = {
   files = { "*_korr.txt" },
   audio_exts = { ".mp3", ".wav", ".m4a", ".flac" },
-  window = true,
+  window = false,
+  waveform_editor = true,
+  waveform_rows = 2,
+  waveform_span_rows = 1,
+  waveform_time_rows = 1,
+  waveform_view_seconds = 120,
+  waveform_bucket_seconds = 0.1,
+  waveform_pos_hl = "CursorLine",
+  waveform_loop_hl = "Visual",
   mpv_args_extra = {},
   hl_group = "CursorLine",
   loop_back_seconds = 20,
@@ -34,6 +42,20 @@ local function validate(config)
   end
   if type(config.window) ~= "boolean" then
     fail("window must be a boolean")
+  end
+  if type(config.waveform_editor) ~= "boolean" then
+    fail("waveform_editor must be a boolean")
+  end
+  for _, field in ipairs({ "waveform_rows", "waveform_span_rows", "waveform_time_rows" }) do
+    if type(config[field]) ~= "number" or config[field] < 0 or math.floor(config[field]) ~= config[field] then
+      fail(field .. " must be a non-negative integer")
+    end
+  end
+  if type(config.waveform_view_seconds) ~= "number" or config.waveform_view_seconds <= 0 then
+    fail("waveform_view_seconds must be a positive number")
+  end
+  if type(config.waveform_bucket_seconds) ~= "number" or config.waveform_bucket_seconds <= 0 then
+    fail("waveform_bucket_seconds must be a positive number")
   end
   if type(config.loop_back_seconds) ~= "number" or config.loop_back_seconds < 0 then
     fail("loop_back_seconds must be a non-negative number")
@@ -71,6 +93,14 @@ function M.setup(user)
   validate(merged)
   M.current = merged
   return merged
+end
+
+--- Total editor-waveform band height in rows (0 disables the band).
+function M.waveform_height()
+  if not M.current.waveform_editor then
+    return 0
+  end
+  return M.current.waveform_rows + M.current.waveform_span_rows + M.current.waveform_time_rows
 end
 
 function M.effective_keys_preset()
