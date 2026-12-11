@@ -116,7 +116,7 @@ Tabellen (suffix efter prefixet, allt i `lua/hljod/keys.lua` som data): `play_pa
 
 Varje mappning sätts buffertlokalt med en `desc` ("hljod: play/pause" med mera), och om which-key.nvim finns registrerar pluginet gruppen `+hljod` under prefixet, så menyn visas efter prefixet; utan which-key fungerar allt och `desc` finns ändå på mappningarna. Inget beroende tvingas.
 
-Känd kostnad, att skriva i README: prefixet `'` skuggar mark-hopp `'` + bokstav för just suffixbokstäverna i korrbufferten (till exempel `'b` och `'f` går till loop/följ i stället för marken) — ett explicit avvägt pris för ett enda prefix överallt, och den som behöver markhoppen kan byta prefix till exempelvis `<leader>j`.
+Känd kostnad, att skriva i README: prefixet `'` skuggar markhoppen `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (namngivna markeringar), `'.` (senaste ändring) samt `'0`, `'7`, `'8` (positioner ur shada/historiken) i korrbufferten; backtick-varianterna (`` `b ``, `` `. ``, `` `0 `` med flera) fortsätter att fungera och `''` (hoppa tillbaka) skuggas inte eftersom inget suffix är `'` — suffixet `'` är därför inte tillåtet i regeltestet (ORDER 13 H1). Ett explicit avvägt pris för ett enda prefix överallt, och den som behöver markhoppen kan byta prefix till exempelvis `<leader>j`.
 
 ## (g) Testramverk och riktig mpv
 

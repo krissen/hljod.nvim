@@ -54,7 +54,7 @@ Commands: `:HljodStart`, `:HljodStop`, `:HljodAttach [audio]`, `:HljodPlayPause`
 
 ## Keys
 
-One scheme everywhere (Neovide and terminal alike): a common prefix — an apostrophe (`'`) by default — followed by a short suffix. Normal mode only in v1 (press Esc first, then the chord; an insert-mode chord may come later). The prefix shadows mark jumps (`'x`) for exactly these suffix letters inside korr buffers — that is the accepted cost of a single memorable prefix; change `keys_prefix` in setup if you need your marks back.
+One scheme everywhere (Neovide and terminal alike): a common prefix — an apostrophe (`'`) by default — followed by a short suffix. Normal mode only in v1 (press Esc first, then the chord; an insert-mode chord may come later). The prefix shadows these mark jumps inside korr buffers: `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change), `'0`, `'7` and `'8` (jump-list positions from shada/history). The backtick variants (`` `b ``, `` `. ``, `` `0 ``, …) keep working, and `''` (jump back) is not shadowed. That is the accepted cost of a single memorable prefix; change `keys_prefix` in setup if you need those jumps back.
 
 | Action | Keys |
 |---|---|
