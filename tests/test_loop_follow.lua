@@ -516,6 +516,22 @@ T["continuation lines are marked together with their segment"] = function()
   MiniTest.expect.equality(#marks, 2)
   MiniTest.expect.equality(marks[1][2], 0)
   MiniTest.expect.equality(marks[2][2], 1)
+  -- Loop marks cover the continuation line too (loop namespace).
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  MiniTest.expect.equality(wait_until(function()
+    return done
+  end), true)
+  MiniTest.expect.equality(loop_mark_rows(), { 0, 1, 2, 3 })
+  local off = false
+  player.toggle_loop(bufnr, function()
+    off = true
+  end)
+  wait_until(function()
+    return off
+  end)
 end
 
 T["rebuilding the time table never moves the cursor (D1)"] = function()
@@ -556,6 +572,35 @@ T["loop marks from the first line when the span starts before it (D5)"] = functi
   end
   MiniTest.expect.equality(rows, { 0, 1, 2 })
   vim.cmd("bwipeout! " .. buf)
+end
+
+T["loop exit from playing stays playing (H5)"] = function()
+  seek_paused(47)
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end)
+  MiniTest.expect.equality(wait_until(function()
+    return (session.last_time_pos or 0) >= 33
+  end), true)
+  local off_done = false
+  player.toggle_loop(bufnr, function()
+    off_done = true
+  end)
+  MiniTest.expect.equality(wait_until(function()
+    return off_done
+  end), true)
+  MiniTest.expect.equality(session.loop_on, false)
+  MiniTest.expect.equality(
+    wait_property(session, "pause", function(data)
+      return data == false
+    end),
+    true
+  )
+  player.set_pause(session, true)
 end
 
 return T
