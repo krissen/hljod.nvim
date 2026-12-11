@@ -19,6 +19,7 @@ function Ipc.new()
     next_id = 1,
     timer = nil,
     on_close = nil,
+    on_event = nil,
     connect_attempt = 0,
     socket_path = nil,
   }, Ipc)
@@ -93,6 +94,11 @@ function Ipc:_process_line(line)
     local observer = self.observers[message.id]
     vim.schedule(function()
       observer(message.data, message.name)
+    end)
+  elseif message.event and message.event ~= "property-change" and self.on_event then
+    local on_event = self.on_event
+    vim.schedule(function()
+      on_event(message.event, message)
     end)
   end
 end

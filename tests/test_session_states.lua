@@ -222,6 +222,12 @@ local T = MiniTest.new_set({
       if vim.fn.filereadable(mp3) ~= 1 then
         error("ffmpeg fixture generation failed: " .. output)
       end
+      local broken = fixture_dir .. "/broken.mp3"
+      os.execute("head -c 204800 /dev/urandom > " .. vim.fn.shellescape(broken) .. " 2>/dev/null")
+      vim.fn.writefile({
+        "[00:00.00] SPEAKER_00: segment one",
+        "[00:10.00] SPEAKER_00: segment two",
+      }, fixture_dir .. "/broken_korr.txt")
     end,
     pre_case = function()
       set_path_mode("real")
@@ -550,6 +556,47 @@ T["detaching the last buffer without mpv removes session and band (D7)"] = funct
   player.detach_buffer(bufnr)
   MiniTest.expect.equality(hljod.get_session(bufnr), nil)
   MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), false)
+end
+
+T["broken audio file: end-file error notifies once, queue fails, no tracks (D3)"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/broken_korr.txt"))
+  local broken_buf = vim.api.nvim_get_current_buf()
+  local broken_session = hljod.attach(broken_buf)
+  MiniTest.expect.equality(broken_session ~= nil, true)
+  MiniTest.expect.equality(hljod.start(broken_buf), true)
+  local queued = { called = false, err = nil }
+  local ok = pcall(function()
+    player.seek_absolute(broken_session, 5, function(err)
+      queued.called = true
+      queued.err = err
+    end)
+  end)
+  MiniTest.expect.equality(ok, true)
+  local notified = wait_until(function()
+    for _, message in ipairs(messages) do
+      if message:find("could not load", 1, true) then
+        return true
+      end
+    end
+    return false
+  end, "could-not-load notification for broken audio")
+  vim.notify = original_notify
+  MiniTest.expect.equality(notified, true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return queued.called
+    end, "queued seek fails after load error"),
+    true
+  )
+  MiniTest.expect.equality(queued.err, NOT_RUNNING)
+  MiniTest.expect.equality(broken_session.state, "dead")
+  MiniTest.expect.equality(broken_session.sub_ids, nil)
+  vim.cmd("bwipeout! " .. broken_buf)
 end
 
 return T

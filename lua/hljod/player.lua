@@ -310,7 +310,7 @@ local function launch(session)
     on_exit = function(_, code)
       vim.schedule(function()
         session.ipc:close()
-        if not session.stop_requested then
+        if not session.stop_requested and not session.load_error_notified then
           local tail_lines = {}
           for i = math.max(1, #session.log_tail - 2), #session.log_tail do
             tail_lines[#tail_lines + 1] = session.log_tail[i]
@@ -336,6 +336,32 @@ local function launch(session)
   end
   local client = ipc_module.new()
   session.ipc = client
+  session.load_failed = false
+  local function fail_load(detail)
+    if session.load_failed then
+      return
+    end
+    session.load_failed = true
+    local tail_lines = {}
+    for i = math.max(1, #session.log_tail - 2), #session.log_tail do
+      tail_lines[#tail_lines + 1] = session.log_tail[i]
+    end
+    local tail = table.concat(tail_lines, " | ")
+    notify(
+      "hljod: mpv could not load the audio file" .. detail .. (tail ~= "" and (" — " .. tail) or ""),
+      vim.log.levels.ERROR
+    )
+    session.load_error_notified = true
+    set_state(session, "dead")
+    if session.job then
+      vim.fn.jobstop(session.job)
+    end
+  end
+  client.on_event = function(event_name, event)
+    if event_name == "end-file" and event.reason == "error" and session.state == "connecting" then
+      fail_load(event.file_error and (": " .. tostring(event.file_error)) or "")
+    end
+  end
   client.on_close = function()
     if session.state == "connecting" or session.state == "connected" then
       set_state(session, "dead")
@@ -354,6 +380,12 @@ local function launch(session)
       -- "connected" and flush the queue. That keeps seeks issued
       -- while connecting from hitting a still-loading demuxer.
       local function finish_connect()
+        if session.load_failed then
+          if session.state == "connecting" then
+            set_state(session, "dead")
+          end
+          return
+        end
         if session.state ~= "connecting" then
           return
         end
@@ -375,6 +407,15 @@ local function launch(session)
         duration_attempts = duration_attempts + 1
         client:send({ "get_property", "duration" }, function(err, data)
           if (err or type(data) ~= "number") and duration_attempts < 100 and session.state == "connecting" then
+            -- The end-file event can fire before our client connects;
+            -- idle-active + no duration is the reliable fallback signal.
+            if duration_attempts % 5 == 0 then
+              client:send({ "get_property", "idle-active" }, function(_, idle)
+                if idle == true and session.state == "connecting" then
+                  fail_load(": player idle without a loaded file")
+                end
+              end)
+            end
             vim.defer_fn(fetch_duration, 100)
             return
           end
@@ -422,6 +463,12 @@ function M.start(bufnr)
   end
   if vim.fn.exepath("mpv") == "" then
     notify("mpv not found on PATH", vim.log.levels.ERROR)
+    return false
+  end
+  if vim.fn.filereadable(session.audio) ~= 1 then
+    session.load_failed = true
+    set_state(session, "dead")
+    notify("hljod: audio file not found: " .. session.audio, vim.log.levels.ERROR)
     return false
   end
   set_state(session, "connecting")
