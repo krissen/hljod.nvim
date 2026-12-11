@@ -37,19 +37,45 @@ function M.ref_lines(session)
   local text = file:read("*a")
   file:close()
   local lines = parser.srt_to_korr_lines(text)
-  -- Compare on text, not timestamps (ORDER 9 point 5): stamp each
-  -- reference line with the korr buffer's own timestamp for the same
-  -- segment, so centisecond rounding in the srt cannot fake a change.
-  local prefixes = {}
+  -- Compare on text, not timestamps (ORDER 9 point 5, A1 in round 2):
+  -- pair each reference cue with a korr line by TIME (within 0.02 s),
+  -- never by index, so merging/splitting/deleting segments cannot
+  -- cascade false changes into every following line. Unpaired cues
+  -- keep their srt-derived timestamp.
+  local function prefix_cs(prefix)
+    local m, sec, cs = prefix:match("^%[(%d+):(%d+)%.(%d+)%]")
+    if not m then
+      return nil
+    end
+    return (tonumber(m) * 60 + tonumber(sec)) * 100 + tonumber(cs)
+  end
+  local entries = {}
   for _, line in ipairs(session.lines or {}) do
-    if parser.parse_line(line) then
-      prefixes[#prefixes + 1] = line:match("^%[[^%]]+%]")
+    local segment = parser.parse_line(line)
+    if segment then
+      entries[#entries + 1] = {
+        cs = math.floor(segment.start * 100 + 0.5),
+        prefix = line:match("^%[[^%]]+%]"),
+      }
     end
   end
+  local used = {}
   for i, ref_line in ipairs(lines) do
-    local prefix = prefixes[i]
-    if prefix then
-      lines[i] = ref_line:gsub("^%[[^%]]+%]", prefix, 1)
+    local ref_cs = prefix_cs(ref_line:match("^%[[^%]]+%]") or "")
+    if ref_cs then
+      local best, best_diff = nil, nil
+      for j, entry in ipairs(entries) do
+        if not used[j] then
+          local diff_cs = math.abs(entry.cs - ref_cs)
+          if not best_diff or diff_cs < best_diff then
+            best, best_diff = j, diff_cs
+          end
+        end
+      end
+      if best and best_diff <= 2 then
+        lines[i] = ref_line:gsub("^%[[^%]]+%]", entries[best].prefix, 1)
+        used[best] = true
+      end
     end
   end
   session.ref_lines = lines

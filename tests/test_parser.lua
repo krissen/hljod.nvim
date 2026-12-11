@@ -155,4 +155,49 @@ T["continuation before the first segment is unparsed, blanks are fine"] = functi
   MiniTest.expect.equality(#segments[1].parts, 1)
 end
 
+T["overlay reference pairs cues to korr lines by time (A1 matrix)"] = function()
+  local diff = require("hljod.diff")
+  local korr = vim.fn.readfile("tests/fixtures/samtal/samtal_korr.txt")
+  local function count_changed(lines)
+    local session = { original_srt = "tests/fixtures/samtal/samtal.srt", lines = lines }
+    local ref = diff.ref_lines(session)
+    local hunks =
+      vim.diff(table.concat(ref, "\n") .. "\n", table.concat(lines, "\n") .. "\n", { result_type = "indices" })
+    local changed = 0
+    for _, h in ipairs(hunks) do
+      changed = changed + math.max(h[2], h[4])
+    end
+    return #hunks, changed
+  end
+
+  local nh, nc = count_changed(korr)
+  MiniTest.expect.equality(nh, 0)
+  MiniTest.expect.equality(nc, 0)
+
+  local merged = vim.deepcopy(korr)
+  merged[4] = merged[4] .. " " .. merged[5]:gsub("^%[[^%]]+%]%s+SPEAKER_%d+:%s+", "")
+  table.remove(merged, 5)
+  nh, nc = count_changed(merged)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 2)
+
+  local split = vim.deepcopy(korr)
+  table.insert(split, 3, "[00:02.00] SPEAKER_01: inskjuten rad")
+  nh, nc = count_changed(split)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 1)
+
+  local deleted = vim.deepcopy(korr)
+  table.remove(deleted, 5)
+  nh, nc = count_changed(deleted)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 1)
+
+  local changed_text = vim.deepcopy(korr)
+  changed_text[5] = changed_text[5]:gsub("vikarie", "ersättare")
+  nh, nc = count_changed(changed_text)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 1)
+end
+
 return T
