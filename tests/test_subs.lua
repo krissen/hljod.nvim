@@ -176,7 +176,7 @@ T["revised srt is generated from the buffer and both tracks are selected"] = fun
   MiniTest.expect.equality(session.sub_ids.revised ~= nil, true)
   MiniTest.expect.equality(session.sub_ids.original ~= nil, true)
 
-  player.seek_absolute(session, 2)
+  helpers.seek_confirmed(player, session, 2, "seek to first cue")
   MiniTest.expect.equality(
     wait_property(session, "sub-text", function(data)
       return data == "SPEAKER_00: revised segment one"
@@ -192,13 +192,13 @@ T["revised srt is generated from the buffer and both tracks are selected"] = fun
 end
 
 T["a saved correction appears in sub-text after sub-reload"] = function()
-  player.seek_absolute(session, 2)
+  helpers.seek_confirmed(player, session, 2, "seek to first cue before edit")
   wait_property(session, "sub-text", function(data)
     return data == "SPEAKER_00: revised segment one"
   end)
   vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "[00:00.00] SPEAKER_00: revised EDITED word" })
   vim.cmd.write()
-  player.seek_absolute(session, 2)
+  helpers.seek_confirmed(player, session, 2, "seek to first cue after edit")
   MiniTest.expect.equality(
     wait_property(session, "sub-text", function(data)
       return data == "SPEAKER_00: revised EDITED word"

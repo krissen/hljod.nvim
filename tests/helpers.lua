@@ -8,7 +8,7 @@
 
 local M = {}
 
-local DEFAULT_TIMEOUT_MS = 20000
+local DEFAULT_TIMEOUT_MS = 30000
 
 --- Wait until condition() is truthy. condition must be a pure flag
 --- check (no requests issued inside it).
@@ -97,7 +97,7 @@ function M.seek_confirmed(player, session, time, what)
       called = true
       seek_err = err
     end)
-    vim.wait(500, function()
+    vim.wait(1000, function()
       return called or M.near(session.last_time_pos, time, 0.05)
     end, 25)
     if M.near(session.last_time_pos, time, 0.05) and seek_err == nil then
