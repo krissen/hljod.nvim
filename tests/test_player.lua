@@ -135,7 +135,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      local leftovers = run_system("pgrep -f '[m]pv.*hljod-' || true")
+      local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/player-' || true")
       MiniTest.expect.equality(vim.trim(leftovers), "")
     end,
   },

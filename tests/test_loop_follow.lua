@@ -1,0 +1,334 @@
+-- Loop mode, cursor follow and the editor waveform window against a
+-- real mpv (headless). Fixtures are generated with ffmpeg in
+-- ./.grunt-tmp/tests/; every case stops its mpv.
+
+local hljod = require("hljod")
+local player = require("hljod.player")
+local waveform = require("hljod.waveform")
+local follow = require("hljod.follow")
+
+local fixture_dir = nil
+local session = nil
+local bufnr = nil
+
+local function run_system(command)
+  local handle = io.popen(command .. " 2>/dev/null")
+  if not handle then
+    return ""
+  end
+  local output = handle:read("*a") or ""
+  handle:close()
+  return output
+end
+
+local function wait_until(condition, timeout_ms)
+  return vim.wait(timeout_ms or 8000, condition, 50)
+end
+
+local function wait_property(session_, name, predicate, timeout_ms)
+  local found = false
+  local issued = false
+  return wait_until(function()
+    if not issued then
+      issued = true
+      player.get_property(session_, name, function(_, data)
+        issued = false
+        if predicate(data) then
+          found = true
+        end
+      end)
+    end
+    return found
+  end, timeout_ms)
+end
+
+local function near(value, target, tolerance)
+  return type(value) == "number" and math.abs(value - target) <= tolerance
+end
+
+local function seek_paused(time)
+  player.set_pause(session, true)
+  player.seek_absolute(session, time)
+  wait_until(function()
+    return near(session.last_time_pos, time, 0.3)
+  end)
+end
+
+local function mini_diff_overlay()
+  local mini_diff = package.loaded["mini.diff"]
+  if not mini_diff then
+    pcall(function()
+      mini_diff = require("mini.diff")
+    end)
+  end
+  if not mini_diff then
+    return nil
+  end
+  local ok, data = pcall(mini_diff.get_buf_data, bufnr)
+  if ok and data then
+    return data.overlay
+  end
+  return nil
+end
+
+local T = MiniTest.new_set({
+  hooks = {
+    pre_once = function()
+      if vim.fn.exepath("mpv") == "" or vim.fn.exepath("ffmpeg") == "" then
+        error("integration tests require mpv and ffmpeg on PATH")
+      end
+      pcall(function()
+        local mini_diff = require("mini.diff")
+        mini_diff.setup({ source = mini_diff.gen_source.none() })
+      end)
+      fixture_dir = vim.fn.getcwd()
+        .. "/.grunt-tmp/tests/loop-"
+        .. tostring(os.time())
+        .. "-"
+        .. tostring(vim.fn.getpid())
+      vim.fn.mkdir(fixture_dir, "p")
+      local mp3 = fixture_dir .. "/tone.mp3"
+      local output = run_system(
+        "ffmpeg -y -v error -f lavfi -i 'sine=frequency=330:duration=120' -c:a libmp3lame -b:a 128k "
+          .. vim.fn.shellescape(mp3)
+      )
+      if vim.fn.filereadable(mp3) ~= 1 then
+        error("ffmpeg fixture generation failed: " .. output)
+      end
+      local lines = {}
+      for i = 0, 11 do
+        lines[#lines + 1] =
+          string.format("[%02d:%02d.00] SPEAKER_00: segment %d", math.floor(i * 10 / 60), (i * 10) % 60, i + 1)
+      end
+      vim.fn.writefile(lines, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile({
+        "1",
+        "00:00:00,000 --> 00:00:10,000",
+        "SPEAKER_00: segment 1 (machine)",
+        "",
+        "2",
+        "00:00:40,000 --> 00:00:50,000",
+        "SPEAKER_00: segment 5 (machine)",
+        "",
+      }, fixture_dir .. "/tone.srt")
+    end,
+    pre_case = function()
+      hljod.setup({
+        window = false,
+        waveform_editor = false,
+        mpv_args_extra = { "--ao=null", "--vo=null" },
+        keys_preset = "terminal",
+        loop_back_seconds = 20,
+        loop_seconds = 30,
+      })
+      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      bufnr = vim.api.nvim_get_current_buf()
+      session = nil
+      MiniTest.expect.equality(hljod.start(bufnr), true)
+      local connected = wait_until(function()
+        session = hljod.get_session(bufnr)
+        return session ~= nil and session.ipc ~= nil and session.ipc.connected
+      end)
+      if not connected then
+        error("mpv session did not connect: " .. tostring(session and session.connect_error))
+      end
+      wait_property(session, "duration", function(data)
+        return type(data) == "number"
+      end)
+      player.set_pause(session, true)
+    end,
+    post_case = function()
+      if session then
+        pcall(function()
+          player.stop(session)
+        end)
+        wait_until(function()
+          return session.proc_dead
+        end, 5000)
+      end
+      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+        pcall(vim.cmd, "bwipeout! " .. bufnr)
+      end
+      session = nil
+      bufnr = nil
+    end,
+    post_once = function()
+      if fixture_dir then
+        vim.fn.delete(fixture_dir, "rf")
+      end
+      local leftovers = run_system("pgrep -f '[m]pv.*hljod-.*tests/loop-' || true")
+      MiniTest.expect.equality(vim.trim(leftovers), "")
+    end,
+  },
+})
+
+T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = function()
+  seek_paused(47)
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return done
+    end),
+    true
+  )
+  MiniTest.expect.equality(session.loop_on, true)
+  MiniTest.expect.equality(near(session.loop_a, 27, 0.01), true)
+  MiniTest.expect.equality(near(session.loop_b, 57, 0.01), true)
+  MiniTest.expect.equality(
+    wait_property(session, "ab-loop-a", function(data)
+      return near(data, 27, 0.01)
+    end),
+    true
+  )
+  MiniTest.expect.equality(
+    wait_property(session, "ab-loop-b", function(data)
+      return near(data, 57, 0.01)
+    end),
+    true
+  )
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  MiniTest.expect.equality(cursor[1], 5)
+  MiniTest.expect.equality(cursor[2], session.segments[5].text_col0)
+  MiniTest.expect.equality(mini_diff_overlay(), true)
+
+  local off_done = false
+  player.toggle_loop(bufnr, function()
+    off_done = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return off_done
+    end),
+    true
+  )
+  MiniTest.expect.equality(session.loop_on, false)
+  MiniTest.expect.equality(mini_diff_overlay(), false)
+end
+
+T["loop toggle near start clamps the span at zero"] = function()
+  seek_paused(5)
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return done
+    end),
+    true
+  )
+  MiniTest.expect.equality(near(session.loop_a, 0, 0.01), true)
+  MiniTest.expect.equality(near(session.loop_b, 30, 0.01), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 1)
+end
+
+T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
+  seek_paused(50)
+  local done = false
+  player.toggle_loop(bufnr, function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end)
+  MiniTest.expect.equality(near(session.loop_a, 30, 0.01), true)
+
+  local shifted = false
+  player.shift_loop(bufnr, 1, function()
+    shifted = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return shifted
+    end),
+    true
+  )
+  MiniTest.expect.equality(near(session.loop_a, 60, 0.01), true)
+  MiniTest.expect.equality(near(session.loop_b, 90, 0.01), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 7)
+
+  shifted = false
+  player.shift_loop(bufnr, -1, function()
+    shifted = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return shifted
+    end),
+    true
+  )
+  MiniTest.expect.equality(near(session.loop_a, 30, 0.01), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 4)
+
+  local off_done = false
+  player.toggle_loop(bufnr, function()
+    off_done = true
+  end)
+  wait_until(function()
+    return off_done
+  end)
+  local err_seen = nil
+  player.shift_loop(bufnr, 1, function(err)
+    err_seen = err
+  end)
+  MiniTest.expect.equality(err_seen, "loop off")
+  MiniTest.expect.equality(session.loop_on, false)
+end
+
+T["follow marks the heard line and only moves the cursor when enabled"] = function()
+  seek_paused(25)
+  MiniTest.expect.equality(session.current_lnum, 3)
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, follow.namespace(), 0, -1, {})
+  MiniTest.expect.equality(#marks, 1)
+  MiniTest.expect.equality(marks[1][2], 2) -- 0-based row 2 == line 3
+
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  seek_paused(35)
+  MiniTest.expect.equality(session.current_lnum, 4)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 1)
+
+  MiniTest.expect.equality(player.toggle_follow(bufnr), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 4)
+
+  seek_paused(65)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 7)
+
+  MiniTest.expect.equality(player.toggle_follow(bufnr), false)
+  seek_paused(75)
+  MiniTest.expect.equality(session.current_lnum, 8)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 7)
+end
+
+T["waveform window opens with configured band height and renders"] = function()
+  hljod.setup({
+    window = false,
+    waveform_editor = true,
+    waveform_rows = 1,
+    waveform_span_rows = 1,
+    waveform_time_rows = 0,
+    mpv_args_extra = { "--ao=null", "--vo=null" },
+    keys_preset = "terminal",
+  })
+  waveform.ensure_peaks(session)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.peaks ~= nil
+    end),
+    true
+  )
+  MiniTest.expect.equality(#session.peaks, 1200)
+  MiniTest.expect.equality(waveform.open(session), true)
+  MiniTest.expect.equality(vim.api.nvim_win_is_valid(session.wave_win), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_height(session.wave_win), 2)
+  local lines = vim.api.nvim_buf_get_lines(session.wave_buf, 0, -1, false)
+  MiniTest.expect.equality(#lines, 2)
+  MiniTest.expect.equality(#lines[1] > 0, true)
+  waveform.close(session)
+  MiniTest.expect.equality(session.wave_win, nil)
+end
+
+return T

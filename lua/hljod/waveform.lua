@@ -144,14 +144,33 @@ local function format_mmss(seconds)
   return string.format("%02d:%02d", math.floor(total / 60), total % 60)
 end
 
+local function utf8_chars(text)
+  local chars = {}
+  local i = 1
+  while i <= #text do
+    local byte = text:byte(i)
+    local length = 1
+    if byte >= 0xF0 then
+      length = 4
+    elseif byte >= 0xE0 then
+      length = 3
+    elseif byte >= 0xC0 then
+      length = 2
+    end
+    chars[#chars + 1] = text:sub(i, i + length - 1)
+    i = i + length
+  end
+  return chars
+end
+
 local function place_label(chars, width, column, text)
   if column < 0 or column >= width then
     return
   end
-  for i = 1, #text do
-    local index = column + i
+  for offset, char in ipairs(utf8_chars(text)) do
+    local index = column + offset - 1
     if index >= 1 and index <= width then
-      chars[index] = text:sub(i, i)
+      chars[index] = char
     end
   end
 end
