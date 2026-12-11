@@ -53,6 +53,13 @@ function M.rebuild_table(session, bufnr)
   if session.loop_on then
     follow.apply_loop_range(session)
   end
+  -- Rebuilt segments may have gained/lost continuation lines: force
+  -- the current-line marking to be recomputed on the next event (and
+  -- immediately, when a position is already known).
+  session.current_lnum = nil
+  if session.last_time_pos ~= nil then
+    follow.on_time_pos(session)
+  end
   return session.segments
 end
 

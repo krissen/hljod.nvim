@@ -40,6 +40,13 @@ function M.apply_loop_range(session)
       if session.loop_on and session.loop_a ~= nil and session.loop_b ~= nil then
         local first = parser.line_for_time(session.time_table, session.loop_a)
         local last = parser.line_for_time(session.time_table, session.loop_b - 1e-6) or first
+        if last then
+          for _, segment in ipairs(session.segments) do
+            if segment.lnum == last.lnum and segment.parts then
+              last = { lnum = segment.parts[#segment.parts].lnum }
+            end
+          end
+        end
         if first and last then
           for lnum = first.lnum, last.lnum do
             local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ""
@@ -123,14 +130,31 @@ function M.on_time_pos(session)
   if not changed then
     return false
   end
+  local segment = nil
+  if lnum then
+    for _, candidate in ipairs(session.segments) do
+      if candidate.lnum == lnum then
+        segment = candidate
+        break
+      end
+    end
+  end
+  local part_lnums = {}
+  if segment and segment.parts then
+    for _, part in ipairs(segment.parts) do
+      part_lnums[#part_lnums + 1] = part.lnum
+    end
+  elseif lnum then
+    part_lnums = { lnum }
+  end
   for bufnr in pairs(session.buffers) do
     if vim.api.nvim_buf_is_valid(bufnr) then
       local ns = M.namespace()
       vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
-      if lnum then
-        vim.api.nvim_buf_set_extmark(bufnr, ns, lnum - 1, 0, {
-          end_line = lnum - 1,
-          end_col = #vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or 0,
+      for _, part_lnum in ipairs(part_lnums) do
+        vim.api.nvim_buf_set_extmark(bufnr, ns, part_lnum - 1, 0, {
+          end_line = part_lnum - 1,
+          end_col = #vim.api.nvim_buf_get_lines(bufnr, part_lnum - 1, part_lnum, false)[1] or 0,
           hl_group = config.current.hl_group,
         })
       end

@@ -43,17 +43,15 @@ end
 --- Generate the revised srt from buffer lines. Returns true on success.
 function M.write_revised(session, bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local unparsed = {}
-  for i, line in ipairs(lines) do
-    if line:match("%S") and not parser.parse_line(line) then
-      unparsed[#unparsed + 1] = i
-    end
-  end
+  -- Continuation lines (with or without a speaker change) belong to
+  -- the segment above and never warn; only lines before the first
+  -- timestamped segment are orphans worth reporting (D4/ORDER 12).
+  local unparsed = parser.unparsed_lines(lines)
   if #unparsed > 0 then
     notify(
       "hljod: "
         .. tostring(#unparsed)
-        .. " line(s) do not parse as segments (lines "
+        .. " line(s) before the first timestamped segment (lines "
         .. table.concat(unparsed, ", ")
         .. "); skipped in revised srt",
       vim.log.levels.WARN

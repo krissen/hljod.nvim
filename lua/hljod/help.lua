@@ -41,6 +41,7 @@ function M.lines()
     end
   end
   lines[#lines + 1] = ""
+  lines[#lines + 1] = "A SPEAKER_xx: line inside a segment marks a speaker change; a plain line continues the segment."
   lines[#lines + 1] = "Close with q or Esc. Loop mode also shows the machine original (mini.diff overlay)."
   return lines
 end

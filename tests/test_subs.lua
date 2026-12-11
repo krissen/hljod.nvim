@@ -50,6 +50,10 @@ end
 local T = MiniTest.new_set({
   hooks = {
     pre_once = function()
+      pcall(function()
+        local mini_diff = require("mini.diff")
+        mini_diff.setup({ source = mini_diff.gen_source.none() })
+      end)
       if vim.fn.exepath("mpv") == "" or vim.fn.exepath("ffmpeg") == "" then
         error("integration tests require mpv and ffmpeg on PATH")
       end
@@ -135,29 +139,39 @@ T["to_srt builds the expected fixture text and rejects non-monotonic times"] = f
     table.concat({
       "1",
       "00:00:00,000 --> 00:00:05,000",
-      "SPEAKER_00: revised segment one",
+      "[SPEAKER_00]: revised segment one",
       "",
       "2",
       "00:00:05,000 --> 00:00:10,000",
-      "SPEAKER_01: revised segment two",
+      "[SPEAKER_01]: revised segment two",
       "",
       "3",
       "00:00:10,000 --> 00:00:15,000",
-      "SPEAKER_00: revised segment three",
+      "[SPEAKER_00]: revised segment three",
       "",
       "4",
       "00:00:15,000 --> 00:00:20,000",
-      "SPEAKER_01: revised segment four",
+      "[SPEAKER_01]: revised segment four",
       "",
       "5",
       "00:00:20,000 --> 00:00:25,000",
-      "SPEAKER_00: revised segment five",
+      "[SPEAKER_00]: revised segment five",
       "",
       "6",
       "00:00:25,000 --> 00:00:30,000",
-      "SPEAKER_01: revised segment six",
+      "[SPEAKER_01]: revised segment six",
       "",
     }, "\n")
+  )
+  local change_text, change_ok = parser.to_srt({
+    "[00:00.00] SPEAKER_00: Oskar says the budget part.",
+    "SPEAKER_01: Ja.",
+    "[00:05.00] SPEAKER_01: next segment",
+  }, 10)
+  MiniTest.expect.equality(change_ok, true)
+  MiniTest.expect.equality(
+    change_text,
+    "1\n00:00:00,000 --> 00:00:05,000\n[SPEAKER_00]: Oskar says the budget part.\n[SPEAKER_01]: Ja.\n\n2\n00:00:05,000 --> 00:00:10,000\n[SPEAKER_01]: next segment\n"
   )
   local bad_lines = {
     "[00:10.00] SPEAKER_00: later first",
@@ -171,7 +185,7 @@ end
 T["revised srt is generated from the buffer and both tracks are selected"] = function()
   local generated = read_file(fixture_dir .. "/tone_korr.srt")
   MiniTest.expect.equality(generated ~= nil, true)
-  MiniTest.expect.equality(generated:find("SPEAKER_00: revised segment one", 1, true) ~= nil, true)
+  MiniTest.expect.equality(generated:find("[SPEAKER_00]: revised segment one", 1, true) ~= nil, true)
   MiniTest.expect.equality(generated:find("00:00:25,000 --> 00:00:30,000", 1, true) ~= nil, true)
   MiniTest.expect.equality(session.sub_ids.revised ~= nil, true)
   MiniTest.expect.equality(session.sub_ids.original ~= nil, true)
@@ -179,7 +193,7 @@ T["revised srt is generated from the buffer and both tracks are selected"] = fun
   helpers.seek_confirmed(player, session, 2, "seek to first cue")
   MiniTest.expect.equality(
     wait_property(session, "sub-text", function(data)
-      return data == "SPEAKER_00: revised segment one"
+      return data == "[SPEAKER_00]: revised segment one"
     end),
     true
   )
@@ -194,14 +208,14 @@ end
 T["a saved correction appears in sub-text after sub-reload"] = function()
   helpers.seek_confirmed(player, session, 2, "seek to first cue before edit")
   wait_property(session, "sub-text", function(data)
-    return data == "SPEAKER_00: revised segment one"
+    return data == "[SPEAKER_00]: revised segment one"
   end)
   vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "[00:00.00] SPEAKER_00: revised EDITED word" })
   vim.cmd.write()
   helpers.seek_confirmed(player, session, 2, "seek to first cue after edit")
   MiniTest.expect.equality(
     wait_property(session, "sub-text", function(data)
-      return data == "SPEAKER_00: revised EDITED word"
+      return data == "[SPEAKER_00]: revised EDITED word"
     end),
     true
   )
@@ -215,27 +229,73 @@ T["non-monotonic edit at save leaves the previous revised srt untouched"] = func
   MiniTest.expect.equality(after, before)
 end
 
-T["unparseable lines warn once per save with line numbers (D4)"] = function()
+T["orphan lines before the first segment warn; continuations are kept (D4+12)"] = function()
   local messages = {}
   local original_notify = vim.notify
   vim.notify = function(msg)
     messages[#messages + 1] = msg
   end
-  vim.api.nvim_buf_set_lines(bufnr, 6, -1, false, {
-    "a continuation line without a timestamp",
-    "[1:02.5]SPEAKER_00: no space after the bracket",
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, {
+    "SPEAKER_01: Ja.",
+    "orphan continuation",
   })
+  vim.api.nvim_buf_set_lines(bufnr, 3, 3, false, { "still the first segment" })
   vim.cmd.write()
   vim.notify = original_notify
   local found = false
   for _, message in ipairs(messages) do
-    if message:find("lines 7, 8", 1, true) then
+    if message:find("lines 1, 2", 1, true) then
       found = true
     end
   end
   MiniTest.expect.equality(found, true)
   local generated = read_file(fixture_dir .. "/tone_korr.srt")
-  MiniTest.expect.equality(generated:find("continuation line", 1, true), nil)
+  MiniTest.expect.equality(generated:find("orphan continuation", 1, true), nil)
+  MiniTest.expect.equality(generated:find("still the first segment", 1, true) ~= nil, true)
+end
+
+T["overlay marks exactly the speaker-change edit on the speech fixture"] = function()
+  local diff = require("hljod.diff")
+  local dir = fixture_dir .. "/overlay"
+  vim.fn.mkdir(dir, "p")
+  for _, name in ipairs({ "samtal.mp3", "samtal_korr.txt", "samtal.srt" }) do
+    local ok = os.execute(
+      "cp " .. vim.fn.shellescape("tests/fixtures/samtal/" .. name) .. " " .. vim.fn.shellescape(dir .. "/" .. name)
+    )
+    MiniTest.expect.equality(ok == 0 or ok == true, true)
+  end
+  vim.cmd.edit(vim.fn.fnameescape(dir .. "/samtal_korr.txt"))
+  local samtal_buf = vim.api.nvim_get_current_buf()
+  local samtal_session = hljod.attach(samtal_buf)
+  MiniTest.expect.equality(samtal_session ~= nil, true)
+  -- Move the machine's trailing "Ja," (in Oskar's segment) onto its
+  -- own speaker-change continuation line for SPEAKER_01.
+  local line16 = vim.api.nvim_buf_get_lines(samtal_buf, 15, 16, false)[1]
+  local trimmed = line16:gsub(" Ja,$", "")
+  MiniTest.expect.equality(trimmed ~= line16, true)
+  vim.api.nvim_buf_set_lines(samtal_buf, 15, 16, false, { trimmed })
+  vim.api.nvim_buf_set_lines(samtal_buf, 16, 16, false, { "SPEAKER_01: Ja." })
+  MiniTest.expect.equality(diff.set_overlay(samtal_session, samtal_buf, true), true)
+  local mini_diff = package.loaded["mini.diff"]
+  local touched = nil
+  local ready = wait_until(function()
+    local ok, data = pcall(mini_diff.get_buf_data, samtal_buf)
+    if ok and data and data.hunks and #data.hunks > 0 then
+      touched = {}
+      for _, hunk in ipairs(data.hunks) do
+        for i = 0, hunk.buf_count - 1 do
+          touched[#touched + 1] = hunk.buf_start + i
+        end
+      end
+      table.sort(touched)
+      return true
+    end
+    return false
+  end, "overlay hunks computed")
+  MiniTest.expect.equality(ready, true)
+  MiniTest.expect.equality(touched, { 16, 17 })
+  diff.set_overlay(samtal_session, samtal_buf, false)
+  vim.cmd("bwipeout! " .. samtal_buf)
 end
 
 return T

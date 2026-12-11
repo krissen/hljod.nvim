@@ -116,4 +116,43 @@ T["diff reference lines carry korr timestamps (no false changes)"] = function()
   MiniTest.expect.equality(ref_lines, korr)
 end
 
+T["speaker change line continues the segment with a new speaker"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] SPEAKER_00: first part",
+    "SPEAKER_01: Ja.",
+    "[00:05.00] SPEAKER_01: next segment",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(#segments[1].parts, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_01")
+  MiniTest.expect.equality(segments[1].parts[2].text, "Ja.")
+  MiniTest.expect.equality(segments[1].parts[2].lnum, 2)
+end
+
+T["plain continuation lines keep the segment speaker"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] SPEAKER_00: first part",
+    "continues here",
+    "and here too",
+    "[00:05.00] SPEAKER_01: next",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(#segments[1].parts, 3)
+  MiniTest.expect.equality(segments[1].parts[3].speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segments[1].parts[2].text, "continues here")
+end
+
+T["continuation before the first segment is unparsed, blanks are fine"] = function()
+  local lines = {
+    "SPEAKER_01: Ja.",
+    "",
+    "orphan continuation",
+    "[00:00.00] SPEAKER_00: first real segment",
+  }
+  MiniTest.expect.equality(parser.unparsed_lines(lines), { 1, 3 })
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments, 1)
+  MiniTest.expect.equality(#segments[1].parts, 1)
+end
+
 return T

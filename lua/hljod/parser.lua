@@ -26,17 +26,61 @@ function M.parse_line(line)
 end
 
 --- Parse buffer lines into segments with 1-based line numbers.
---- Blank and unparseable lines are skipped.
+--- A segment is a timestamped line plus any following continuation
+--- lines (ORDER 12): a line starting with a speaker label switches
+--- the speaker inside the segment, a plain line continues it with
+--- the same speaker. Continuations carry parts[] entries
+--- { lnum, speaker, text, text_col0 }; the segment's own speaker/text
+--- fields describe its first line. Blank lines and orphan lines
+--- before the first timestamped line are skipped here (orphans are
+--- reported by unparsed_lines for the D4 warning).
 function M.parse_lines(lines)
   local segments = {}
+  local current = nil
   for i, line in ipairs(lines) do
     local segment = M.parse_line(line)
     if segment then
       segment.lnum = i
+      segment.parts = {
+        { lnum = i, speaker = segment.speaker, text = segment.text, text_col0 = segment.text_col0 },
+      }
       segments[#segments + 1] = segment
+      current = segment
+    elseif current and line:match("%S") then
+      local speaker, text = line:match("^(SPEAKER_%d+):%s+(.*)$")
+      if speaker then
+        current.parts[#current.parts + 1] = {
+          lnum = i,
+          speaker = speaker,
+          text = text,
+          text_col0 = #line - #text,
+        }
+      else
+        current.parts[#current.parts + 1] = {
+          lnum = i,
+          speaker = current.parts[#current.parts].speaker,
+          text = line,
+          text_col0 = 0,
+        }
+      end
     end
   end
   return segments
+end
+
+--- Line numbers of non-blank lines that belong to no segment: any
+--- continuation-shaped line before the first timestamped line.
+function M.unparsed_lines(lines)
+  local bad = {}
+  local seen_segment = false
+  for i, line in ipairs(lines) do
+    if M.parse_line(line) then
+      seen_segment = true
+    elseif line:match("%S") and not seen_segment then
+      bad[#bad + 1] = i
+    end
+  end
+  return bad
 end
 
 --- Time table sorted by start time; entries keep their buffer line number.
@@ -83,6 +127,31 @@ local function format_srt_time(seconds)
   return string.format("%02d:%02d:%02d,%03d", h, m, s, ms)
 end
 
+--- Cue text for one segment: speaker runs joined in order, each
+--- rendered as "[SPEAKER_xx]: text" (the hljod srt convention), a
+--- speaker change inside the segment starting a new line in the cue.
+function M.cue_text(segment)
+  local parts = segment.parts or { { speaker = segment.speaker, text = segment.text } }
+  local runs = {}
+  for _, part in ipairs(parts) do
+    local last = runs[#runs]
+    if last and last.speaker == part.speaker then
+      last.text = last.text .. " " .. part.text
+    else
+      runs[#runs + 1] = { speaker = part.speaker, text = part.text }
+    end
+  end
+  local lines = {}
+  for _, run in ipairs(runs) do
+    if run.speaker ~= "" then
+      lines[#lines + 1] = "[" .. run.speaker .. "]: " .. run.text
+    else
+      lines[#lines + 1] = run.text
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
 --- Build SRT text from korr lines.
 --- Each segment ends where the next segment starts; the last segment ends
 --- at last_end. Returns (text, ok). ok is false when the parseable segment
@@ -103,10 +172,7 @@ function M.to_srt(lines, last_end)
     if end_time == nil then
       end_time = segment.start + 10
     end
-    local text = segment.text
-    if segment.speaker ~= "" then
-      text = segment.speaker .. ": " .. text
-    end
+    local text = M.cue_text(segment)
     blocks[#blocks + 1] = table.concat({
       tostring(i),
       format_srt_time(segment.start) .. " --> " .. format_srt_time(end_time),

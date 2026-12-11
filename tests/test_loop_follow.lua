@@ -508,4 +508,14 @@ T["waveform window opens with configured band height and renders"] = function()
   MiniTest.expect.equality(session.wave_win, nil)
 end
 
+T["continuation lines are marked together with their segment"] = function()
+  vim.api.nvim_buf_set_lines(bufnr, 1, 1, false, { "SPEAKER_01: Ja." })
+  player.rebuild_table(session, bufnr) -- as the TextChanged handler does
+  seek_paused(5)
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, follow.namespace(), 0, -1, {})
+  MiniTest.expect.equality(#marks, 2)
+  MiniTest.expect.equality(marks[1][2], 0)
+  MiniTest.expect.equality(marks[2][2], 1)
+end
+
 return T
