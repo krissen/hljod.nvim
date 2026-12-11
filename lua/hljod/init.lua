@@ -1,0 +1,188 @@
+-- hljod.nvim: proofread a korr transcript while mpv plays the recording.
+local config = require("hljod.config")
+local keys = require("hljod.keys")
+local player = require("hljod.player")
+
+local M = {}
+
+local function actions_for(bufnr)
+  return {
+    play_pause = function()
+      player.toggle_pause(bufnr)
+    end,
+    play_from_start = function()
+      player.play_from_start(bufnr)
+    end,
+    play_from_line = function()
+      player.play_from_line(bufnr)
+    end,
+    seek_back_3 = function()
+      player.seek_relative(bufnr, -3)
+    end,
+    seek_forward_3 = function()
+      player.seek_relative(bufnr, 3)
+    end,
+    speed_70 = function()
+      player.set_speed_percent(bufnr, 70)
+    end,
+    speed_100 = function()
+      player.set_speed_percent(bufnr, 100)
+    end,
+    speed_140 = function()
+      player.set_speed_percent(bufnr, 140)
+    end,
+    speed_step_up = function()
+      player.speed_step(bufnr, 3)
+    end,
+    speed_step_down = function()
+      player.speed_step(bufnr, -3)
+    end,
+    loop_toggle = function()
+      vim.notify("hljod: loop mode arrives in step 4", vim.log.levels.WARN)
+    end,
+    loop_shift_back = function()
+      vim.notify("hljod: loop mode arrives in step 4", vim.log.levels.WARN)
+    end,
+    loop_shift_forward = function()
+      vim.notify("hljod: loop mode arrives in step 4", vim.log.levels.WARN)
+    end,
+    follow_toggle = function()
+      vim.notify("hljod: cursor follow arrives in step 4", vim.log.levels.WARN)
+    end,
+    stop = function()
+      player.stop(bufnr)
+    end,
+  }
+end
+
+local function attach_buffer(bufnr, audio_override)
+  local session = player.attach_buffer(bufnr, audio_override)
+  if not session then
+    return nil
+  end
+  keys.apply(bufnr, actions_for(bufnr))
+  local group = vim.api.nvim_create_augroup("HljodBuffer" .. bufnr, { clear = true })
+  vim.api.nvim_create_autocmd({ "TextChanged", "BufWritePost" }, {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      if vim.api.nvim_buf_is_valid(bufnr) then
+        player.rebuild_table(session, bufnr)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      player.detach_buffer(bufnr)
+      vim.api.nvim_del_augroup_by_id(group)
+    end,
+  })
+  return session
+end
+
+function M.attach(bufnr, audio_override)
+  return attach_buffer(bufnr or vim.api.nvim_get_current_buf(), audio_override)
+end
+
+function M.get_session(bufnr)
+  return player.get_session_for_buffer(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.start(bufnr)
+  local buf = bufnr or vim.api.nvim_get_current_buf()
+  if not M.get_session(buf) then
+    attach_buffer(buf)
+  end
+  return player.start(buf)
+end
+
+function M.stop(bufnr)
+  player.stop(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.toggle_pause(bufnr)
+  player.toggle_pause(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.play_from_line(bufnr)
+  player.play_from_line(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.play_from_start(bufnr)
+  player.play_from_start(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.seek_relative(delta, bufnr)
+  player.seek_relative(bufnr or vim.api.nvim_get_current_buf(), delta)
+end
+
+function M.set_speed_percent(percent, bufnr)
+  player.set_speed_percent(bufnr or vim.api.nvim_get_current_buf(), percent)
+end
+
+function M.speed_step(delta_percent, bufnr)
+  player.speed_step(bufnr or vim.api.nvim_get_current_buf(), delta_percent)
+end
+
+local function create_commands()
+  vim.api.nvim_create_user_command("HljodStart", function()
+    M.start()
+  end, { desc = "Start mpv for this korr buffer" })
+  vim.api.nvim_create_user_command("HljodStop", function()
+    M.stop()
+  end, { desc = "Stop mpv for this korr buffer" })
+  vim.api.nvim_create_user_command("HljodAttach", function(opts)
+    local audio = opts.args ~= "" and opts.args or nil
+    attach_buffer(vim.api.nvim_get_current_buf(), audio)
+  end, { nargs = "?", desc = "Attach this buffer to its audio file" })
+  vim.api.nvim_create_user_command("HljodPlayPause", function()
+    M.toggle_pause()
+  end, { desc = "Toggle play/pause" })
+  vim.api.nvim_create_user_command("HljodPlayFromStart", function()
+    M.play_from_start()
+  end, { desc = "Play from the start" })
+  vim.api.nvim_create_user_command("HljodPlayFromLine", function()
+    M.play_from_line()
+  end, { desc = "Play from the cursor line timestamp" })
+  vim.api.nvim_create_user_command("HljodSeekBack", function()
+    M.seek_relative(-3)
+  end, { desc = "Seek back 3 seconds (exact)" })
+  vim.api.nvim_create_user_command("HljodSeekForward", function()
+    M.seek_relative(3)
+  end, { desc = "Seek forward 3 seconds (exact)" })
+  vim.api.nvim_create_user_command("HljodSpeedSet", function(opts)
+    local percent = tonumber(opts.args)
+    if percent then
+      M.set_speed_percent(percent)
+    end
+  end, { nargs = 1, desc = "Set speed percent (70, 100, 140, ...)" })
+  vim.api.nvim_create_user_command("HljodSpeedStepUp", function()
+    M.speed_step(3)
+  end, { desc = "Speed +3 percentage points" })
+  vim.api.nvim_create_user_command("HljodSpeedStepDown", function()
+    M.speed_step(-3)
+  end, { desc = "Speed -3 percentage points" })
+end
+
+function M.setup(user_config)
+  config.setup(user_config)
+  local group = vim.api.nvim_create_augroup("Hljod", { clear = true })
+  local patterns = config.current.files
+  if #patterns > 0 then
+    vim.api.nvim_create_autocmd({ "BufReadPost", "BufEnter" }, {
+      group = group,
+      pattern = patterns,
+      callback = function(args)
+        -- BufEnter fires for every re-entry; attach is idempotent.
+        if not vim.b[args.buf].hljod_audio_key then
+          attach_buffer(args.buf)
+        end
+      end,
+    })
+  end
+  create_commands()
+end
+
+return M

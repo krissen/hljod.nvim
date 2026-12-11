@@ -1,0 +1,240 @@
+-- Integration tests against a real mpv (headless: --ao=null --vo=null).
+-- Fixtures are generated with ffmpeg inside ./.grunt-tmp/tests/ and every
+-- case stops its mpv; post_once asserts nothing is left behind.
+
+local hljod = require("hljod")
+local player = require("hljod.player")
+
+local fixture_dir = nil
+local session = nil
+local bufnr = nil
+
+local function run_system(command)
+  local handle = io.popen(command .. " 2>/dev/null")
+  if not handle then
+    return ""
+  end
+  local output = handle:read("*a") or ""
+  handle:close()
+  return output
+end
+
+local function wait_until(condition, timeout_ms)
+  return vim.wait(timeout_ms or 8000, condition, 50)
+end
+
+local function wait_property(session_, name, predicate, timeout_ms)
+  local found = false
+  local last_err, last_data = nil, nil
+  local issued = false
+  local ok = wait_until(function()
+    if not issued then
+      issued = true
+      player.get_property(session_, name, function(err, data)
+        issued = false
+        last_err, last_data = err, data
+        if predicate(data) then
+          found = true
+        end
+      end)
+    end
+    return found
+  end, timeout_ms)
+  return ok, last_err, last_data
+end
+
+local function near(value, target, tolerance)
+  return type(value) == "number" and math.abs(value - target) <= tolerance
+end
+
+local T = MiniTest.new_set({
+  hooks = {
+    pre_once = function()
+      if vim.fn.exepath("mpv") == "" then
+        error("mpv not found on PATH (integration tests require mpv)")
+      end
+      if vim.fn.exepath("ffmpeg") == "" then
+        error("ffmpeg not found on PATH (integration tests require ffmpeg)")
+      end
+      fixture_dir = vim.fn.getcwd()
+        .. "/.grunt-tmp/tests/player-"
+        .. tostring(os.time())
+        .. "-"
+        .. tostring(vim.fn.getpid())
+      vim.fn.mkdir(fixture_dir, "p")
+      local mp3 = fixture_dir .. "/tone.mp3"
+      local ffmpeg_cmd = "ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k "
+        .. vim.fn.shellescape(mp3)
+      local output = run_system(ffmpeg_cmd)
+      if vim.fn.filereadable(mp3) ~= 1 then
+        error("ffmpeg fixture generation failed: " .. output)
+      end
+      local korr = fixture_dir .. "/tone_korr.txt"
+      local lines = {}
+      for i = 0, 5 do
+        lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
+      end
+      vim.fn.writefile(lines, korr)
+      local srt = {
+        "1",
+        "00:00:00,000 --> 00:00:05,000",
+        "SPEAKER_00: segment 1",
+        "",
+      }
+      vim.fn.writefile(srt, fixture_dir .. "/tone.srt")
+    end,
+    pre_case = function()
+      hljod.setup({
+        window = false,
+        mpv_args_extra = { "--ao=null", "--vo=null" },
+        keys_preset = "terminal",
+      })
+      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      bufnr = vim.api.nvim_get_current_buf()
+      session = nil
+      local started = hljod.start(bufnr)
+      MiniTest.expect.equality(started, true)
+      local connected = wait_until(function()
+        session = hljod.get_session(bufnr)
+        return session ~= nil and session.ipc ~= nil and session.ipc.connected
+      end)
+      if not connected then
+        local detail = "mpv session did not connect"
+        if session then
+          detail = detail
+            .. " connect_error="
+            .. tostring(session.connect_error)
+            .. " log="
+            .. table.concat(session.log_tail, " | ")
+        end
+        error(detail)
+      end
+      wait_property(session, "duration", function(data)
+        return type(data) == "number"
+      end)
+      -- Pause is the --pause start state; make sure seeks below are exact.
+      player.set_pause(session, true)
+    end,
+    post_case = function()
+      if session then
+        pcall(function()
+          player.stop(session)
+        end)
+        wait_until(function()
+          return session.proc_dead
+        end, 5000)
+      end
+      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+        pcall(vim.cmd, "bwipeout! " .. bufnr)
+      end
+      session = nil
+      bufnr = nil
+    end,
+    post_once = function()
+      if fixture_dir then
+        vim.fn.delete(fixture_dir, "rf")
+      end
+      local leftovers = run_system("pgrep -f '[m]pv.*hljod-' || true")
+      MiniTest.expect.equality(vim.trim(leftovers), "")
+    end,
+  },
+})
+
+T["seek absolute+exact lands on the requested time while paused"] = function()
+  player.seek_absolute(session, 12)
+  local ok, _, data = wait_property(session, "time-pos", function(value)
+    return near(value, 12, 0.25)
+  end)
+  MiniTest.expect.equality(ok, true)
+  MiniTest.expect.equality(near(data, 12, 0.25), true)
+end
+
+T["seek relative+exact moves 3 seconds both ways"] = function()
+  player.seek_absolute(session, 12)
+  wait_property(session, "time-pos", function(value)
+    return near(value, 12, 0.25)
+  end)
+  player.seek_relative(session, -3)
+  local ok_back = wait_property(session, "time-pos", function(value)
+    return near(value, 9, 0.25)
+  end)
+  MiniTest.expect.equality(ok_back, true)
+  player.seek_relative(session, 3)
+  local ok_fwd = wait_property(session, "time-pos", function(value)
+    return near(value, 12, 0.25)
+  end)
+  MiniTest.expect.equality(ok_fwd, true)
+end
+
+T["speed set and additive percentage-point step"] = function()
+  player.set_speed_percent(session, 70)
+  local ok70 = wait_property(session, "speed", function(value)
+    return value == 0.7
+  end)
+  MiniTest.expect.equality(ok70, true)
+  player.speed_step(session, 3)
+  local ok73 = wait_property(session, "speed", function(value)
+    return value == 0.73
+  end)
+  MiniTest.expect.equality(ok73, true)
+  player.set_speed_percent(session, 140)
+  local ok140 = wait_property(session, "speed", function(value)
+    return value == 1.4
+  end)
+  MiniTest.expect.equality(ok140, true)
+end
+
+T["play from cursor line seeks to its timestamp and plays"] = function()
+  vim.api.nvim_win_set_cursor(0, { 4, 0 }) -- segment starting at 15 s
+  player.play_from_line(bufnr)
+  local ok = wait_property(session, "pause", function(value)
+    return value == false
+  end)
+  MiniTest.expect.equality(ok, true)
+  local ok_time, _, data = wait_property(session, "time-pos", function(value)
+    return type(value) == "number" and value >= 14.5 and value < 18
+  end)
+  MiniTest.expect.equality(ok_time, true)
+  MiniTest.expect.equality(type(data), "number")
+end
+
+T["play from start seeks to zero"] = function()
+  player.seek_absolute(session, 20)
+  wait_property(session, "time-pos", function(value)
+    return near(value, 20, 0.25)
+  end)
+  player.play_from_start(session)
+  local ok = wait_property(session, "time-pos", function(value)
+    return type(value) == "number" and value < 3
+  end, 5000)
+  MiniTest.expect.equality(ok, true)
+end
+
+T["buffer-local terminal preset keys are applied"] = function()
+  local mapping = vim.fn.maparg("<leader>a<Space>", "n", false, true)
+  MiniTest.expect.equality(vim.tbl_isempty(mapping), false)
+  MiniTest.expect.equality(mapping.buffer, 1)
+  local seek = vim.fn.maparg("<leader>a<Right>", "n", false, true)
+  MiniTest.expect.equality(vim.tbl_isempty(seek), false)
+end
+
+T["observe_property time-pos survives across several commands"] = function()
+  player.seek_absolute(session, 5)
+  local ok1 = wait_until(function()
+    return near(session.last_time_pos, 5, 0.3)
+  end)
+  MiniTest.expect.equality(ok1, true)
+  player.seek_absolute(session, 20)
+  local ok2 = wait_until(function()
+    return near(session.last_time_pos, 20, 0.3)
+  end)
+  MiniTest.expect.equality(ok2, true)
+  player.seek_absolute(session, 8)
+  local ok3 = wait_until(function()
+    return near(session.last_time_pos, 8, 0.3)
+  end)
+  MiniTest.expect.equality(ok3, true)
+  MiniTest.expect.equality(session.current_lnum, 2) -- segment [00:05, 00:10)
+end
+
+return T
