@@ -1,13 +1,13 @@
 -- Key table as data: action name -> suffix after the common prefix.
 -- One scheme for Neovide and terminal alike (ORDER 9): every action is
--- `<keys_prefix>` + suffix, normal mode only. The prefix shadows mark
--- jumps ('x) for these suffix letters in korr buffers -- see README.
+-- `<keys_prefix>` + suffix, normal mode only. The prefix shadows the
+-- mark jumps listed in README/design (f) in korr buffers.
 local config = require("hljod.config")
 
 local M = {}
 
--- Suffixes after the prefix, chosen to be reachable without Shift
--- where possible (ORDER 9).
+-- Suffixes after the prefix, all reachable without Shift or Option
+-- on a Swedish Mac keyboard (ORDER 9/10; enforced by test_keys).
 M.suffixes = {
   play_pause = "<Space>",
   play_from_line = "<CR>",

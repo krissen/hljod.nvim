@@ -1,4 +1,4 @@
--- Floating key help (:HljodHelp and <prefix>?), ORDER 9 point 4.
+-- Floating key help (:HljodHelp and <prefix>.), ORDER 9 point 4.
 local config = require("hljod.config")
 local keys = require("hljod.keys")
 
@@ -31,13 +31,10 @@ function M.lines()
     "Prefix: " .. config.current.keys_prefix .. "  (normal mode, korr buffers only)",
     "",
   }
-  local width = 0
   for _, action in ipairs(ORDER) do
     local lhs = effective[action]
     if type(lhs) == "string" then
-      local text = string.format("  %-18s %s", lhs, keys.descriptions[action] or action)
-      lines[#lines + 1] = text
-      width = math.max(width, #text)
+      lines[#lines + 1] = string.format("  %-18s %s", lhs, keys.descriptions[action] or action)
     end
   end
   lines[#lines + 1] = ""
@@ -55,7 +52,12 @@ function M.open()
   vim.bo[buf].swapfile = false
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   local width = math.min(76, math.max(40, vim.o.columns - 4))
-  local height = math.min(#lines + 2, vim.o.lines - 4)
+  local text_width = math.max(1, width - 2) -- minus the rounded border
+  local needed = 0
+  for _, line in ipairs(lines) do
+    needed = needed + math.max(1, math.ceil(vim.fn.strdisplaywidth(line) / text_width))
+  end
+  local height = math.min(needed, math.max(1, vim.o.lines - 4))
   local win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",
     row = math.max(0, math.floor((vim.o.lines - height) / 2)),

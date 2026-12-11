@@ -64,6 +64,24 @@ T["help window lists the whole table and closes with q"] = function()
   MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), false)
 end
 
+T["help window height accounts for wrapped lines in narrow windows (H6)"] = function()
+  local hljod = require("hljod")
+  local help = require("hljod.help")
+  hljod.setup({})
+  local saved_columns = vim.o.columns
+  vim.o.columns = 40
+  local win = hljod.help()
+  local width = vim.api.nvim_win_get_width(win)
+  local needed = 0
+  for _, line in ipairs(help.lines()) do
+    needed = needed + math.max(1, math.ceil(vim.fn.strdisplaywidth(line) / width))
+  end
+  MiniTest.expect.equality(vim.api.nvim_win_get_height(win) >= math.min(needed, vim.o.lines - 4), true)
+  local qmap = vim.fn.maparg("q", "n", false, true)
+  pcall(qmap.callback)
+  vim.o.columns = saved_columns
+end
+
 T["default waveform band height is 6+1+1 rows and stays configurable"] = function()
   config.setup({})
   MiniTest.expect.equality(config.current.waveform_rows, 6)
