@@ -38,7 +38,7 @@ function M.apply_loop_range(session)
     if vim.api.nvim_buf_is_valid(bufnr) then
       vim.api.nvim_buf_clear_namespace(bufnr, M.loop_namespace(), 0, -1)
       if session.loop_on and session.loop_a ~= nil and session.loop_b ~= nil then
-        local first = parser.line_for_time(session.time_table, session.loop_a)
+        local first = parser.line_for_time(session.time_table, session.loop_a) or session.time_table[1]
         local last = parser.line_for_time(session.time_table, session.loop_b - 1e-6) or first
         if last then
           for _, segment in ipairs(session.segments) do

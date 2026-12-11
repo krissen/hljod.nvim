@@ -531,4 +531,31 @@ T["rebuilding the time table never moves the cursor (D1)"] = function()
   player.toggle_follow(bufnr)
 end
 
+T["loop marks from the first line when the span starts before it (D5)"] = function()
+  local buf = vim.api.nvim_create_buf(false, true)
+  local lines = {
+    "[00:03.50] SPEAKER_00: late first",
+    "[00:10.00] SPEAKER_00: second",
+    "[00:20.00] SPEAKER_01: third",
+    "[00:40.00] SPEAKER_01: fourth",
+  }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  local segments = parser.parse_lines(lines)
+  local fake_session = {
+    buffers = { [buf] = true },
+    segments = segments,
+    time_table = parser.build_time_table(segments),
+    loop_on = true,
+    loop_a = 0,
+    loop_b = 30,
+  }
+  follow.apply_loop_range(fake_session)
+  local rows = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, follow.loop_namespace(), 0, -1, {})) do
+    rows[#rows + 1] = mark[2]
+  end
+  MiniTest.expect.equality(rows, { 0, 1, 2 })
+  vim.cmd("bwipeout! " .. buf)
+end
+
 return T
