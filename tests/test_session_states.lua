@@ -286,6 +286,16 @@ T["idle: every action fails via callback, never raises"] = function()
   end
   MiniTest.expect.equality(player.toggle_follow(bufnr), true)
   MiniTest.expect.equality(player.toggle_follow(bufnr), false)
+  -- ORDER 8.1: an actual key press before :HljodStart (the A1 scenario:
+  -- buffer attached, mpv never started) must not raise either.
+  local pause_map = vim.fn.maparg("<leader>a<Space>", "n", false, true)
+  MiniTest.expect.equality(type(pause_map.callback), "function")
+  MiniTest.expect.equality(pcall(pause_map.callback), true)
+  local loop_map = vim.fn.maparg("<leader>al", "n", false, true)
+  MiniTest.expect.equality(type(loop_map.callback), "function")
+  MiniTest.expect.equality(pcall(loop_map.callback), true)
+  MiniTest.expect.equality(session.state, "idle")
+  MiniTest.expect.equality(session.job, nil)
   MiniTest.expect.equality(pcall(player.stop, session), true)
   MiniTest.expect.equality(session.state, "stopped")
 end
@@ -294,6 +304,10 @@ T["connecting: actions queue in order and succeed on connect"] = function()
   set_path_mode("delay")
   MiniTest.expect.equality(hljod.start(bufnr), true)
   session = hljod.get_session(bufnr)
+  MiniTest.expect.equality(session.state, "connecting")
+  -- ORDER 8.1/D8: a second start while the first is still probing must
+  -- not spawn a second mpv.
+  MiniTest.expect.equality(hljod.start(bufnr), true)
   MiniTest.expect.equality(session.state, "connecting")
 
   local results = {}
@@ -325,6 +339,15 @@ T["connecting: actions queue in order and succeed on connect"] = function()
   MiniTest.expect.equality(results.speed.err, nil)
   MiniTest.expect.equality(results.pause_cycle.err, nil)
   MiniTest.expect.equality(session.state, "connected")
+  local procs = run_system("pgrep -f '[m]pv.*hljod-.*tests/states-' || true")
+  local proc_count = 0
+  for _ in procs:gmatch("%d+") do
+    proc_count = proc_count + 1
+  end
+  MiniTest.expect.equality(proc_count, 1)
+  local job_before = session.job
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(session.job, job_before)
 
   local speed_ok = wait_property(session, "speed", function(data)
     return data == 1.4

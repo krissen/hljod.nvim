@@ -163,6 +163,20 @@ local function utf8_chars(text)
   return chars
 end
 
+--- Convert a 0-based character column (display cells, one per char in
+--- our rendered lines) to the byte column Neovim APIs expect.
+function M.char_to_byte_col(line, char_col)
+  if char_col <= 0 then
+    return 0
+  end
+  local chars = utf8_chars(line)
+  local byte_col = 0
+  for i = 1, math.min(char_col, #chars) do
+    byte_col = byte_col + #chars[i]
+  end
+  return byte_col
+end
+
 local function place_label(chars, width, column, text)
   if column < 0 or column >= width then
     return
@@ -360,8 +374,9 @@ function M.update(session)
   vim.api.nvim_buf_clear_namespace(session.wave_buf, ns, 0, -1)
   if pos_col ~= nil then
     for row = 0, cfg.waveform_rows - 1 do
-      vim.api.nvim_buf_set_extmark(session.wave_buf, ns, row, pos_col, {
-        end_col = pos_col + 1,
+      local line = lines[row + 1] or ""
+      vim.api.nvim_buf_set_extmark(session.wave_buf, ns, row, M.char_to_byte_col(line, pos_col), {
+        end_col = M.char_to_byte_col(line, pos_col + 1),
         hl_group = cfg.waveform_pos_hl,
       })
     end
@@ -371,8 +386,9 @@ function M.update(session)
     local b_col = M.column_for_time(session.loop_b, view_start, view_seconds, width)
     if a_col ~= nil and b_col ~= nil and b_col > a_col then
       for row = 0, #lines - 1 do
-        vim.api.nvim_buf_set_extmark(session.wave_buf, ns, row, a_col, {
-          end_col = b_col,
+        local line = lines[row + 1] or ""
+        vim.api.nvim_buf_set_extmark(session.wave_buf, ns, row, M.char_to_byte_col(line, a_col), {
+          end_col = M.char_to_byte_col(line, b_col),
           hl_group = cfg.waveform_loop_hl,
         })
       end

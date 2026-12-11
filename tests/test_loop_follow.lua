@@ -327,6 +327,44 @@ T["waveform window opens with configured band height and renders"] = function()
   local lines = vim.api.nvim_buf_get_lines(session.wave_buf, 0, -1, false)
   MiniTest.expect.equality(#lines, 2)
   MiniTest.expect.equality(#lines[1] > 0, true)
+
+  -- A2: extmark columns must be BYTE columns, not character columns.
+  -- With loop on at 20-30 s and position at 30 s, read the marks back
+  -- from the band buffer and compare against vim.str_byteindex (the
+  -- independent C implementation) applied to the rendered lines.
+  session.last_time_pos = 30
+  session.loop_on = true
+  session.loop_a = 20
+  session.loop_b = 30
+  session.wave_last_col = nil
+  session.wave_last_loop_a = nil
+  waveform.update(session)
+  local width = vim.api.nvim_win_get_width(session.wave_win)
+  local pos_char = waveform.column_for_time(30, session.wave_view_start, session.wave_view_seconds, width)
+  local a_char = waveform.column_for_time(20, session.wave_view_start, session.wave_view_seconds, width)
+  local b_char = waveform.column_for_time(30, session.wave_view_start, session.wave_view_seconds, width)
+  local band_lines = vim.api.nvim_buf_get_lines(session.wave_buf, 0, -1, false)
+  local marks = vim.api.nvim_buf_get_extmarks(session.wave_buf, waveform.namespace(), 0, -1, { details = true })
+  local pos_marks, loop_marks = {}, {}
+  for _, mark in ipairs(marks) do
+    local details = mark[4]
+    if
+      details.end_col - mark[3]
+      == vim.str_byteindex(band_lines[mark[2] + 1], pos_char + 1)
+        - vim.str_byteindex(band_lines[mark[2] + 1], pos_char)
+    then
+      pos_marks[#pos_marks + 1] = mark
+    end
+    if
+      mark[3] == vim.str_byteindex(band_lines[mark[2] + 1], a_char)
+      and details.end_col == vim.str_byteindex(band_lines[mark[2] + 1], b_char)
+    then
+      loop_marks[#loop_marks + 1] = mark
+    end
+  end
+  MiniTest.expect.equality(#pos_marks >= 1, true)
+  MiniTest.expect.equality(pos_marks[1][3], vim.str_byteindex(band_lines[pos_marks[1][2] + 1], pos_char))
+  MiniTest.expect.equality(#loop_marks >= 2, true)
   waveform.close(session)
   MiniTest.expect.equality(session.wave_win, nil)
 end

@@ -62,6 +62,15 @@ T["render stacks two rows into sixteen levels"] = function()
   MiniTest.expect.equality(rendered.time:find("▲00:04", 1, true) ~= nil, true)
 end
 
+T["char_to_byte_col converts character columns to byte columns"] = function()
+  -- ▁ and █ are 3 bytes, space is 1 byte: char col 3 in "▁ █x" is byte 7.
+  MiniTest.expect.equality(waveform.char_to_byte_col("▁ █x", 0), 0)
+  MiniTest.expect.equality(waveform.char_to_byte_col("▁ █x", 1), 3)
+  MiniTest.expect.equality(waveform.char_to_byte_col("▁ █x", 3), 7)
+  MiniTest.expect.equality(waveform.char_to_byte_col("▁ █x", 4), 8)
+  MiniTest.expect.equality(waveform.char_to_byte_col("▁ █x", 99), 8)
+end
+
 T["render one row maps silence to the lowest block"] = function()
   local rendered = waveform.render({ 0, 0, 0, 0 }, 0, {
     width = 4,
