@@ -1,5 +1,125 @@
 # hljod.nvim
 
-Proofread hljod transcripts in Neovim while listening: mpv plays the recording, the editor controls playback.
+Proofread hljod transcripts in Neovim (or Neovide) while listening: mpv plays the recording, the editor controls playback, the current segment is highlighted, and the revised subtitle is regenerated from your buffer every time you save.
 
-Work in progress. Requirements: `docs/krav.sv.md`. Prior art: `docs/prior-art.sv.md`.
+Work in progress. Requirements sketch (Swedish): `docs/krav.sv.md`. Design: `docs/design.md`. Prior-art survey (Swedish): `docs/prior-art.sv.md`. A runnable layout mock lives in `docs/mock/` (see `docs/mock/README.md` for how to start it).
+
+## Requirements
+
+- Neovim 0.12 or newer.
+- `mpv` on `PATH` (the plugin is a thin Lua layer over mpv's JSON IPC; the runtime dependency is mpv alone besides Neovim).
+- `ffmpeg` on `PATH` for the editor waveform peaks and for the test suite; without it the waveform band stays empty and everything else keeps working.
+- Optional: `mini.nvim` (only `mini.diff`) for the machine-original overlay in loop mode — see the setup snippet below. Without it, loop mode works exactly as before and you get one notice per session.
+
+The recorded audio is assumed to seek exactly, as measured for CBR mp3 files; variable-bitrate files may seek less precisely.
+
+## Installation
+
+With lazy.nvim, from a local checkout (this is how the plugin is used today):
+
+```lua
+{
+  dir = "/path/to/hljod.nvim",
+  config = function()
+    require("hljod").setup({})
+  end,
+}
+```
+
+Optional but recommended for the loop-mode overlay — set up mini.diff with the "do nothing" source, because hljod sets the reference text itself (the machine transcript):
+
+```lua
+{
+  "nvim-mini/mini.nvim",
+  config = function()
+    local diff = require("mini.diff")
+    diff.setup({ source = diff.gen_source.none() })
+  end,
+}
+```
+
+## Usage
+
+Open a proofreading file named `<clip>_korr.txt` (one segment per line: `[mm:ss.cc] SPEAKER_00: text`). The plugin attaches automatically to buffers matching `*_korr.txt` (configurable). Next to the korr file it looks for `<clip>` with an audio extension (`.mp3`, `.wav`, `.m4a`, `.flac`), the machine transcript `<clip>.srt`, and writes the revised transcript to `<clip>_korr.srt`.
+
+Start playback with `:HljodStart`, then proofread by ear: the heard line is highlighted, `play_pause` toggles playback, and pressing the loop key while something sounds wrong seeks back N seconds (default 20), loops M seconds (default 30), puts your cursor on the heard line, and turns on the mini.diff overlay against the machine transcript so corrections compare word by word; press it again to return to continuous listening. Shift the loop span when a passage is checked. Saving the buffer regenerates the revised subtitle and reloads it in mpv. Stop with `:HljodStop`.
+
+The editor waveform is a thin band (default 4 rows: 2 waveform rows with 16 stacked levels, 1 loop-span row, 1 time row) opened above the korr buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
+
+Commands: `:HljodStart`, `:HljodStop`, `:HljodAttach [audio]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`.
+
+## Keys
+
+Mappings are buffer-local (only on korr buffers) and are data: override any lhs in `setup({ keys = { play_pause = "..." } })`, or set it to `false` to disable an action. In Neovide the default preset is all Cmd+Shift, because Option does not reach Neovide as Alt unless `neovide_input_macos_option_key_is_meta` is set — and your Option characters stay yours.
+
+| Action | Neovide | Terminal |
+|---|---|---|
+| Play/pause | `<D-S-Space>` | `<leader>a<Space>` |
+| Play from start | `<D-S-R>` | `<leader>a<BS>` |
+| Play from cursor line | `<D-S-Return>` | `<leader>a<CR>` |
+| Seek -3 s / +3 s (exact) | `<D-S-Left>` / `<D-S-Right>` | `<leader>a<Left>` / `<leader>a<Right>` |
+| Speed 70 / 100 / 140 % | `<D-S-7>` / `<D-S-0>` / `<D-S-8>` | `<leader>a7` / `<leader>a0` / `<leader>a8` |
+| Speed ±3 percentage points | `<D-S-+>` / `<D-S-->` | `<leader>a+` / `<leader>a-` |
+| Loop on/off | `<D-S-B>` | `<leader>al` |
+| Shift loop span back / forward | `<D-S-H>` / `<D-S-L>` | `<leader>a<` / `<leader>a>` |
+| Cursor follow on/off | `<D-S-F>` | `<leader>af` |
+
+The preset is chosen automatically (`vim.g.neovide` present → Neovide, otherwise terminal) and can be forced with `keys_preset = "neovide"` or `"terminal"`. In the Neovide preset, play/pause and ±3 s are also mapped in insert mode (Cmd+Shift combinations never type text); `keys_modes` controls modes for the rest.
+
+## Settings
+
+All settings go in `require("hljod").setup({ ... })`; defaults shown:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `files` | `{ "*_korr.txt" }` | buffer name patterns that auto-attach |
+| `audio_exts` | `{ ".mp3", ".wav", ".m4a", ".flac" }` | extensions tried for the audio file |
+| `window` | `false` | mpv's own window (showwaves + rendered subtitles) |
+| `waveform_editor` | `true` | editor waveform band above the korr buffer |
+| `waveform_rows` | `2` | waveform rows (8 block levels each) |
+| `waveform_span_rows` | `1` | loop-span marker rows (0 hides) |
+| `waveform_time_rows` | `1` | time/position label rows (0 hides) |
+| `waveform_view_seconds` | `120` | visible waveform window length |
+| `waveform_bucket_seconds` | `0.1` | peak bucket size when computing peaks |
+| `waveform_pos_hl` / `waveform_loop_hl` | `"CursorLine"` / `"Visual"` | highlight groups for position and loop span |
+| `hl_group` | `"CursorLine"` | highlight for the currently heard line |
+| `loop_back_seconds` | `20` | N: seconds back when loop mode engages |
+| `loop_seconds` | `30` | M: loop span length |
+| `loop_shift_seconds` | `nil` (= M) | step for shifting the span |
+| `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime) |
+| `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
+| `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
+| `diff_overlay` | `true` | mini.diff overlay in loop mode (needs mini.diff set up) |
+| `subs_original` | `true` | load the machine srt as mpv's secondary track |
+| `keys_preset` | `nil` (auto) | `"neovide"`, `"terminal"`, or auto-detect |
+| `keys` | `{}` | per-action lhs overrides (table as data) |
+| `keys_modes` | `{ "n" }` | modes the keys apply in |
+| `mpv_args_extra` | `{}` | extra arguments passed to mpv |
+
+Example — a taller waveform band with a wider view:
+
+```lua
+require("hljod").setup({
+  waveform_rows = 3,
+  waveform_view_seconds = 180,
+  loop_back_seconds = 15,
+})
+```
+
+## How it works
+
+One persistent `vim.uv` pipe per audio file carries mpv JSON IPC commands, matched by `request_id`; the same connection holds the `time-pos` observation that drives line highlighting, cursor following and waveform redraws. Seeks always use `absolute+exact` / `relative+exact`. The socket lives at a short path under `/tmp` (`/tmp/hljod-<hash>.sock`, required by macOS's 104-byte `sun_path` limit) and is cleaned up on stop. Loop mode is thin logic over mpv's `ab-loop-a`/`ab-loop-b`; speeds are mpv's `speed` property (steps are additive percentage points: 100 → 103 → 106); subtitles are mpv tracks, the revised one regenerated from your buffer on every save and reloaded with `sub-reload`.
+
+## Tests
+
+`make test` runs the mini.test suite (parser units plus real-mpv integration with generated sine fixtures; every case stops its mpv). The suite needs `mpv`, `ffmpeg`, and mini.nvim for mini.test — found via `$HLJOD_MINI_NVIM`, `./deps/mini.nvim` (`make deps/mini.nvim`), or the lazy.nvim path. Lint: `stylua --check . && selene .`.
+
+## Prior art
+
+No existing tool does this workflow (segment-per-line korr files, mpv steered from Neovim, percent speeds, loop-and-correct with an original overlay); the full Swedish survey is in `docs/prior-art.sv.md`. Closest neighbours are `subed` (Emacs — design model: persistent mpv connection with `observe_property`, separate sync directions, socket per buffer with connection retries), `tsv_edl.vim` (Vim, GPL — play-from-line territory), `transcribe.nvim` (abandoned), and `transcript-audio-controller` (unlicensed). oTranscribe contributed the rewind-at-resume thought (not built in v1) and Transcribe! contributed the key scheme as data.
+
+Ideas borrowed (no code copied; subed, tsv_edl.vim and transcribe.nvim are GPL and transcript-audio-controller has no license): the persistent connection with a single `time-pos` observation, loop margins before/after (here: back N, loop M), a socket per audio file with connect retries and stale-socket cleanup, percent-based speed keys with ±3 steps as a data table, and play-from-line as the manual sync primitive. Everything mpv already does — ab-loop, speed with pitch correction, showwaves, two subtitle tracks, `sub-reload` — is left to mpv; the plugin writes only what mpv does not do.
+
+## Limitations (v1)
+
+Exact seeking is verified for CBR mp3. Auto-pause while typing and rewind-on-resume are not built. The machine original is visible in the editor only in loop mode (mini.diff overlay); in continuous listening it appears as mpv's secondary subtitle only when `window = true`. There is no right-hand diff panel and no waveform inside Neovim's tiling beyond the top band. Waveform peaks are computed once per attach (about 0.7 s per 10 minutes of audio, async).
