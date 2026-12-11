@@ -226,4 +226,15 @@ T["speaker label needs a space after the colon and text after it (H4)"] = functi
   MiniTest.expect.equality(parser.unparsed_lines(lines), { 3 })
 end
 
+T["cue_text skips an empty first run instead of breaking the cue (N4)"] = function()
+  local text, ok = parser.to_srt({
+    "[00:00.00] SPEAKER_00: ",
+    "SPEAKER_01: Ja.",
+    "[00:05.00] SPEAKER_01: next",
+  }, 10)
+  MiniTest.expect.equality(ok, true)
+  MiniTest.expect.equality(text:find("[SPEAKER_00]:", 1, true), nil)
+  MiniTest.expect.equality(text:find("[SPEAKER_01]: Ja.", 1, true) ~= nil, true)
+end
+
 return T

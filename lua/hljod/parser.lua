@@ -176,10 +176,12 @@ function M.cue_text(segment)
   end
   local lines = {}
   for _, run in ipairs(runs) do
-    if run.speaker ~= "" then
-      lines[#lines + 1] = "[" .. run.speaker .. "]: " .. run.text
-    else
-      lines[#lines + 1] = run.text
+    if run.text ~= "" then
+      if run.speaker ~= "" then
+        lines[#lines + 1] = "[" .. run.speaker .. "]: " .. run.text
+      else
+        lines[#lines + 1] = run.text
+      end
     end
   end
   return table.concat(lines, "\n")
