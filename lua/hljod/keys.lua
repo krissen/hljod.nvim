@@ -61,13 +61,14 @@ function M.effective()
   return effective
 end
 
-local function register_which_key_group()
+local function register_which_key_group(bufnr)
   local ok, which_key = pcall(require, "which-key")
   if not ok then
     return
   end
   local spec = { mode = "n", group = "+hljod" }
   spec[1] = config.current.keys_prefix
+  spec.buffer = bufnr
   pcall(which_key.add, { spec })
 end
 
@@ -91,7 +92,7 @@ function M.apply(bufnr, actions)
       end
     end
   end
-  register_which_key_group()
+  register_which_key_group(bufnr)
 end
 
 return M

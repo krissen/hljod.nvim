@@ -93,4 +93,23 @@ T["every default suffix is reachable without Shift or Option (ORDER 10)"] = func
   end
 end
 
+T["which-key group is registered buffer-locally (H2)"] = function()
+  config.setup({})
+  local recorded = nil
+  local previous = package.loaded["which-key"]
+  package.loaded["which-key"] = {
+    add = function(specs)
+      recorded = specs
+    end,
+  }
+  local buf = vim.api.nvim_create_buf(false, true)
+  keys.apply(buf, { play_pause = function() end })
+  package.loaded["which-key"] = previous
+  MiniTest.expect.equality(recorded ~= nil, true)
+  MiniTest.expect.equality(recorded[1][1], config.current.keys_prefix)
+  MiniTest.expect.equality(recorded[1].buffer, buf)
+  MiniTest.expect.equality(recorded[1].group, "+hljod")
+  vim.cmd("bwipeout! " .. buf)
+end
+
 return T
