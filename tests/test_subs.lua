@@ -298,4 +298,27 @@ T["overlay marks exactly the speaker-change edit on the speech fixture"] = funct
   vim.cmd("bwipeout! " .. samtal_buf)
 end
 
+T["malformed timestamp-like lines warn at save but stay as text (D2)"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 1, 1, false, {
+    "[1:02.5]SPEAKER_01: b",
+    "[00:03,00] SPEAKER_01: c",
+  })
+  vim.cmd.write()
+  vim.notify = original_notify
+  local found = false
+  for _, message in ipairs(messages) do
+    if message:find("lines 2, 3", 1, true) then
+      found = true
+    end
+  end
+  MiniTest.expect.equality(found, true)
+  local generated = read_file(fixture_dir .. "/tone_korr.srt")
+  MiniTest.expect.equality(generated:find("[1:02.5]SPEAKER_01: b", 1, true) ~= nil, true)
+end
+
 return T

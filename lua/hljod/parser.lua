@@ -68,15 +68,17 @@ function M.parse_lines(lines)
   return segments
 end
 
---- Line numbers of non-blank lines that belong to no segment: any
---- continuation-shaped line before the first timestamped line.
+--- Line numbers worth warning about at save time: continuation-shaped
+--- lines before the first timestamped segment (orphans), and lines
+--- that start like a timestamp (`^%[%d`) but do not parse -- those are
+--- kept as continuation text, but never silently (D2).
 function M.unparsed_lines(lines)
   local bad = {}
   local seen_segment = false
   for i, line in ipairs(lines) do
     if M.parse_line(line) then
       seen_segment = true
-    elseif line:match("%S") and not seen_segment then
+    elseif line:match("%S") and (not seen_segment or line:match("^%[%d")) then
       bad[#bad + 1] = i
     end
   end
