@@ -97,6 +97,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
 | `diff_overlay` | `true` | mini.diff overlay in loop mode (needs mini.diff set up) |
+| `notify` | `true` | short action notifications (speed, loop, ±3 s, follow); `false` or a per-action table to disable |
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
 | `keys_prefix` | `"'"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |

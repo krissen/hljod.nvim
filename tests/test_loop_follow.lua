@@ -660,4 +660,49 @@ T["loop_mark modes sign/line/both/none (K1)"] = function()
   vim.cmd("bwipeout! " .. buf)
 end
 
+T["action notifications carry title and replaceable id, toggleable (K2)"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg, level, opts)
+    messages[#messages + 1] = { msg = msg, level = level, opts = opts }
+  end
+  local done = false
+  player.set_speed_percent(session, 70, function()
+    done = true
+  end)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return done
+    end),
+    true
+  )
+  vim.notify = original_notify
+  local found = nil
+  for _, entry in ipairs(messages) do
+    if entry.msg == "Hastighet 70 %" then
+      found = entry
+    end
+  end
+  MiniTest.expect.equality(found ~= nil, true)
+  MiniTest.expect.equality(found.opts.title, "hljod")
+  MiniTest.expect.equality(found.opts.id, "hljod-speed")
+
+  local config = require("hljod.config")
+  config.current.notify = false
+  messages = {}
+  vim.notify = function(msg, level, opts)
+    messages[#messages + 1] = { msg = msg, level = level, opts = opts }
+  end
+  local done2 = false
+  player.set_speed_percent(session, 140, function()
+    done2 = true
+  end)
+  wait_until(function()
+    return done2
+  end)
+  vim.notify = original_notify
+  config.current.notify = true
+  MiniTest.expect.equality(#messages, 0)
+end
+
 return T

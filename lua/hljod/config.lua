@@ -24,6 +24,7 @@ M.defaults = {
   speed_min = 0.1,
   speed_max = 4.0,
   diff_overlay = true,
+  notify = true,
   subs_original = true,
   keys_prefix = "'",
   keys = {},
@@ -86,6 +87,9 @@ local function validate(config)
   end
   if type(config.speed_max) ~= "number" or config.speed_max < config.speed_min then
     fail("speed_max must be >= speed_min")
+  end
+  if type(config.notify) ~= "boolean" and type(config.notify) ~= "table" then
+    fail("notify must be a boolean or a table of per-action booleans")
   end
   if type(config.keys_prefix) ~= "string" or config.keys_prefix == "" then
     fail("keys_prefix must be a non-empty string")

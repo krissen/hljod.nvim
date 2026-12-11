@@ -17,6 +17,20 @@ local function notify(message, level)
   vim.notify(message, level or vim.log.levels.INFO, { title = "hljod" })
 end
 
+--- Short action notification (ORDER 13 K2). The stable opts.id lets
+--- snacks.nvim replace the previous message of the same kind instead
+--- of stacking; plain vim.notify simply ignores the id.
+local function action_notify(kind, message)
+  local setting = config.current.notify
+  if setting == false then
+    return
+  end
+  if type(setting) == "table" and setting[kind] == false then
+    return
+  end
+  vim.notify(message, vim.log.levels.INFO, { title = "hljod", id = "hljod-" .. kind })
+end
+
 local function audio_key(audio_path)
   return vim.fn.fnamemodify(audio_path, ":p")
 end
@@ -587,7 +601,14 @@ end
 function M.seek_relative(session_or_bufnr, delta, cb)
   local session = require_session(session_or_bufnr)
   if session then
-    dispatch(session, { "seek", delta, "relative+exact" }, cb)
+    dispatch(session, { "seek", delta, "relative+exact" }, function(err)
+      if not err then
+        action_notify("seek", (delta > 0 and "+" or "-") .. "3 s")
+      end
+      if cb then
+        cb(err)
+      end
+    end)
   end
 end
 
@@ -602,7 +623,14 @@ function M.set_speed(session_or_bufnr, factor, cb)
     local clamped = clamp_speed(factor)
     session.speed_cache = clamped
     status.update(session)
-    M.set_property(session, "speed", clamped, cb)
+    M.set_property(session, "speed", clamped, function(err)
+      if not err then
+        action_notify("speed", "Hastighet " .. tostring(math.floor(clamped * 100 + 0.5)) .. " %")
+      end
+      if cb then
+        cb(err)
+      end
+    end)
   end
 end
 
@@ -628,6 +656,9 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
     session.speed_cache = next_percent / 100
     M.set_property(session, "speed", next_percent / 100, function(set_err)
       status.update(session)
+      if not set_err then
+        action_notify("speed", "Hastighet " .. tostring(next_percent) .. " %")
+      end
       if cb then
         cb(set_err)
       end
@@ -752,6 +783,9 @@ function M.toggle_loop(bufnr, cb)
           local entry = parser.line_for_time(session.time_table, pos)
           move_cursor_to_entry(bufnr, session, entry, true)
         end
+        if not err2 then
+          action_notify("loop", "Loop av")
+        end
         if cb then
           cb(err2)
         end
@@ -780,6 +814,9 @@ function M.toggle_loop(bufnr, cb)
         dispatch(session, { "seek", start_t, "absolute+exact" }, function()
           M.set_property(session, "pause", false, function(err3)
             waveform.update(session)
+            if not err3 then
+              action_notify("loop", "Loop " .. status.mmss(start_t) .. "–" .. status.mmss(end_t))
+            end
             if cb then
               cb(err3)
             end
@@ -844,6 +881,9 @@ function M.shift_loop(bufnr, direction, cb)
     dispatch(session, { "seek", new_a, "absolute+exact" }, function()
       M.set_property(session, "pause", false, function(err)
         waveform.update(session)
+        if not err then
+          action_notify("loop", "Loop " .. status.mmss(new_a) .. "–" .. status.mmss(new_b))
+        end
         if cb then
           cb(err)
         end
@@ -864,7 +904,7 @@ function M.toggle_follow(bufnr)
     local entry = parser.line_for_time(session.time_table, session.last_time_pos)
     move_cursor_to_entry(bufnr, session, entry, true)
   end
-  notify("hljod: cursor follow " .. (session.follow_cursor and "on" or "off"))
+  action_notify("follow", session.follow_cursor and "Följning på" or "Följning av")
   return session.follow_cursor
 end
 
