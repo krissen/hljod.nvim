@@ -253,8 +253,9 @@ end
 
 local function on_time_pos(session, data)
   if type(data) ~= "number" then
-    session.last_time_pos = nil
-    session.current_lnum = nil
+    -- Transient "unavailable" events arrive around seeks; the last
+    -- known position stands until a real value replaces it (cleanup
+    -- on stop/death clears it). Clearing here lost the heard line.
     return
   end
   session.last_time_pos = data
@@ -332,28 +333,47 @@ local function launch(session)
   end
   client:connect(session.socket_path, {
     on_connect = function()
-      set_state(session, "connected")
       client:observe(OBSERVE_TIME_POS_ID, "time-pos", function(data)
         on_time_pos(session, data)
       end)
-      M.get_property(session, "duration", function(err, data)
-        if not err and type(data) == "number" then
-          session.duration = data
-          for buf in pairs(session.buffers) do
-            if vim.api.nvim_buf_is_valid(buf) then
-              subs.write_revised(session, buf)
-              break
+      -- The socket can come up before the file is loaded; retry the
+      -- duration read briefly instead of proceeding without it (the
+      -- revised srt's last segment end depends on it).
+      local duration_attempts = 0
+      local function fetch_duration()
+        duration_attempts = duration_attempts + 1
+        -- Direct client send: this fetch is what opens the player
+        -- queue, so it must not queue behind itself.
+        client:send({ "get_property", "duration" }, function(err, data)
+          if (err or type(data) ~= "number") and duration_attempts < 20 and session.state == "connected" then
+            vim.defer_fn(fetch_duration, 100)
+            return
+          end
+          if not err and type(data) == "number" then
+            session.duration = data
+            for buf in pairs(session.buffers) do
+              if vim.api.nvim_buf_is_valid(buf) then
+                subs.write_revised(session, buf)
+                break
+              end
             end
           end
-        end
-        M.get_property(session, "speed", function(err_speed, data_speed)
-          if not err_speed and type(data_speed) == "number" then
-            session.speed_cache = data_speed
+          -- "Connected" means the file is loaded: only now flush the
+          -- queued commands, so a seek issued while connecting cannot
+          -- hit an mpv that is still loading ("error running command").
+          if session.state == "connecting" then
+            set_state(session, "connected")
           end
-          status.update(session)
+          M.get_property(session, "speed", function(err_speed, data_speed)
+            if not err_speed and type(data_speed) == "number" then
+              session.speed_cache = data_speed
+            end
+            status.update(session)
+          end)
+          subs.load_tracks(session)
         end)
-        subs.load_tracks(session)
-      end)
+      end
+      fetch_duration()
     end,
     on_error = function(message)
       set_state(session, "dead")

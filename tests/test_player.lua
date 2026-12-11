@@ -19,33 +19,14 @@ local function run_system(command)
   return output
 end
 
-local function wait_until(condition, timeout_ms)
-  return vim.wait(timeout_ms or 8000, condition, 50)
-end
+local helpers = dofile("tests/helpers.lua")
+local wait_until = helpers.wait_until
 
 local function wait_property(session_, name, predicate, timeout_ms)
-  local found = false
-  local last_err, last_data = nil, nil
-  local issued = false
-  local ok = wait_until(function()
-    if not issued then
-      issued = true
-      player.get_property(session_, name, function(err, data)
-        issued = false
-        last_err, last_data = err, data
-        if predicate(data) then
-          found = true
-        end
-      end)
-    end
-    return found
-  end, timeout_ms)
-  return ok, last_err, last_data
+  return helpers.wait_property(player, session_, name, predicate, timeout_ms)
 end
 
-local function near(value, target, tolerance)
-  return type(value) == "number" and math.abs(value - target) <= tolerance
-end
+local near = helpers.near
 
 local T = MiniTest.new_set({
   hooks = {
@@ -112,6 +93,9 @@ local T = MiniTest.new_set({
       wait_property(session, "duration", function(data)
         return type(data) == "number"
       end)
+      wait_until(function()
+        return session.last_time_pos ~= nil
+      end, "initial time-pos observed")
       -- Pause is the --pause start state; make sure seeks below are exact.
       player.set_pause(session, true)
     end,
@@ -142,7 +126,7 @@ local T = MiniTest.new_set({
 })
 
 T["seek absolute+exact lands on the requested time while paused"] = function()
-  player.seek_absolute(session, 12)
+  helpers.seek_confirmed(player, session, 12, "seek absolute to 12")
   local ok, _, data = wait_property(session, "time-pos", function(value)
     return near(value, 12, 0.25)
   end)
@@ -151,7 +135,7 @@ T["seek absolute+exact lands on the requested time while paused"] = function()
 end
 
 T["seek relative+exact moves 3 seconds both ways"] = function()
-  player.seek_absolute(session, 12)
+  helpers.seek_confirmed(player, session, 12, "seek absolute to 12 (relative case)")
   wait_property(session, "time-pos", function(value)
     return near(value, 12, 0.25)
   end)
@@ -224,18 +208,18 @@ end
 T["observe_property time-pos survives across several commands"] = function()
   player.seek_absolute(session, 5)
   local ok1 = wait_until(function()
-    return near(session.last_time_pos, 5, 0.3)
-  end)
+    return near(session.last_time_pos, 5, 0.3) and session.current_lnum == 2
+  end, "observe confirmation at t=5 (line 2)")
   MiniTest.expect.equality(ok1, true)
   player.seek_absolute(session, 20)
   local ok2 = wait_until(function()
-    return near(session.last_time_pos, 20, 0.3)
-  end)
+    return near(session.last_time_pos, 20, 0.3) and session.current_lnum == 5
+  end, "observe confirmation at t=20 (line 5)")
   MiniTest.expect.equality(ok2, true)
   player.seek_absolute(session, 8)
   local ok3 = wait_until(function()
-    return near(session.last_time_pos, 8, 0.3)
-  end)
+    return near(session.last_time_pos, 8, 0.3) and session.current_lnum == 2
+  end, "observe confirmation at t=8 (line 2)")
   MiniTest.expect.equality(ok3, true)
   MiniTest.expect.equality(session.current_lnum, 2) -- segment [00:05, 00:10)
 end

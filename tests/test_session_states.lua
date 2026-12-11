@@ -36,25 +36,11 @@ local function run_system(command)
   return output
 end
 
-local function wait_until(condition, timeout_ms)
-  return vim.wait(timeout_ms or 10000, condition, 50)
-end
+local helpers = dofile("tests/helpers.lua")
+local wait_until = helpers.wait_until
 
 local function wait_property(session_, name, predicate, timeout_ms)
-  local found = false
-  local issued = false
-  return wait_until(function()
-    if not issued then
-      issued = true
-      player.get_property(session_, name, function(_, data)
-        issued = false
-        if predicate(data) then
-          found = true
-        end
-      end)
-    end
-    return found
-  end, timeout_ms)
+  return helpers.wait_property(player, session_, name, predicate, timeout_ms)
 end
 
 local function set_path_mode(mode)
@@ -404,7 +390,7 @@ T["connected: every action succeeds via callback"] = function()
   MiniTest.expect.equality(
     wait_until(function()
       session = hljod.get_session(bufnr)
-      return session ~= nil and session.state == "connected"
+      return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
     end),
     true
   )
@@ -428,7 +414,7 @@ T["after mpv death: every action fails via callback, never raises"] = function()
   MiniTest.expect.equality(
     wait_until(function()
       session = hljod.get_session(bufnr)
-      return session ~= nil and session.state == "connected"
+      return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
     end),
     true
   )
@@ -470,7 +456,7 @@ T["after stop: every action fails via callback, never raises"] = function()
   MiniTest.expect.equality(
     wait_until(function()
       session = hljod.get_session(bufnr)
-      return session ~= nil and session.state == "connected"
+      return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
     end),
     true
   )
@@ -488,6 +474,13 @@ end
 
 T["failed connect: queued actions fail via callback, state dead"] = function()
   set_path_mode("fail")
+  -- The exit/connect notifications are expected here: capture them
+  -- instead of leaking "Error in command line:" into suite output.
+  local notify_messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    notify_messages[#notify_messages + 1] = msg
+  end
   MiniTest.expect.equality(hljod.start(bufnr), true)
   session = hljod.get_session(bufnr)
   local queued = { called = false, err = nil }
@@ -511,6 +504,16 @@ T["failed connect: queued actions fail via callback, state dead"] = function()
     end, 5000),
     true
   )
+  local exited_notified = wait_until(function()
+    for _, message in ipairs(notify_messages) do
+      if message:find("mpv exited", 1, true) then
+        return true
+      end
+    end
+    return false
+  end, "mpv exited notification after failed connect")
+  vim.notify = original_notify
+  MiniTest.expect.equality(exited_notified, true)
 end
 
 T["stop of a never-started session leaves a foreign socket alone (D1)"] = function()

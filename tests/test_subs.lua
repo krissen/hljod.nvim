@@ -30,25 +30,11 @@ local function run_system(command)
   return output
 end
 
-local function wait_until(condition, timeout_ms)
-  return vim.wait(timeout_ms or 8000, condition, 50)
-end
+local helpers = dofile("tests/helpers.lua")
+local wait_until = helpers.wait_until
 
 local function wait_property(session_, name, predicate, timeout_ms)
-  local found = false
-  local issued = false
-  return wait_until(function()
-    if not issued then
-      issued = true
-      player.get_property(session_, name, function(_, data)
-        issued = false
-        if predicate(data) then
-          found = true
-        end
-      end)
-    end
-    return found
-  end, timeout_ms)
+  return helpers.wait_property(player, session_, name, predicate, timeout_ms)
 end
 
 local function read_file(path)
@@ -111,8 +97,8 @@ local T = MiniTest.new_set({
         error("mpv session did not connect")
       end
       wait_until(function()
-        return session.sub_ids ~= nil and session.sub_ids.revised ~= nil
-      end)
+        return session.sub_ids ~= nil and session.sub_ids.revised ~= nil and session.sub_ids.original ~= nil
+      end, "both subtitle tracks selected")
       player.set_pause(session, true)
     end,
     post_case = function()

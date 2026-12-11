@@ -122,7 +122,8 @@ function M.select_tracks(session, done)
         end
         return
       end
-      if not revised_id and attempts < 10 then
+      local want_original = config.current.subs_original and vim.fn.filereadable(session.original_srt) == 1
+      if (not revised_id or (want_original and not original_id)) and attempts < 10 then
         vim.defer_fn(try_select, 100)
         return
       end

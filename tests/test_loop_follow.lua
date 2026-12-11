@@ -6,6 +6,7 @@ local hljod = require("hljod")
 local player = require("hljod.player")
 local waveform = require("hljod.waveform")
 local follow = require("hljod.follow")
+local parser = require("hljod.parser")
 
 local fixture_dir = nil
 local session = nil
@@ -21,37 +22,17 @@ local function run_system(command)
   return output
 end
 
-local function wait_until(condition, timeout_ms)
-  return vim.wait(timeout_ms or 8000, condition, 50)
-end
+local helpers = dofile("tests/helpers.lua")
+local wait_until = helpers.wait_until
 
 local function wait_property(session_, name, predicate, timeout_ms)
-  local found = false
-  local issued = false
-  return wait_until(function()
-    if not issued then
-      issued = true
-      player.get_property(session_, name, function(_, data)
-        issued = false
-        if predicate(data) then
-          found = true
-        end
-      end)
-    end
-    return found
-  end, timeout_ms)
+  return helpers.wait_property(player, session_, name, predicate, timeout_ms)
 end
 
-local function near(value, target, tolerance)
-  return type(value) == "number" and math.abs(value - target) <= tolerance
-end
+local near = helpers.near
 
 local function seek_paused(time)
-  player.set_pause(session, true)
-  player.seek_absolute(session, time)
-  wait_until(function()
-    return near(session.last_time_pos, time, 0.3)
-  end)
+  helpers.seek_paused(player, parser, session, time)
 end
 
 local function mini_diff_overlay()

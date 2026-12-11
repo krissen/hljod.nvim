@@ -1,0 +1,129 @@
+-- Shared test helpers (ORDER 11): waits are confirmation-based, never
+-- time-based. wait_until errors with what it waited for instead of
+-- returning false into a bare equality assert, and its generous
+-- default timeout absorbs machine load. wait_property issues ONE
+-- request per attempt and waits on the callback flag (issuing inside
+-- the vim.wait condition can keep vim.wait alive forever through a
+-- stream of response events -- the livelock behind several flakes).
+
+local M = {}
+
+local DEFAULT_TIMEOUT_MS = 20000
+
+--- Wait until condition() is truthy. condition must be a pure flag
+--- check (no requests issued inside it).
+--- Signature: wait_until(cond, what_or_timeout, timeout_ms?)
+function M.wait_until(condition, what_or_timeout, timeout_ms)
+  local what = "condition"
+  local timeout = DEFAULT_TIMEOUT_MS
+  if type(what_or_timeout) == "number" then
+    timeout = what_or_timeout
+  elseif type(what_or_timeout) == "string" then
+    what = what_or_timeout
+  end
+  if timeout_ms then
+    timeout = timeout_ms
+  end
+  local ok = vim.wait(timeout, condition, 50)
+  if not ok then
+    error("timed out waiting for: " .. what, 2)
+  end
+  return true
+end
+
+function M.near(value, target, tolerance)
+  return type(value) == "number" and math.abs(value - target) <= tolerance
+end
+
+--- Poll a property with single-shot requests (one outstanding at a
+--- time, callback-flag waits between attempts). Errors with context
+--- on timeout. Signature: wait_property(player, session, name,
+--- predicate, what_or_timeout, timeout_ms?)
+function M.wait_property(player, session, name, predicate, what_or_timeout, timeout_ms)
+  local what = "property " .. name
+  local timeout = DEFAULT_TIMEOUT_MS
+  if type(what_or_timeout) == "number" then
+    timeout = what_or_timeout
+  elseif type(what_or_timeout) == "string" then
+    what = what_or_timeout
+  end
+  if timeout_ms then
+    timeout = timeout_ms
+  end
+  local attempts = math.max(1, math.ceil(timeout / 250))
+  local last_err, last_data = nil, nil
+  for _ = 1, attempts do
+    local called = false
+    player.get_property(session, name, function(err, data)
+      called = true
+      last_err, last_data = err, data
+    end)
+    vim.wait(250, function()
+      return called
+    end, 10)
+    if called and predicate(last_data) then
+      return true, last_err, last_data
+    end
+  end
+  error(
+    "timed out waiting for "
+      .. what
+      .. " (property "
+      .. name
+      .. ", last err="
+      .. tostring(last_err)
+      .. " data="
+      .. vim.inspect(last_data)
+      .. ")",
+    2
+  )
+end
+
+--- Pause and seek, then wait for the observer confirmation itself:
+--- observed time-pos at the target (tight tolerance, paused exact
+--- seek) AND the heard-line index the observer derived from it. The
+--- follow/extmark state is updated in that same observer callback, so
+--- asserts on current_lnum/cursor/extmarks right after this are safe.
+--- Seek and wait until the observer confirms the landing position,
+--- retrying the seek itself when mpv rejects it while the file is
+--- still loading ("error running command" in a narrow window after
+--- duration first becomes known). Never waits on wall-clock alone.
+function M.seek_confirmed(player, session, time, what)
+  local last_err = nil
+  for _ = 1, 30 do
+    local called = false
+    local seek_err = nil
+    player.seek_absolute(session, time, function(err)
+      called = true
+      seek_err = err
+    end)
+    vim.wait(500, function()
+      return called or M.near(session.last_time_pos, time, 0.05)
+    end, 25)
+    if M.near(session.last_time_pos, time, 0.05) and seek_err == nil then
+      return true
+    end
+    last_err = seek_err
+  end
+  error(
+    "timed out seeking to "
+      .. tostring(time)
+      .. " ("
+      .. tostring(what or "seek_confirmed")
+      .. ", last seek err="
+      .. tostring(last_err)
+      .. ")",
+    2
+  )
+end
+
+function M.seek_paused(player, parser, session, time)
+  player.set_pause(session, true)
+  M.seek_confirmed(player, session, time, "seek_paused")
+  local expected = parser.line_for_time(session.time_table, time)
+  M.wait_until(function()
+    return M.near(session.last_time_pos, time, 0.05) and (expected == nil or session.current_lnum == expected.lnum)
+  end, "seek_paused observer confirmation for t=" .. tostring(time))
+end
+
+return M
