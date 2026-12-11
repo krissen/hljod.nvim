@@ -1,14 +1,16 @@
--- Key table as data: action name -> lhs. Neovide preset uses Cmd+Shift
--- exclusively (Option is not Alt in Neovide by default, see design (f)).
+-- Key table as data: action name -> lhs. Neovide preset uses Cmd combos
+-- exclusively (Option is not Alt in Neovide by default, see design (f));
+-- play_pause is plain Cmd+Return because Cmd+Shift+Space is taken by
+-- macOS before it ever reaches Neovide (ORDER 6).
 local config = require("hljod.config")
 
 local M = {}
 
 M.presets = {
   neovide = {
-    play_pause = "<D-S-Space>",
+    play_pause = "<D-CR>",
     play_from_start = "<D-S-R>",
-    play_from_line = "<D-S-Return>",
+    play_from_line = "<D-S-CR>",
     seek_back_3 = "<D-S-Left>",
     seek_forward_3 = "<D-S-Right>",
     speed_70 = "<D-S-7>",

@@ -118,7 +118,7 @@ local bufnr = vim.api.nvim_get_current_buf()
 local help = {
   "hljod mock: playing now; loop mode (with mini.diff overlay) starts in a few seconds.",
   "Then try the keys: pause/play, seek ±3 s, loop toggle, shift loop, follow toggle.",
-  "Neovide preset: Cmd+Shift+Space pause, arrows ±3 s, Cmd+Shift+B loop, H/L shift, F follow.",
+  "Neovide preset: Cmd+Return pause, Cmd+Shift+arrows ±3 s, Cmd+Shift+B loop, H/L shift, F follow.",
   "Terminal preset: <leader>a<Space> pause, <leader>a<Left/Right> ±3 s, <leader>al loop, <leader>af follow.",
   "Exit with :HljodStop then :qa!",
 }

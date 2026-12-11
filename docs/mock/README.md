@@ -14,7 +14,7 @@ Kör `nvim -l docs/mock/run.lua` från repots rot; layouten öppnas i terminalf�
 
 Skriptet genererar vid behov ljud med ffmpeg till `./.grunt-tmp/mock/mock.mp3` (sinus med pulser och pauser, 72 sekunder), skriver en påhittad korrfil (`mock_korr.txt`, åtta segment) och maskinversion (`mock.srt`, med tre avvikande ordval mot korrfilen), sätter upp mini.diff (om det finns installerat) och hljod.nvim, öppnar korrfilen, startar uppspelningen från början och slår om autoplay: efter cirka 4 sekunder växlar den till loopläge, så att markören hamnar på den hörda raden, ljudet spolar tillbaka 20 sekunder och loopar 30 sekunder, och mini.diff-overlayen visar maskintexten mot rättelsen på den raden.
 
-Prova tangenten för paus (`Cmd+Shift+Space` i Neovide, `<leader>a<Space>` i terminalen), sökning ±3 s (`Cmd+Shift+Vänster/Höger` respektive `<leader>a<Vänster/Höger>`), loopväxeln (`Cmd+Shift+B` respektive `<leader>al`), loopflytt (`Cmd+Shift+H/L` respektive `<leader>a</>`) och markörföljets växell (`Cmd+Shift+F` respektive `<leader>af`); avsluta med `:HljodStop` och `:qa!`.
+Prova tangenten för paus (`Cmd+Return` i Neovide, `<leader>a<Space>` i terminalen), sökning ±3 s (`Cmd+Shift+Vänster/Höger` respektive `<leader>a<Vänster/Höger>`), loopväxeln (`Cmd+Shift+B` respektive `<leader>al`), loopflytt (`Cmd+Shift+H/L` respektive `<leader>a</>`) och markörföljets växell (`Cmd+Shift+F` respektive `<leader>af`); avsluta med `:HljodStop` och `:qa!`.
 
 ## Kontrollkörning utan ljud och fönster
 
