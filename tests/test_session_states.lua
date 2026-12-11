@@ -599,4 +599,28 @@ T["broken audio file: end-file error notifies once, queue fails, no tracks (D3)"
   vim.cmd("bwipeout! " .. broken_buf)
 end
 
+T["connecting gate opens promptly after first time-pos (D4)"] = function()
+  set_path_mode("delay")
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  session = hljod.get_session(bufnr)
+  MiniTest.expect.equality(session.state, "connecting")
+  vim.wait(300, function()
+    return false
+  end, 25)
+  MiniTest.expect.equality(session.state, "connecting")
+  MiniTest.expect.equality(session.duration, nil)
+  local t_duration = nil
+  wait_until(function()
+    if session.duration ~= nil and t_duration == nil then
+      t_duration = vim.uv.now()
+    end
+    return session.duration ~= nil
+  end, "duration known")
+  MiniTest.expect.equality(wait_until(function()
+    return session.state == "connected"
+  end, "connected promptly after duration"), true)
+  local delta = vim.uv.now() - t_duration
+  MiniTest.expect.equality(delta <= 2000, true)
+end
+
 return T
