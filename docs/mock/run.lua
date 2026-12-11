@@ -78,11 +78,12 @@ hljod.setup({
 vim.cmd.edit(vim.fn.fnameescape(korr_path))
 local bufnr = vim.api.nvim_get_current_buf()
 
+local prefix = require("hljod.config").current.keys_prefix
 local help = {
   "hljod mock: playing now; loop mode (with mini.diff overlay) starts in a few seconds.",
   "Then try the keys: pause/play, seek ±3 s, loop toggle, shift loop, follow toggle.",
-  "Keys: prefix ' then <Space> pause, h/l ±3 s, b loop, j/k shift, f follow, . help.",
-  "The winbar shows mode, speed and a short reminder; '. opens the full key help.",
+  string.format("Keys: prefix %s then <Space> pause, h/l ±3 s, b loop, j/k shift, f follow, . help.", prefix),
+  string.format("The winbar shows mode, speed and a short reminder; %s. opens the full key help.", prefix),
   "Exit with :HljodStop then :qa!",
 }
 

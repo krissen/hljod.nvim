@@ -26,7 +26,7 @@ M.defaults = {
   diff_overlay = true,
   notify = true,
   subs_original = true,
-  keys_prefix = "'",
+  keys_prefix = "§",
   keys = {},
   keys_modes = { "n" },
 }

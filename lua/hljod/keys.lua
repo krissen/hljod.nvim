@@ -1,7 +1,8 @@
 -- Key table as data: action name -> suffix after the common prefix.
 -- One scheme for Neovide and terminal alike (ORDER 9): every action is
--- `<keys_prefix>` + suffix, normal mode only. The prefix shadows the
--- mark jumps listed in README/design (f) in korr buffers.
+-- `<keys_prefix>` + suffix, normal mode only. The default prefix is
+-- "§" (ORDER 14); only a prefix "'" shadows the mark jumps listed in
+-- README/design (f) in korr buffers.
 local config = require("hljod.config")
 
 local M = {}

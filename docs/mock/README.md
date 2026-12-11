@@ -8,13 +8,13 @@ Detta är den körbara mocken från grind B (ORDER 5): den öppnar den godkända
 
 ## Starta i terminal-nvim
 
-Kör `nvim -l docs/mock/run.lua` från repots rot; layouten öppnas i terminalfönstret med samma prefixschema (`'` som i Neovide).
+Kör `nvim -l docs/mock/run.lua` från repots rot; layouten öppnas i terminalfönstret med samma prefixschema (`§` som i Neovide).
 
 ## Vad som händer
 
 Skriptet kopierar talfixturen från `tests/fixtures/samtal/` (syntetiskt macOS `say`-tal med rösterna Klara och Oskar, 63 sekunder, aldrig en riktig inspelning — proveniens i fixturkatalogens `meta.yaml`) till `./.grunt-tmp/mock/samtal.mp3` med `samtal.srt` som maskinversion och `samtal_korr.txt` som korrfil, sätter upp mini.diff (om det finns installerat) och hljod.nvim, öppnar korrfilen, startar uppspelningen från början och slår om autoplay: efter cirka 4 sekunder växlar den till loopläge, så att markören hamnar på den hörda raden, ljudet spolar tillbaka 20 sekunder och loopar 30 sekunder, och mini.diff-overlayen visar maskintexten mot bufferten på den raden — rätta gärna maskinens verkliga fel där själv (de försvinner nästa körning, eftersom mocken kopierar fixturen på nytt).
 
-Prova tangenterna efter prefixet `'` (samma schema i Neovide och terminal, bara normalläge): `'␣` (mellanslagstangenten) paus/spela, `'h`/`'l` ∓3 s, `'b` loopväxel, `'k`,`'j` flytta spannet, `'f` markörfölje, `'r` från start, `'s` stopp, `'.` hjälp med hela tabellen; avsluta med `:HljodStop` och `:qa!`.
+Prova tangenterna efter prefixet `§` (samma schema i Neovide och terminal, bara normalläge): `§␣` (mellanslagstangenten) paus/spela, `§h`/`§l` ∓3 s, `§b` loopväxel, `§k`,`§j` flytta spannet, `§f` markörfölje, `§r` från start, `§s` stopp, `§.` hjälp med hela tabellen; avsluta med `:HljodStop` och `:qa!`. Om du har bytt prefix i setup() (t.ex. till `'` eller `<leader>h`) gäller i stället det prefixet — hjälptexten i mocken visar alltid det aktiva prefixet.
 
 ## Kontrollkörning utan ljud och fönster
 

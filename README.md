@@ -54,23 +54,23 @@ Commands: `:HljodStart`, `:HljodStop`, `:HljodAttach [audio]`, `:HljodPlayPause`
 
 ## Keys
 
-One scheme everywhere (Neovide and terminal alike): a common prefix — an apostrophe (`'`) by default — followed by a short suffix. Normal mode only in v1 (press Esc first, then the chord; an insert-mode chord may come later). The prefix shadows these mark jumps inside korr buffers: `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change), `'0`, `'7` and `'8` (jump-list positions from shada/history). The backtick variants (`` `b ``, `` `. ``, `` `0 ``, …) keep working, and `''` (jump back) is not shadowed. That is the accepted cost of a single memorable prefix; change `keys_prefix` in setup if you need those jumps back.
+One scheme everywhere (Neovide and terminal alike): a common prefix — a section sign (`§`) by default — followed by a short suffix. Normal mode only in v1 (press Esc first, then the chord; an insert-mode chord may come later). The prefix is configurable via `keys_prefix`; `'` remains available as an alternative. Only a prefix of `'` shadows these mark jumps inside korr buffers: `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change), `'0`, `'7` and `'8` (jump-list positions from shada/history). The backtick variants (`` `b ``, `` `. ``, `` `0 ``, …) keep working, and `''` (jump back) is not shadowed. With the default `§` none of those jumps are shadowed; choose `'` as the prefix in setup if you need them back.
 
 | Action | Keys |
 |---|---|
-| Play/pause | `'<Space>` |
-| Play from cursor line | `'<CR>` |
-| Seek -3 s / +3 s (exact) | `'h` / `'l` |
-| Speed 70 / 100 / 140 % | `'7` / `'0` / `'8` |
-| Speed ±3 percentage points | `'+` / `'-` |
-| Loop on/off | `'b` |
-| Shift loop span back / forward | `'k`, `'j` |
-| Cursor follow on/off | `'f` |
-| Play from start | `'r` |
-| Stop mpv | `'s` |
-| Help | `'.` (or `:HljodHelp`) |
+| Play/pause | `§<Space>` |
+| Play from cursor line | `§<CR>` |
+| Seek -3 s / +3 s (exact) | `§h` / `§l` |
+| Speed 70 / 100 / 140 % | `§7` / `§0` / `§8` |
+| Speed ±3 percentage points | `§+` / `§-` |
+| Loop on/off | `§b` |
+| Shift loop span back / forward | `§k`, `§j` |
+| Cursor follow on/off | `§f` |
+| Play from start | `§r` |
+| Stop mpv | `§s` |
+| Help | `§.` (or `:HljodHelp`) |
 
-Mappings are buffer-local (only on korr buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type — without which-key everything works the same. The winbar shows the current mode (`LYSSNA` / `LOOP mm:ss–mm:ss`), the speed, and a short key reminder.
+Mappings are buffer-local (only on korr buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "'" })` selects the apostrophe prefix, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type — without which-key everything works the same. The winbar shows the current mode (`LYSSNA` / `LOOP mm:ss–mm:ss`), the speed, and a short key reminder.
 
 ## Settings
 
@@ -99,7 +99,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `diff_overlay` | `true` | mini.diff overlay in loop mode (needs mini.diff set up) |
 | `notify` | `true` | short action notifications (speed, loop, ±3 s, follow); `false` or a per-action table to disable |
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
-| `keys_prefix` | `"'"` | common key prefix for every action |
+| `keys_prefix` | `"§"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
 | `keys_modes` | `{ "n" }` | modes the keys apply in |
 | `mpv_args_extra` | `{}` | extra arguments passed to mpv |

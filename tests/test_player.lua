@@ -196,12 +196,14 @@ T["play from start seeks to zero"] = function()
 end
 
 T["buffer-local prefix keys are applied in normal mode only"] = function()
-  local mapping = vim.fn.maparg("'<Space>", "n", false, true)
+  local keys = require("hljod.keys")
+  local effective = keys.effective()
+  local mapping = vim.fn.maparg(effective.play_pause, "n", false, true)
   MiniTest.expect.equality(vim.tbl_isempty(mapping), false)
   MiniTest.expect.equality(mapping.buffer, 1)
-  local seek = vim.fn.maparg("'l", "n", false, true)
+  local seek = vim.fn.maparg(effective.seek_back_3, "n", false, true)
   MiniTest.expect.equality(vim.tbl_isempty(seek), false)
-  local insert_mapping = vim.fn.maparg("'<Space>", "i", false, true)
+  local insert_mapping = vim.fn.maparg(effective.play_pause, "i", false, true)
   MiniTest.expect.equality(vim.tbl_isempty(insert_mapping), true)
 end
 
