@@ -82,6 +82,9 @@ end
 
 local T = MiniTest.new_set({
   hooks = {
+    pre_once = function()
+      vim.fn.mkdir(vim.fn.fnamemodify(socket_path, ":h"), "p")
+    end,
     post_case = close_all,
     post_once = function()
       MiniTest.expect.equality(vim.fn.getftype(socket_path), "")
