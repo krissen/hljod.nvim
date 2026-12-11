@@ -14,8 +14,8 @@ M.suffixes = {
   seek_back_3 = "h",
   seek_forward_3 = "l",
   loop_toggle = "b",
-  loop_shift_back = "[",
-  loop_shift_forward = "]",
+  loop_shift_back = "k",
+  loop_shift_forward = "j",
   follow_toggle = "f",
   speed_70 = "7",
   speed_100 = "0",
@@ -24,7 +24,7 @@ M.suffixes = {
   speed_step_down = "-",
   play_from_start = "r",
   stop = "s",
-  help = "?",
+  help = ".",
 }
 
 M.descriptions = {

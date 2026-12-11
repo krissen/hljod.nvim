@@ -60,11 +60,11 @@ One scheme everywhere (Neovide and terminal alike): a common prefix — an apost
 | Speed 70 / 100 / 140 % | `'7` / `'0` / `'8` |
 | Speed ±3 percentage points | `'+` / `'-` |
 | Loop on/off | `'b` |
-| Shift loop span back / forward | `'[`, `']` |
+| Shift loop span back / forward | `'k`, `'j` |
 | Cursor follow on/off | `'f` |
 | Play from start | `'r` |
 | Stop mpv | `'s` |
-| Help | `'?` (or `:HljodHelp`) |
+| Help | `'.` (or `:HljodHelp`) |
 
 Mappings are buffer-local (only on korr buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type — without which-key everything works the same. The winbar shows the current mode (`LYSSNA` / `LOOP mm:ss–mm:ss`), the speed, and a short key reminder.
 

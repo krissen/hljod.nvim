@@ -21,7 +21,7 @@ function M.format(session)
   local speed = session.speed_cache or 1
   local percent = math.floor(speed * 100 + 0.5)
   return string.format(
-    " HLJOD %s · %d%% · %s␣ pause · %sb loop · %sh/l ±3s · %s? help ",
+    " HLJOD %s · %d%% · %s␣ pause · %sb loop · %sh/l ±3s · %s. help ",
     mode,
     percent,
     prefix,

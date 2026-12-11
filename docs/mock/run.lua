@@ -81,8 +81,8 @@ local bufnr = vim.api.nvim_get_current_buf()
 local help = {
   "hljod mock: playing now; loop mode (with mini.diff overlay) starts in a few seconds.",
   "Then try the keys: pause/play, seek ±3 s, loop toggle, shift loop, follow toggle.",
-  "Keys: prefix ' then <Space> pause, h/l ±3 s, b loop, [ ] shift, f follow, ? help.",
-  "The winbar shows mode, speed and a short reminder; '? opens the full key help.",
+  "Keys: prefix ' then <Space> pause, h/l ±3 s, b loop, j/k shift, f follow, . help.",
+  "The winbar shows mode, speed and a short reminder; '. opens the full key help.",
   "Exit with :HljodStop then :qa!",
 }
 

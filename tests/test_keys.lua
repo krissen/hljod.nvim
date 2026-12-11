@@ -14,8 +14,8 @@ T["default prefix scheme: apostrophe prefix, memorable suffixes"] = function()
   MiniTest.expect.equality(effective.seek_back_3, "'h")
   MiniTest.expect.equality(effective.seek_forward_3, "'l")
   MiniTest.expect.equality(effective.loop_toggle, "'b")
-  MiniTest.expect.equality(effective.loop_shift_back, "'[")
-  MiniTest.expect.equality(effective.loop_shift_forward, "']")
+  MiniTest.expect.equality(effective.loop_shift_back, "'k")
+  MiniTest.expect.equality(effective.loop_shift_forward, "'j")
   MiniTest.expect.equality(effective.follow_toggle, "'f")
   MiniTest.expect.equality(effective.speed_70, "'7")
   MiniTest.expect.equality(effective.speed_100, "'0")
@@ -24,7 +24,7 @@ T["default prefix scheme: apostrophe prefix, memorable suffixes"] = function()
   MiniTest.expect.equality(effective.speed_step_down, "'-")
   MiniTest.expect.equality(effective.play_from_start, "'r")
   MiniTest.expect.equality(effective.stop, "'s")
-  MiniTest.expect.equality(effective.help, "'?")
+  MiniTest.expect.equality(effective.help, "'.")
 end
 
 T["no Cmd or Alt combos in the default scheme"] = function()
@@ -71,6 +71,26 @@ T["default waveform band height is 6+1+1 rows and stays configurable"] = functio
   config.setup({ waveform_rows = 2, waveform_span_rows = 0, waveform_time_rows = 1 })
   MiniTest.expect.equality(config.waveform_height(), 3)
   config.setup({})
+end
+
+T["every default suffix is reachable without Shift or Option (ORDER 10)"] = function()
+  -- Allowed suffixes on a Swedish Mac keyboard: lowercase a-z, digits,
+  -- <Space>, <CR>, and the unshifted punctuation . , - + ' (plus/minus
+  -- are unshifted on Swedish layout; ? needs Shift and [ ] need Option,
+  -- so they are not allowed here).
+  local allowed_punct = { ["."] = true, [","] = true, ["-"] = true, ["+"] = true, ["'"] = true }
+  config.setup({})
+  local prefix = config.current.keys_prefix
+  for action, lhs in pairs(keys.effective()) do
+    MiniTest.expect.equality(lhs:sub(1, #prefix), prefix, { fail_reason = action .. " must start with the prefix" })
+    local suffix = lhs:sub(#prefix + 1)
+    local ok = suffix == "<Space>"
+      or suffix == "<CR>"
+      or allowed_punct[suffix] == true
+      or (suffix:match("^[a-z]$") ~= nil)
+      or (suffix:match("^[0-9]$") ~= nil)
+    MiniTest.expect.equality(ok, true, { fail_reason = action .. " suffix " .. suffix .. " needs Shift/Option" })
+  end
 end
 
 return T
