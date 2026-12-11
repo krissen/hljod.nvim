@@ -518,4 +518,17 @@ T["continuation lines are marked together with their segment"] = function()
   MiniTest.expect.equality(marks[2][2], 1)
 end
 
+T["rebuilding the time table never moves the cursor (D1)"] = function()
+  MiniTest.expect.equality(player.toggle_follow(bufnr), true)
+  seek_paused(25)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 3)
+  vim.api.nvim_win_set_cursor(0, { 6, 12 })
+  local line2 = vim.api.nvim_buf_get_lines(bufnr, 1, 2, false)[1]
+  vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { (line2:gsub("segment 2", "segment two")) })
+  player.rebuild_table(session, bufnr) -- the TextChanged handler body
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 6, 12 })
+  MiniTest.expect.equality(session.current_lnum, 3)
+  player.toggle_follow(bufnr)
+end
+
 return T

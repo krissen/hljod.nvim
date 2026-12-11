@@ -58,7 +58,7 @@ function M.rebuild_table(session, bufnr)
   -- immediately, when a position is already known).
   session.current_lnum = nil
   if session.last_time_pos ~= nil then
-    follow.on_time_pos(session)
+    follow.on_time_pos(session, { move_cursor = false })
   end
   return session.segments
 end

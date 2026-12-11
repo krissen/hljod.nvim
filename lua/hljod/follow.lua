@@ -122,7 +122,9 @@ end
 
 --- Called from the time-pos observer (already scheduled on the main loop).
 --- Updates extmarks for every attached buffer and, when following, the cursor.
-function M.on_time_pos(session)
+--- opts.move_cursor == false recomputes the marking only (used by
+--- rebuild_table on text changes, which must never move the cursor, D1).
+function M.on_time_pos(session, opts)
   local entry = parser.line_for_time(session.time_table, session.last_time_pos or -1)
   local lnum = entry and entry.lnum or nil
   local changed = lnum ~= session.current_lnum
@@ -158,7 +160,13 @@ function M.on_time_pos(session)
           hl_group = config.current.hl_group,
         })
       end
-      if changed and session.follow_cursor and not session.loop_on and lnum then
+      if
+        changed
+        and session.follow_cursor
+        and not session.loop_on
+        and lnum
+        and not (opts and opts.move_cursor == false)
+      then
         M.set_cursor(bufnr, lnum, nil, true)
         for _, win in ipairs(windows_for_buffer(bufnr)) do
           scroll_if_offscreen(win, lnum)
