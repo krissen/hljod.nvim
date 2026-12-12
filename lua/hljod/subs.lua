@@ -83,6 +83,8 @@ function M.write_revised(session, bufnr)
 end
 
 --- BufWritePost handler: regenerate and reload the primary track in mpv.
+-- Reload is queued until track selection is ready so it never lands on
+-- the wrong (auto-selected) track during startup.
 function M.on_buf_write(session, bufnr)
   if not session then
     return
@@ -90,9 +92,20 @@ function M.on_buf_write(session, bufnr)
   if not M.write_revised(session, bufnr) then
     return
   end
+  local subs_ready = session.subs_ready and session.sub_ids and session.sub_ids.revised
+  if not subs_ready then
+    session.pending_sub_reload = true
+    return
+  end
+  session.pending_sub_reload = nil
   session.send_command({ "sub-reload" }, function(err)
     if err and err ~= "mpv is not running" then
       notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
+      return
+    end
+    local revised_id = session.sub_ids and session.sub_ids.revised
+    if revised_id and (session.state == "connected" or session.state == "connecting") then
+      session.send_command({ "set_property", "sid", revised_id })
     end
   end)
 end
@@ -108,6 +121,25 @@ function M.select_tracks(session, done)
     session.send_command(command, cb)
   end
   local attempts = 0
+  local function drain_pending_reload(finish)
+    session.subs_ready = session.sub_ids and session.sub_ids.revised ~= nil
+    local pending = session.pending_sub_reload
+    session.pending_sub_reload = nil
+    if pending and session.subs_ready and (session.state == "connecting" or session.state == "connected") then
+      session.send_command({ "sub-reload" }, function(err)
+        if err and err ~= "mpv is not running" then
+          notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
+        end
+        local revised_id = session.sub_ids and session.sub_ids.revised
+        if revised_id and (session.state == "connected" or session.state == "connecting") then
+          session.send_command({ "set_property", "sid", revised_id })
+        end
+        finish()
+      end)
+    else
+      finish()
+    end
+  end
   local function try_select()
     if session.state ~= "connecting" and session.state ~= "connected" then
       if done then
@@ -158,13 +190,18 @@ function M.select_tracks(session, done)
       end
       session.sub_ids = { revised = revised_id, original = original_id }
       local function finish()
-        if done then
-          done()
-        end
+        drain_pending_reload(function()
+          if done then
+            done()
+          end
+        end)
       end
       if not revised_id then
         notify("hljod: revised subtitle track not found in mpv", vim.log.levels.WARN)
-        finish()
+        session.subs_ready = false
+        if done then
+          done()
+        end
         return
       end
       send({ "set_property", "sid", revised_id }, function()
