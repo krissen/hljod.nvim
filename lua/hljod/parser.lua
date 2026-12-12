@@ -240,43 +240,62 @@ end
 --- Rebuild korr-format lines ("[mm:ss.cc] SPEAKER: text") from SRT cues,
 --- for use as the mini.diff reference text. Returns a list of lines.
 function M.srt_to_korr_lines(srt_text)
-  local lines = {}
-  local block_start_cs, block_text = nil, nil
-  local function flush()
-    if block_start_cs then
-      local text = table.concat(block_text, " ")
-      -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; korr lines
-      -- use "SPEAKER_01:". Normalize so overlay reference lines align.
-      local speaker, rest = text:match("^%[(SPEAKER_%d+)%]:(.*)$")
-      if speaker then
-        text = speaker .. ":" .. rest
-      end
-      -- Round to centiseconds with integer arithmetic: a 59.996 s cue
-      -- becomes 6000 cs and lands at [01:00.00], not [00:60.00].
-      -- (The korr files stamp the raw float times rounded to cs, so
-      -- this aligns overlay reference lines with the buffer.)
-      local minutes = math.floor(block_start_cs / 6000)
-      local sec_cs = block_start_cs % 6000
-      lines[#lines + 1] = string.format("[%02d:%02d.%02d] %s", minutes, math.floor(sec_cs / 100), sec_cs % 100, text)
-    end
-    block_start_cs, block_text = nil, nil
-  end
   local normalized = M.normalize_text(srt_text)
-  for line in normalized:gmatch("[^\n]+") do
+  local blocks = {}
+  local current = {}
+  for line in (normalized .. "\n"):gmatch("([^\n]*)\n") do
     line = M.normalize_line(line)
-    local h, m, s, ms = line:match("^(%d+):(%d+):(%d+),(%d+)")
-    if h then
-      flush()
-      local total_ms = ((tonumber(h) * 60 + tonumber(m)) * 60 + tonumber(s)) * 1000 + tonumber(ms)
-      block_start_cs = math.floor((total_ms + 5) / 10)
-      block_text = {}
-    elseif block_start_cs and line:match("%S") and not line:match("^%d+$") then
-      block_text[#block_text + 1] = line
-    elseif line == "" then
-      flush()
+    if line == "" then
+      if #current > 0 then
+        blocks[#blocks + 1] = current
+        current = {}
+      end
+    else
+      current[#current + 1] = line
     end
   end
-  flush()
+  if #current > 0 then
+    blocks[#blocks + 1] = current
+  end
+
+  local lines = {}
+  for _, block in ipairs(blocks) do
+    local time_idx = nil
+    for i, line in ipairs(block) do
+      if line:find("-->", 1, true) then
+        time_idx = i
+        break
+      end
+    end
+    if time_idx then
+      local h, m, s, ms = block[time_idx]:match("^(%d+):(%d+):(%d+),(%d+)")
+      if h then
+        local total_ms = ((tonumber(h) * 60 + tonumber(m)) * 60 + tonumber(s)) * 1000 + tonumber(ms)
+        local block_start_cs = math.floor((total_ms + 5) / 10)
+        local block_text = {}
+        for i = time_idx + 1, #block do
+          block_text[#block_text + 1] = block[i]
+        end
+        if #block_text > 0 then
+          local text = table.concat(block_text, " ")
+          -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; korr lines
+          -- use "SPEAKER_01:". Normalize so overlay reference lines align.
+          local speaker, rest = text:match("^%[(SPEAKER_%d+)%]:(.*)$")
+          if speaker then
+            text = speaker .. ":" .. rest
+          end
+          -- Round to centiseconds with integer arithmetic: a 59.996 s cue
+          -- becomes 6000 cs and lands at [01:00.00], not [00:60.00].
+          -- (The korr files stamp the raw float times rounded to cs, so
+          -- this aligns overlay reference lines with the buffer.)
+          local minutes = math.floor(block_start_cs / 6000)
+          local sec_cs = block_start_cs % 6000
+          lines[#lines + 1] =
+            string.format("[%02d:%02d.%02d] %s", minutes, math.floor(sec_cs / 100), sec_cs % 100, text)
+        end
+      end
+    end
+  end
   return lines
 end
 

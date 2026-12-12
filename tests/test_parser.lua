@@ -365,4 +365,31 @@ T["parse_line/parse_lines normalizes line endings and BOM for korr lines"] = fun
   end
 end
 
+T["srt_to_korr_lines parses blocks without guessing from text content"] = function()
+  local srt = table.concat({
+    "1",
+    "00:00:01,000 --> 00:00:02,000",
+    "2026",
+    "",
+    "00:00:03,000 --> 00:00:04,000",
+    "00:00:05,000",
+    "",
+    "3",
+    "00:00:05,000 --> 00:00:06,000",
+    "line one",
+    "line two",
+    "",
+    "4",
+    "00:00:07,000 --> 00:00:08,000",
+    "",
+    "",
+  }, "\n")
+  local got = parser.srt_to_korr_lines(srt)
+  MiniTest.expect.equality(got, {
+    "[00:01.00] 2026",
+    "[00:03.00] 00:00:05,000",
+    "[00:05.00] line one line two",
+  })
+end
+
 return T
