@@ -200,7 +200,7 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   MiniTest.expect.equality(session.loop_on, false)
   MiniTest.expect.equality(mini_diff_overlay(), false)
   MiniTest.expect.equality(loop_mark_rows(), {})
-  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("LYSSNA", 1, true) ~= nil, true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("LISTEN", 1, true) ~= nil, true)
 end
 
 T["loop entry uses the fresh time-pos, not the last observed one"] = function()

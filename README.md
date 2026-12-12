@@ -70,7 +70,7 @@ One scheme everywhere (Neovide and terminal alike): a common prefix — a sectio
 | Stop mpv | `§s` |
 | Help | `§.` (or `:HljodHelp`) |
 
-Mappings are buffer-local (only on korr buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "'" })` selects the apostrophe prefix, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type — without which-key everything works the same. The winbar shows the current mode (`LYSSNA` / `LOOP mm:ss–mm:ss`), the speed, and a short key reminder.
+Mappings are buffer-local (only on korr buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "'" })` selects the apostrophe prefix, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type — without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss`), the speed, and a short key reminder.
 
 ## Settings
 

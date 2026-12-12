@@ -1,4 +1,4 @@
--- Winbar status for korr windows: mode ("LYSSNA" or
+-- Winbar status for korr windows: mode ("LISTEN" or
 -- "LOOP mm:ss–mm:ss"), speed, and a short key reminder.
 local config = require("hljod.config")
 
@@ -16,7 +16,7 @@ function M.format(session)
   if session.loop_on and session.loop_a ~= nil and session.loop_b ~= nil then
     mode = "LOOP " .. mmss(session.loop_a) .. "–" .. mmss(session.loop_b)
   else
-    mode = "LYSSNA"
+    mode = "LISTEN"
   end
   local speed = session.speed_cache or 1
   local percent = math.floor(speed * 100 + 0.5)
