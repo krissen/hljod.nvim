@@ -191,6 +191,10 @@ function M.attach_buffer(bufnr, audio_override)
     return nil
   end
   local key = audio_key(paths.audio)
+  local old_key = vim.b[bufnr].hljod_audio_key
+  if old_key and old_key ~= key then
+    M.detach_buffer(bufnr)
+  end
   local session = M.sessions[key]
   if not session then
     session = new_session(paths)
