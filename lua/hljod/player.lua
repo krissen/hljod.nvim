@@ -166,7 +166,7 @@ local function new_session(paths)
     loop_on = false,
     loop_a = nil,
     loop_b = nil,
-    follow_cursor = false,
+    follow_cursor = config.current.follow_cursor,
     log_tail = {},
   }
   session.send_command = function(command, cb)
