@@ -24,6 +24,7 @@ local function run(cmd)
 end
 
 local N = tonumber(vim.env.HLJOD_REPRO_N) or 30
+local MODE = vim.env.HLJOD_REPRO_MODE or "variants" -- "variants" | "refresh"
 local dir = vim.fn.getcwd() .. "/.grunt-tmp/repro-reload-variants"
 vim.fn.mkdir(dir, "p")
 local mp3 = dir .. "/tone.mp3"
@@ -193,6 +194,105 @@ local function read_sub_text(session)
   return err, data
 end
 
+
+local function do_reload_A(session)
+  local err = send_sync(session, { "sub-reload" })
+  if err then return "reload_err:" .. tostring(err) end
+  local done = false
+  subs.select_tracks(session, function() done = true end)
+  vim.wait(3000, function() return done end, 20)
+  return nil
+end
+
+local function apply_refresh(session, strategy, pos)
+  if strategy == "i_relative0" then
+    send_sync(session, { "seek", "0", "relative+exact" })
+  elseif strategy == "ii_absolute_same" then
+    send_sync(session, { "seek", tostring(pos), "absolute+exact" })
+  elseif strategy == "iii_nudge_back" then
+    send_sync(session, { "seek", tostring(pos - 0.05), "absolute+exact" })
+    vim.wait(100, function() return false end, 20)
+    send_sync(session, { "seek", tostring(pos), "absolute+exact" })
+  elseif strategy == "iv_none" then
+    -- no update
+  elseif strategy == "v_relative0_then_same" then
+    send_sync(session, { "seek", "0", "relative+exact" })
+    vim.wait(100, function() return false end, 20)
+    send_sync(session, { "seek", tostring(pos), "absolute+exact" })
+  end
+end
+
+if MODE == "refresh" then
+  local strategies = { "i_relative0", "ii_absolute_same", "iii_nudge_back", "iv_none" }
+  local results = {}
+  for _, st in ipairs(strategies) do results[st] = { pass = 0, fail = 0, fails = {} } end
+
+  for _, st in ipairs(strategies) do
+    for i = 1, N do
+      local session, bufnr = setup_session()
+      session = restart_like_d1(session, bufnr)
+      helpers.seek_confirmed(player, session, 29, "seek 29")
+      atomic_write_srt(session.revised_srt, "[SPEAKER_00]: added-" .. i)
+      local verr = do_reload_A(session)
+      -- confirm still at 29 (no test seek) before refresh
+      vim.wait(100, function() return false end, 20)
+      apply_refresh(session, st, 29)
+      -- give mpv a moment to decode after refresh
+      vim.wait(300, function() return false end, 20)
+      local terr, text = read_sub_text(session)
+      local ok = type(text) == "string" and text:find("added%-" .. i, 1, false) ~= nil
+      if ok then
+        results[st].pass = results[st].pass + 1
+      else
+        results[st].fail = results[st].fail + 1
+        results[st].fails[#results[st].fails + 1] = string.format("iter=%d verr=%s terr=%s text=%s", i, tostring(verr), tostring(terr), tostring(text))
+      end
+      pcall(function() player.stop(session) end)
+      wait_until(function() return session.job == nil end, "stopped", 10000)
+    end
+  end
+
+  -- playback (iv_none) measurement
+  local pb = { pass = 0, fail = 0, fails = {} }
+  for i = 1, N do
+    local session, bufnr = setup_session()
+    session = restart_like_d1(session, bufnr)
+    helpers.seek_confirmed(player, session, 28, "seek 28")
+    -- start playback
+    player.set_pause(session, false)
+    wait_property(session, "pause", function(v) return v == false end, 5000)
+    -- wait until near 29
+    wait_until(function() return type(session.last_time_pos) == "number" and session.last_time_pos >= 28.8 end, "time reached 28.8", 10000)
+    atomic_write_srt(session.revised_srt, "[SPEAKER_00]: added-" .. i)
+    local verr = do_reload_A(session)
+    -- no refresh, keep playing; wait a bit then read
+    vim.wait(500, function() return false end, 20)
+    local terr, text = read_sub_text(session)
+    local ok = type(text) == "string" and text:find("added%-" .. i, 1, false) ~= nil
+    if ok then
+      pb.pass = pb.pass + 1
+    else
+      pb.fail = pb.fail + 1
+      pb.fails[#pb.fails + 1] = string.format("iter=%d verr=%s terr=%s text=%s pos=%s", i, tostring(verr), tostring(terr), tostring(text), tostring(session.last_time_pos))
+    end
+    pcall(function() player.stop(session) end)
+    wait_until(function() return session.job == nil end, "stopped", 10000)
+  end
+  results.playback_iv_none = pb
+
+  local out = { mpv_version = run("mpv --version | head -1"), mode = "refresh" }
+  for k, v in pairs(results) do out[k] = v end
+  local outpath = dir .. "/results-refresh.txt"
+  local f = assert(io.open(outpath, "w"))
+  f:write(vim.inspect(out))
+  f:close()
+  print("RESULTS " .. outpath)
+  print(vim.inspect(out))
+  pcall(vim.cmd, "qall!")
+  return
+end
+
+-- default: variants mode (ORDER 41)
 local variants = { "A", "B", "C", "D" }
 local results = {}
 for _, v in ipairs(variants) do results[v] = { pass = 0, fail = 0, fails = {} } end
