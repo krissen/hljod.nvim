@@ -119,11 +119,36 @@ function M.select_tracks(session, done)
     session.send_command(command, cb)
   end
   local attempts = 0
+  local function refresh_subtitle_display(on_done)
+    -- After sub-reload mpv may not decode/render the subtitle until
+    -- a real position change. A no-op seek to the same position does
+    -- not refresh sub-text. Nudge back then return to the same position.
+    session.send_command({ "get_property", "pause" }, function(perr, paused)
+      if perr ~= nil or paused ~= true then
+        on_done()
+        return
+      end
+      session.send_command({ "get_property", "time-pos" }, function(err, pos)
+        if err or type(pos) ~= "number" then
+          on_done()
+          return
+        end
+        local nudge = math.max(0, pos - 0.05)
+        session.send_command({ "seek", tostring(nudge), "absolute+exact" }, function()
+          session.send_command({ "seek", tostring(pos), "absolute+exact" }, function()
+            on_done()
+          end)
+        end)
+      end)
+    end)
+  end
+
   local function drain_pending_reload(finish)
-    session.subs_ready = session.sub_ids and session.sub_ids.revised ~= nil
+    local ready = session.sub_ids and session.sub_ids.revised ~= nil
     local pending = session.pending_sub_reload
     session.pending_sub_reload = nil
-    if pending and session.subs_ready and (session.state == "connecting" or session.state == "connected") then
+    if pending and ready and (session.state == "connecting" or session.state == "connected") then
+      session.subs_ready = false
       session.send_command({ "sub-reload" }, function(err)
         if err and err ~= "mpv is not running" then
           notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
@@ -132,10 +157,31 @@ function M.select_tracks(session, done)
         M.select_tracks(session, finish)
       end)
     else
-      if session.subs_ready then
-        session.subs_generation = (session.subs_generation or 0) + 1
+      if ready then
+        refresh_subtitle_display(function()
+          session.subs_ready = true
+          session.subs_generation = (session.subs_generation or 0) + 1
+          -- A write may have been queued while refresh was in flight.
+          if session.pending_sub_reload and (session.state == "connecting" or session.state == "connected") then
+            session.subs_ready = false
+            local queued = session.pending_sub_reload
+            session.pending_sub_reload = nil
+            if queued then
+              session.send_command({ "sub-reload" }, function(err)
+                if err and err ~= "mpv is not running" then
+                  notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
+                end
+                M.select_tracks(session, finish)
+              end)
+              return
+            end
+          end
+          finish()
+        end)
+      else
+        session.subs_ready = false
+        finish()
       end
-      finish()
     end
   end
   local function try_select()
