@@ -279,6 +279,7 @@ end
 
 T["restart after stop rebinds autocommands to the new session"] = function()
   local old = session
+  local old_job = old.job
   player.stop(session)
   local started = hljod.start(bufnr)
   MiniTest.expect.equality(started, true)
@@ -289,6 +290,13 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   end, 10000)
   MiniTest.expect.equality(connected, true)
   session = new_session -- hand over early for post_case cleanup
+  wait_until(function()
+    return old.job == nil
+  end, "old session exited after pending restart", 10000)
+  if old_job and old_job > 0 then
+    local waited = vim.fn.jobwait({ old_job }, 0)[1]
+    MiniTest.expect.equality(waited ~= -1, true)
+  end
 
   -- Edit buffer and fire TextChanged: must rebuild the new session, not the old.
   vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[00:28.00] SPEAKER_00: added" })

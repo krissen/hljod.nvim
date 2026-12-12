@@ -257,6 +257,7 @@ end
 
 T["pending restart (stop then start immediately) goes through full lifecycle"] = function()
   local old = session
+  local old_job = old.job
   player.stop(session)
   -- Start immediately while old mpv is still exiting: this is the
   -- pending-restart path.
@@ -269,6 +270,13 @@ T["pending restart (stop then start immediately) goes through full lifecycle"] =
     return new_session ~= nil and new_session ~= old and new_session.ipc ~= nil and new_session.ipc.connected
   end, "pending restart connected", 15000)
   session = new_session
+  wait_until(function()
+    return old.job == nil
+  end, "old session exited after pending restart", 10000)
+  if old_job and old_job > 0 then
+    local waited = vim.fn.jobwait({ old_job }, 0)[1]
+    MiniTest.expect.equality(waited ~= -1, true)
+  end
   wait_property(session, "duration", function(v)
     return type(v) == "number" and v > 100
   end, "duration")

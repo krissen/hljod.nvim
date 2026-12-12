@@ -633,6 +633,8 @@ T["stop followed by start restarts after the old mpv exits"] = function()
     end, "connected before stop"),
     true
   )
+  local old = session
+  local old_job = old.job
   local messages = {}
   local original_notify = vim.notify
   vim.notify = function(msg)
@@ -646,6 +648,16 @@ T["stop followed by start restarts after the old mpv exits"] = function()
   end, "restarted after stop")
   vim.notify = original_notify
   MiniTest.expect.equality(reconnected, true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return old.job == nil
+    end, "old session exited after pending restart"),
+    true
+  )
+  if old_job and old_job > 0 then
+    local waited = vim.fn.jobwait({ old_job }, 0)[1]
+    MiniTest.expect.equality(waited ~= -1, true)
+  end
   for _, message in ipairs(messages) do
     MiniTest.expect.equality(message:find("mpv is not running", 1, true), nil)
   end
