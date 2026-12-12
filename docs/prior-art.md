@@ -1,0 +1,73 @@
+# Prior art: transcript proofreading with sound in mpv
+
+There is no existing tool for the described workflow (segment-per-line korr files, mpv steered from Neovim, percent speeds, auto-pause, a marker that follows playback). The nearest are `tsv_edl.vim` (Vim, active, mpv-IPC via socat) and `subed` (Emacs, mature, best designed). The Neovim plugins that are explicitly built for transcription are either abandoned (`transcribe.nvim`) or new, unlicensed and of limited use (`transcript-audio-controller`). Recommendation: build a thin Lua plugin over mpv's JSON IPC, with `subed` as design forerunner, and keep the IPC core general enough that a TUI and a web UI can reuse the protocol and the key table. No TUI equivalent exists to reuse.
+
+## 1. Neovim and Vim plugins that steer mpv
+
+| Name | URL | Stars | License | Comment |
+|---|---|---|---|---|
+| tsv_edl.vim (rCut) | https://github.com/scateu/tsv_edl.vim | 105 | GPL-3.0 | Vim (not Neovim-specific). Most relevant. |
+| transcribe.nvim | https://github.com/gaalcaras/transcribe.nvim | 12 | GPL-3.0 | Built for transcription, but abandoned. |
+| transcript-audio-controller (`transcript-audio.nvim`) | https://github.com/PatJRobinson/transcript-audio-controller | 0 | no license given in the API | New, plain Lua, simple. |
+| ass-mpv.nvim | https://github.com/liraymond04/ass-mpv.nvim | 1 | GPL-3.0 | Only .ass; README basically empty. |
+| ass.nvim | https://github.com/arch1t3cht/ass.nvim | 8 | MIT | Generic for .ass editing; mpv-IPC not verified. |
+| vimpv.nvim | https://github.com/rsuu/vimpv.nvim | 3 | MIT | "edit ass subtitle"; not read further. |
+| neovim-shownoter | https://github.com/SteamLUG/neovim-shownoter | 4 | GPL-3.0 | Timestamp per line, search to the line; old mpv-slave technique. |
+| nvim-yt-player | https://github.com/sanjay-np/nvim-yt-player | 20 | MIT | Music player via mpv + `vim.uv` pipe. Shows the technique, not the workflow. |
+
+`tsv_edl.vim` (README read). Can: start mpv with `--input-ipc-server=... --pause`; play and pause; move the marker and seek to it (`h/l/j/k` redefined); play a line and stop at its end (via ffplay or mpv); `S` syncs the vim marker to mpv's position, and `gS` does it periodically every second (timer) with a space; `gi/go` and `-` write mpv's current time into the line ("useful when working in a plain text transcript"); reuses a running mpv with the same socket. Cannot: speed key bindings, auto-pause or rewind at pause, percent control. Technique: `system('echo {json} | socat - <socket>)` per command, so a new connection every time (slow and blocking; and mpv forgets observed properties when the connection is closed,).
+
+`transcribe.nvim` (README read, and the author's motivation). Can: load a file or URL, pause, speed in steps, seek ±15 s, insert current time, jump to a timestamp on a line or under the marker, and a "sync mode" that keeps playback in step with the marker's line via timestamps. Cannot: percent, auto-pause, a marker that follows playback (sync goes the other way). Technique: Neovim Python-remote-plugin plus python-mpv; requires `:UpdateRemotePlugins`.
+
+`transcript-audio-controller` (README read). Can: a `:Audio` command (load, play, pause, toggle, speed 0–200 %, seek absolute, forward/back in exact 5/10/30 s, time), normal-mode keys under `<leader>a`, notation shortcuts for analysis in insert mode, socket path via `TRANSCRIPT_MPV_SOCKET`. Cannot (explicitly according to README): start mpv, timestamps, marker status updated while playing. Technique: one-shot commands over a Unix socket with `vim.uv`. No license, so the code may not be reused directly; the ideas (one command, socket path via environment variable, notation) are fine to borrow.
+
+GitHub searches on combinations of mpv, vim, neovim, transcribe and subtitle gave no more relevant hits. `AndrewRadev/subtitles.vim`, which `transcribe.nvim` links to, no longer exists (404). Awesome-neovim and dotfyle were not searched in a structured way; the hits above come from GitHub search and web search, so a plugin listed there without GitHub hits on these words can have been missed.
+
+## 2. subed (Emacs) and Emacs grand strategy
+
+subed: https://github.com/sachac/subed (mirror on Codeberg), 223 stars, GPL-3.0-or-later (SPDX identifier in the files), NonGNU ELPA. Format: SRT, VTT, ASS, TSV. README and `subed-mpv.el`, `subed-common.el`, `subed-config.el` read.
+
+How it syncs:
+- One mpv process per buffer with `--input-ipc-server=<socket-dir>/<buffer>` and `--idle`; standard arguments `--osd-level=2 --osd-fractions --keep-open=yes`. The socket directory lies under the temporary file directory.
+- Emacs connects over the Unix socket with a list of retries (mpv is not up immediately). The connection is held open, and Emacs sends `observe_property` for `time-pos`, `speed` and `audio-delay`; it is this that feeds "the marker follows playback".
+- Two independent directions: `C-c ,` (play seeks to the marker's subtitle when the marker moves) and `C-c .` (the marker follows the subtitle that is played).
+- `M-SPC` plays/pauses; `M-j` jumps to the current subtitle; `C-c C-l` loops the current subtitle, with `subed-loop-seconds-before/after` for margins.
+- Pause-while-typing (`C-c C-p`): a `post-command-hook` pauses (or slows to the configured speed; `subed-playback-speed-while-typing`, default 0 = pause) at the first keypress, and a timer resumes after `subed-unpause-after-typing-delay` (default 1.0 s) without writing. The variable `subed--player-is-auto-paused` distinguishes automatic pause from the user's own pause, so a manually paused player is not started by the timer. There is no rewind on resume; I found no "rewind" in the code.
+
+Worth borrowing: (a) a persistent connection with `observe_property time-pos`; (b) the difference between auto-pause and user pause; (c) the two sync directions as separate toggles; (d) loop margins before/after; (e) a timer with delay for resume; (f) one socket per buffer. What subed lacks for our needs: rewind (at pause) and percent speed with key bindings.
+
+Nearby Emacs packages: `mpv.el` (https://github.com/kljohann/mpv.el, 157 stars, GPL-3.0, push 2024-11-21, "control mpv for easy note taking") and `org-media-note` (https://github.com/yuchen-lea/org-media-note, 283 stars, GPL-3.0, push 2026-11-06). Both are note-taking tools with timestamps in org mode, not transcript proofreading; not studied closer.
+
+## 3. TUI for subtitles or transcripts with sound
+
+Nothing. GitHub searches on combinations of mpv, vim, neovim, transcribe and subtitle gave only TUI tools that run Whisper (for example `daniianto/whisperx-TUI`, `shamika-tissera/transcriber-tui`, `anoted`), none that let one proofread a transcript against sound. Web search mentioned `stttui` and `cli-whisperer` (Textual), but they concern live transcription. Conclusion: a minimal TUI has no forerunner. It can be built on the same mpv-IPC core (Python/Textual or Lua), but it is a separate track and should wait until the Neovim version works.
+
+## 4. Web and desktop tools
+
+oTranscribe (https://github.com/oTranscribe/oTranscribe, MIT, 1230 stars, push 2026-08-10). README: Esc = pause, F1 = back, F2 = forward, F3/F4 = speed, Ctrl+J (Cmd on Mac) = insert timestamp. In `player.js`: `skipTime = 1.5`, `speedIncrement = 0.125`, speed limited to 0.5–2. `play()` calls `skip('backwards')` before playback, so oTranscribe also backs up 1.5 s at every restart. That is the only open tool I found with documented rewind-on-resume. The player is HTML5 audio, so no mpv.
+
+Transcribe! (Seventh String), the user's previous tool. FAQ read: shortcuts configurable via "press"/"release"-shortcuts; global shortcuts while another program is in focus; fixed restart from a position via LoopRecall; Enter resumes pause (since version 9.20). The FAQ mentions no automatic rewind. What the user lacks in a Neovim version is "global" shortcuts: in Neovim they exist only in normal/insert mode in a terminal, so mappings with Ctrl/Alt in insert mode correspond best.
+
+noScribe (https://github.com/kaixxx/noScribe, GPL-3.0, 2290 stars, push 2026-12-08, latest version v0.8 per `gh`; separate repo `kaixxx/noScribeEditor`, GPL-3.0, 29 stars). The editor repo's README only says "work in progress". I found no documented shortcut list; noscribe.de renders without text for the fetch tool. No off-line documentation of the editor's shortcuts or playback behavior (the site and wiki are overviews; the NORDUnet page gave 403). Users with login can see the service.
+
+Subtitle Edit (https://github.com/SubtitleEdit/subtitleedit, MIT, 15 289 stars, push 2026-12-11). Shortcuts are set in Options → Shortcuts; waveform shortcuts apply only when the waveform has focus. An older shortcut list (4.0.7) contains "Play from just before text", "500 ms back/forward" and "Three seconds back"; "Play next" and "Play selection (repeat)" exist in the grid. These come from search hits, not from the source.
+
+Aegisub (https://github.com/TypesettingTools/Aegisub, fork arch1t3cht/Aegisub). Per the manual one can play 500 ms before the marker's start, 500 ms after its end, first/last 500 ms; older documentation binds them to Q, W, E, D (other lists T instead of D). The waveform can follow the playback marker (auto-scroll). Shortcut bindings are undocumented between sources.
+
+## 5. Recommendation
+
+Build it yourself, in small scale, as a Neovim plugin in Lua (Neovide uses the same Neovim, so it is the same code). Reasons:
+1. No existing plugin covers percent speed, ±3 s with exact seek, auto-pause/rewind, and marker sync.
+2. `tsv_edl.vim` is active but GPL-3.0, Vim script, and builds on socat and one-shot connections; forking it would mean inheriting another data format (EDL/TSV) for small gains.
+3. The core is small: a persistent `vim.uv` connection, a line parser for `[mm:ss.cc]`, a few key bindings and a timer. It is better to write it than to adapt a foreign plugin.
+
+Borrow (ideas, not code, with thought for GPL/no license):
+- From subed: persistent connection with `observe_property time-pos`; two separate sync directions (player to marker, marker to player); auto-pause at writing with delayed resume and the difference between automatic and manual pause; loop margins before/after; one socket per buffer/file; retries at connection.
+- From oTranscribe: rewind at restart (1.5 s there; make it configurable, for example 1–3 s), speed steps and limits (0.5–2 there).
+- From tsv_edl.vim: write mpv's current time into the line as a timestamp; "play the line and stop at its end"; reuse a running mpv.
+- From Aegisub/Subtitle Edit: "play a window around the line" (before/after).
+- From Transcribe!: the key scheme (Alt/Shift chords, 70/100/140 % and ±3 %) should be data, a table in `setup()`, so the same table can be reused in a web UI.
+
+The proposed order (weighed against "measure before decide"): (1) install mpv and measure seek error on your mp3 files, with and without `usetoc`, with `relative+exact`; (2) build the IPC layer and the line parser; (3) add auto-pause/rewind; (4) marker that follows playback; (5) then the TUI or web UI, which share the IPC protocol and the key table. For the web UI, oTranscribe (MIT) and Audapolis/transcribee (AGPL-3.0, which sets requirements on code reuse) are the nearest forerunners, but the web cannot drive a local mpv without a small bridge; a small HTML5 player with the same key table is simpler.
+
+Open points that need decisions or more study: how the Sunet Scribe editor behaves (needs login), whether the noScribe editor has usable shortcuts (needs running it), and whether global shortcuts outside the editor (Hammerspoon/skhd) are desirable.
