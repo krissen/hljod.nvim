@@ -405,11 +405,11 @@ local function on_time_pos(session, data)
 end
 
 function M.get_property(session, name, cb)
-  dispatch(session, { "get_property", name }, cb)
+  return dispatch(session, { "get_property", name }, cb)
 end
 
 function M.set_property(session, name, value, cb)
-  dispatch(session, { "set_property", name, value }, cb)
+  return dispatch(session, { "set_property", name, value }, cb)
 end
 
 local function session_current(session, generation)
@@ -789,20 +789,25 @@ end
 
 function M.set_speed(session_or_bufnr, factor, cb)
   local session = require_session(session_or_bufnr)
-  if session then
-    local clamped = clamp_speed(factor)
+  if not session then
+    return false
+  end
+  local clamped = clamp_speed(factor)
+  local next_percent = math.floor(clamped * 100 + 0.5)
+  local accepted = M.set_property(session, "speed", clamped, function(err)
+    if not err then
+      action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
+    end
+    if cb then
+      cb(err)
+    end
+  end)
+  if accepted then
     session.speed_cache = clamped
     session.speed_target_touched = true
     status.update(session)
-    M.set_property(session, "speed", clamped, function(err)
-      if not err then
-        action_notify("speed", "Speed " .. tostring(math.floor(clamped * 100 + 0.5)) .. "%")
-      end
-      if cb then
-        cb(err)
-      end
-    end)
   end
+  return accepted
 end
 
 function M.set_speed_percent(session_or_bufnr, percent, cb)
@@ -821,10 +826,7 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
   next_percent =
     math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
   local next_speed = next_percent / 100
-  session.speed_cache = next_speed
-  session.speed_target_touched = true
-  status.update(session)
-  M.set_property(session, "speed", next_speed, function(set_err)
+  local accepted = M.set_property(session, "speed", next_speed, function(set_err)
     if not set_err then
       action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
     end
@@ -832,6 +834,12 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
       cb(set_err)
     end
   end)
+  if accepted then
+    session.speed_cache = next_speed
+    session.speed_target_touched = true
+    status.update(session)
+  end
+  return accepted
 end
 
 function M.segment_for_line(session, bufnr, lnum)
@@ -910,13 +918,14 @@ local function move_cursor_to_entry(bufnr, session, entry, keep_column)
 end
 
 local function set_loop_bounds(session, start_t, end_t, cb)
-  dispatch(session, { "set_property", "ab-loop-a", start_t }, function(err1)
+  local accepted = dispatch(session, { "set_property", "ab-loop-a", start_t }, function(err1)
     dispatch(session, { "set_property", "ab-loop-b", end_t }, function(err2)
       if cb then
         cb(err2 or err1)
       end
     end)
   end)
+  return accepted
 end
 
 --- Toggle loop mode (design point c). Entering seeks back N seconds,
@@ -946,10 +955,16 @@ function M.toggle_loop(bufnr, cb)
     local time_table = bstate and bstate.time_table or {}
 
     if session.loop_on then
+      local accepted = dispatch(session, { "set_property", "ab-loop-a", "no" })
+      if not accepted then
+        if cb then
+          cb(NOT_RUNNING_ERR)
+        end
+        return
+      end
       session.loop_on = false
       session.loop_a = nil
       session.loop_b = nil
-      dispatch(session, { "set_property", "ab-loop-a", "no" })
       dispatch(session, { "set_property", "ab-loop-b", "no" }, function(err2)
         diff.set_overlay(session, bufnr, false)
         follow.clear_loop_range(session)
@@ -979,14 +994,13 @@ function M.toggle_loop(bufnr, cb)
       if end_t <= start_t then
         end_t = start_t + cfg.loop_seconds
       end
-      session.loop_on = true
-      session.loop_a = start_t
-      session.loop_b = end_t
-      follow.apply_loop_range(session)
-      status.update(session)
-      move_cursor_to_entry(bufnr, session, entry, false)
-      diff.set_overlay(session, bufnr, true)
-      set_loop_bounds(session, start_t, end_t, function()
+      local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
+        if err_bounds then
+          if cb then
+            cb(err_bounds)
+          end
+          return
+        end
         dispatch(session, { "seek", start_t, "absolute+exact" }, function()
           M.set_property(session, "pause", false, function(err3)
             waveform.update(session)
@@ -999,6 +1013,19 @@ function M.toggle_loop(bufnr, cb)
           end)
         end)
       end)
+      if not accepted then
+        if cb then
+          cb(NOT_RUNNING_ERR)
+        end
+        return
+      end
+      session.loop_on = true
+      session.loop_a = start_t
+      session.loop_b = end_t
+      follow.apply_loop_range(session)
+      status.update(session)
+      move_cursor_to_entry(bufnr, session, entry, false)
+      diff.set_overlay(session, bufnr, true)
     end
 
     if session.duration then
@@ -1047,15 +1074,13 @@ function M.shift_loop(bufnr, direction, cb)
   if session.duration then
     new_b = math.min(new_b, session.duration)
   end
-  session.loop_a, session.loop_b = new_a, new_b
-  follow.apply_loop_range(session)
-  status.update(session)
-  local bstate = M.buf_state(session, bufnr)
-  local time_table = bstate and bstate.time_table or {}
-  local entry = parser.line_for_time(time_table, new_a)
-  move_cursor_to_entry(bufnr, session, entry, false)
-  -- Shifting leaves the overlay exactly as the user left it.
-  set_loop_bounds(session, new_a, new_b, function()
+  local accepted = set_loop_bounds(session, new_a, new_b, function(err_bounds)
+    if err_bounds then
+      if cb then
+        cb(err_bounds)
+      end
+      return
+    end
     dispatch(session, { "seek", new_a, "absolute+exact" }, function()
       M.set_property(session, "pause", false, function(err)
         waveform.update(session)
@@ -1068,6 +1093,16 @@ function M.shift_loop(bufnr, direction, cb)
       end)
     end)
   end)
+  if not accepted then
+    return
+  end
+  session.loop_a, session.loop_b = new_a, new_b
+  follow.apply_loop_range(session)
+  status.update(session)
+  local bstate = M.buf_state(session, bufnr)
+  local time_table = bstate and bstate.time_table or {}
+  local entry = parser.line_for_time(time_table, new_a)
+  move_cursor_to_entry(bufnr, session, entry, false)
 end
 
 --- Flip cursor following for a buffer's session. Returns the new state.

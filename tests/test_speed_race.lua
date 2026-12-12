@@ -175,4 +175,32 @@ T["local speed target survives initial mpv speed read"] = function()
   )
 end
 
+T["speed preset before start does not mutate local state"] = function()
+  MiniTest.expect.equality(session.state, "idle")
+  local before_cache = session.speed_cache
+  local before_touched = session.speed_target_touched
+  player.set_speed_percent(session, 70)
+  player.speed_step(session, 3)
+  MiniTest.expect.equality(session.speed_cache, before_cache)
+  MiniTest.expect.equality(session.speed_target_touched, before_touched)
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  wait_until(function()
+    return session.state == "connected" and session.last_time_pos ~= nil
+  end, "connected")
+  MiniTest.expect.equality(
+    wait_property(session, "speed", function(v)
+      return math.floor(v * 100 + 0.5) == 100
+    end, "speed 100 after start"),
+    true
+  )
+  MiniTest.expect.equality(math.floor(((session.speed_cache or 1.0) * 100) + 0.5), 100)
+  player.speed_step(session, 3)
+  MiniTest.expect.equality(
+    wait_property(session, "speed", function(v)
+      return math.floor(v * 100 + 0.5) == 103
+    end, "speed 103"),
+    true
+  )
+end
+
 return T
