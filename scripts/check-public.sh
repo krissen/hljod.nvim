@@ -11,16 +11,22 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
   mode=${line%%:*}
   pat=${line#*:}
+  # Narrow, documented exception: the MIT license file must carry the
+  # copyright holder name. No other file is exempt.
+  license_exclude=""
+  if [ "$pat" = "Kristian" ]; then
+    license_exclude=":!LICENSE"
+  fi
   case "$mode" in
     i)
-      if matches=$(git grep -nIiP "$pat" -- . ':!scripts/public-patterns.txt' ':!scripts/check-public.sh' 2>/dev/null); then
+      if matches=$(git grep -nIiP "$pat" -- . ':!scripts/public-patterns.txt' ':!scripts/check-public.sh' $license_exclude 2>/dev/null); then
         echo "check-public: forbidden pattern (case-insensitive): $pat" >&2
         echo "$matches" >&2
         status=1
       fi
       ;;
     s)
-      if matches=$(git grep -nIP "$pat" -- . ':!scripts/public-patterns.txt' ':!scripts/check-public.sh' 2>/dev/null); then
+      if matches=$(git grep -nIP "$pat" -- . ':!scripts/public-patterns.txt' ':!scripts/check-public.sh' $license_exclude 2>/dev/null); then
         echo "check-public: forbidden pattern: $pat" >&2
         echo "$matches" >&2
         status=1

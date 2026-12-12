@@ -131,3 +131,7 @@ Ideas borrowed (no code copied; subed, tsv_edl.vim and transcribe.nvim are GPL a
 ## Limitations (v1)
 
 Exact seeking is verified for CBR mp3. Auto-pause while typing and rewind-on-resume are not built. The machine original is visible in the editor only in loop mode (mini.diff overlay); in continuous listening it appears as mpv's secondary subtitle only when `window = true`. There is no right-hand diff panel and no waveform inside Neovim's tiling beyond the top band. Waveform peaks are computed once per attach (about 0.7 s per 10 minutes of audio, async).
+
+## License
+
+MIT. See `LICENSE`.
