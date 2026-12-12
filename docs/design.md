@@ -6,7 +6,7 @@ The goal is a transcript proofreading workflow in Neovim (or Neovide) while list
 
 ## Modules
 
-Seven small modules under `lua/hljod/` plus a thin `lua/hljod/init.lua`. Each module has one testable job outside the Neovim API where possible.
+Small modules under `lua/hljod/`, each with one testable job outside the Neovim API where possible:
 
 - `init.lua` owns `setup()`, user commands and per-buffer autocommands.
 - `config.lua` owns defaults, merging with the user table and validation with clear messages.
