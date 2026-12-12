@@ -103,10 +103,8 @@ function M.on_buf_write(session, bufnr)
       notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
       return
     end
-    local revised_id = session.sub_ids and session.sub_ids.revised
-    if revised_id and (session.state == "connected" or session.state == "connecting") then
-      session.send_command({ "set_property", "sid", revised_id })
-    end
+    -- sub-reload can re-add the track with a new id; reselect by filename.
+    M.select_tracks(session)
   end)
 end
 
@@ -130,11 +128,8 @@ function M.select_tracks(session, done)
         if err and err ~= "mpv is not running" then
           notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
         end
-        local revised_id = session.sub_ids and session.sub_ids.revised
-        if revised_id and (session.state == "connected" or session.state == "connecting") then
-          session.send_command({ "set_property", "sid", revised_id })
-        end
-        finish()
+        -- sub-reload can re-add the track with a new id; reselect by filename.
+        M.select_tracks(session, finish)
       end)
     else
       finish()
