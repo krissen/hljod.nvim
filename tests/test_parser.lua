@@ -116,6 +116,35 @@ T["diff reference lines carry korr timestamps (no false changes)"] = function()
   MiniTest.expect.equality(ref_lines, korr)
 end
 
+T["diff reference pairs close cues order-preservingly (N1)"] = function()
+  local diff = require("hljod.diff")
+  local korr = { "[00:10.00] SPEAKER_00: ja", "[00:10.01] SPEAKER_01: nej" }
+  local pristine = vim.deepcopy(korr)
+  local srt_lines = {
+    "1",
+    "00:00:10,005 --> 00:00:10,500",
+    "SPEAKER_00: ja",
+    "",
+    "2",
+    "00:00:10,015 --> 00:00:10,900",
+    "SPEAKER_01: nej",
+    "",
+  }
+  local srt_path = vim.fn.getcwd() .. "/.grunt-tmp/n1_pair_close.srt"
+  vim.fn.mkdir(vim.fn.fnamemodify(srt_path, ":h"), "p")
+  vim.fn.writefile(srt_lines, srt_path)
+  local session = { original_srt = srt_path, lines = korr }
+  local ref = diff.ref_lines(session)
+  local hunks =
+    vim.diff(table.concat(ref, "\n") .. "\n", table.concat(pristine, "\n") .. "\n", { result_type = "indices" })
+  local changed = 0
+  for _, h in ipairs(hunks) do
+    changed = changed + math.max(h[2], h[4])
+  end
+  MiniTest.expect.equality(changed, 0)
+  os.remove(srt_path)
+end
+
 T["speaker change line continues the segment with a new speaker"] = function()
   local segments = parser.parse_lines({
     "[00:00.00] SPEAKER_00: first part",
