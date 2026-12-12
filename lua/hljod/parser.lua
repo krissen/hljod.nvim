@@ -1,12 +1,32 @@
 -- Pure parsing of korr lines: [mm:ss.cc] SPEAKER: text
 local M = {}
 
+--- Normalize external text: strip UTF-8 BOM and normalize CRLF/CR to LF.
+function M.normalize_text(text)
+  text = tostring(text)
+  if text:sub(1, 3) == "\239\187\191" then
+    text = text:sub(4)
+  end
+  text = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+  return text
+end
+
+--- Normalize one line read from external text or a buffer.
+function M.normalize_line(line)
+  line = tostring(line)
+  if line:sub(1, 3) == "\239\187\191" then
+    line = line:sub(4)
+  end
+  return (line:gsub("[ \t\r]+$", ""))
+end
+
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
 --- text_col0 is the 0-based byte column where the text part starts.
 function M.parse_line(line)
   if type(line) ~= "string" then
     return nil
   end
+  line = M.normalize_line(line)
   local minutes, seconds, fraction, rest = line:match("^%[(%d+):(%d+)%.(%d+)%]%s+(.*)$")
   if not minutes then
     return nil
@@ -241,7 +261,9 @@ function M.srt_to_korr_lines(srt_text)
     end
     block_start_cs, block_text = nil, nil
   end
-  for line in tostring(srt_text):gmatch("[^\n]+") do
+  local normalized = M.normalize_text(srt_text)
+  for line in normalized:gmatch("[^\n]+") do
+    line = M.normalize_line(line)
     local h, m, s, ms = line:match("^(%d+):(%d+):(%d+),(%d+)")
     if h then
       flush()
