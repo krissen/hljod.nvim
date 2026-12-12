@@ -540,7 +540,7 @@ T["stop of a never-started session leaves a foreign socket alone"] = function()
   end
 end
 
-T["detaching the last buffer without mpv removes session and band"] = function()
+T["detaching the buffer without mpv removes session and band"] = function()
   local waveform_mod = require("hljod.waveform")
   hljod.setup({
     window = false,
