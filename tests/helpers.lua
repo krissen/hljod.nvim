@@ -35,6 +35,74 @@ function M.near(value, target, tolerance)
   return type(value) == "number" and math.abs(value - target) <= tolerance
 end
 
+function M.session_diag(player, session)
+  if not session then
+    return "session=nil"
+  end
+  local parts = {
+    "state=" .. tostring(session.state),
+    "generation=" .. tostring(session.generation),
+    "subs_ready=" .. tostring(session.subs_ready),
+    "pending_sub_reload=" .. tostring(session.pending_sub_reload),
+    "sub_ids=" .. vim.inspect(session.sub_ids),
+  }
+  if not player or type(player.get_property) ~= "function" then
+    return table.concat(parts, " ")
+  end
+  local function get(name)
+    local done, val, err = false, nil, nil
+    local ok = pcall(player.get_property, session, name, function(e, d)
+      done, err, val = true, e, d
+    end)
+    if not ok then
+      return "call_err"
+    end
+    vim.wait(1000, function()
+      return done
+    end, 20)
+    if not done then
+      return "timeout"
+    end
+    if err then
+      return "err=" .. tostring(err)
+    end
+    return vim.inspect(val)
+  end
+  parts[#parts + 1] = "sid=" .. get("sid")
+  parts[#parts + 1] = "secondary-sid=" .. get("secondary-sid")
+  local done, tracks, terr = false, nil, nil
+  local ok = pcall(player.get_property, session, "track-list", function(e, d)
+    done, terr, tracks = true, e, d
+  end)
+  if ok then
+    vim.wait(1000, function()
+      return done
+    end, 20)
+  end
+  if done and not terr and type(tracks) == "table" then
+    local subs = {}
+    for _, t in ipairs(tracks) do
+      if t.type == "sub" then
+        subs[#subs + 1] =
+          string.format("{id=%s sel=%s ext=%s}", tostring(t.id), tostring(t.selected), tostring(t["external-filename"]))
+      end
+    end
+    parts[#parts + 1] = "sub_tracks=" .. table.concat(subs, ",")
+  else
+    parts[#parts + 1] = "track-list=" .. tostring(terr or "timeout")
+  end
+  -- include revised srt tail for debugging
+  if session.revised_srt and vim.fn.filereadable(session.revised_srt) == 1 then
+    local lines = vim.fn.readfile(session.revised_srt)
+    local tail = {}
+    for i = math.max(1, #lines - 8), #lines do
+      tail[#tail + 1] = lines[i]
+    end
+    parts[#parts + 1] = "srt_tail=" .. table.concat(tail, "|")
+  end
+  return table.concat(parts, " ")
+end
+
 --- Poll a property with single-shot requests (one outstanding at a
 --- time, callback-flag waits between attempts). Errors with context
 --- on timeout. Signature: wait_property(player, session, name,
@@ -65,6 +133,11 @@ function M.wait_property(player, session, name, predicate, what_or_timeout, time
       return true, last_err, last_data
     end
   end
+  local diag = ""
+  local ok, d = pcall(M.session_diag, player, session)
+  if ok then
+    diag = " | " .. d
+  end
   error(
     "timed out waiting for "
       .. what
@@ -74,6 +147,7 @@ function M.wait_property(player, session, name, predicate, what_or_timeout, time
       .. tostring(last_err)
       .. " data="
       .. vim.inspect(last_data)
+      .. diag
       .. ")",
     2
   )
@@ -105,6 +179,11 @@ function M.seek_confirmed(player, session, time, what)
     end
     last_err = seek_err
   end
+  local diag = ""
+  local ok, d = pcall(M.session_diag, player, session)
+  if ok then
+    diag = " | " .. d
+  end
   error(
     "timed out seeking to "
       .. tostring(time)
@@ -112,6 +191,7 @@ function M.seek_confirmed(player, session, time, what)
       .. tostring(what or "seek_confirmed")
       .. ", last seek err="
       .. tostring(last_err)
+      .. diag
       .. ")",
     2
   )

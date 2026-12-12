@@ -306,7 +306,11 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   -- The sub-text of a cue is only visible once the playback position
   -- reaches that cue, so seek into the added cue and confirm the
   -- correction reaches the new mpv.
+  local subs_gen = new_session.subs_generation or 0
   vim.cmd("silent write")
+  wait_until(function()
+    return (new_session.subs_generation or 0) > subs_gen
+  end, "subs reload complete after write")
   helpers.seek_confirmed(player, new_session, 29, "seek into the added cue")
   local ok = wait_property(new_session, "sub-text", function(value)
     return type(value) == "string" and value:find("added", 1, true) ~= nil
