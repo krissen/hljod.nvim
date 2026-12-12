@@ -21,7 +21,7 @@ Small modules under `lua/hljod/`, each with one testable job outside the Neovim 
 - `help.lua` shows the floating key help.
 - `subs.lua` writes the revised srt and reloads it in mpv.
 
-Session state (mpv process, IPC connection, time table, loop toggle, follow toggle, duration cache) lives in one table object per audio file, keyed by canonical audio path, with references from each attached buffer in `vim.b.hljod_audio_key`. The same korr file can be open in two windows and two different clips can have two mpv instances at the same time, while two buffers for the same audio never start two players.
+Session state (mpv process, IPC connection, time table, loop toggle, follow toggle, duration cache) lives in one table object per audio file, keyed by canonical audio path. Invariant: one session owns exactly one buffer, and one buffer has at most one session (`vim.b.hljod_audio_key` points to the session key). A second korr buffer for the same audio is refused with a notice naming the buffer that already owns that audio; the reason is simple lifecycle (one transcript file per recording, so one owner, one cleanup path). The same korr file shown in two windows is the same buffer and is unaffected. Two different audio clips can still have two mpv instances at the same time.
 
 Attachment happens in `setup()` via `BufReadPost` (and `BufEnter` as a safety net) for buffers matching `config.files` (default `*_korr.txt`), plus the explicit command `:HljodAttach [audio]` for files that break the pattern. Korr files are plain `.txt` that the plugin must not steal globally.
 

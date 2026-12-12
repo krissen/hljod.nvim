@@ -40,7 +40,7 @@ Optional but recommended for the loop-mode overlay — set up mini.diff with the
 
 ## Usage
 
-Open a proofreading file named `<clip>_korr.txt` (one segment per line: `[mm:ss.cc] SPEAKER_00: text`). The plugin attaches automatically to buffers matching `*_korr.txt` (configurable). Next to the korr file it looks for `<clip>` with an audio extension (`.mp3`, `.wav`, `.m4a`, `.flac`), the machine transcript `<clip>.srt`, and writes the revised transcript to `<clip>_korr.srt`.
+Open a proofreading file named `<clip>_korr.txt` (one segment per line: `[mm:ss.cc] SPEAKER_00: text`). The plugin attaches automatically to buffers matching `*_korr.txt` (configurable). Next to the korr file it looks for `<clip>` with an audio extension (`.mp3`, `.wav`, `.m4a`, `.flac`), the machine transcript `<clip>.srt`, and writes the revised transcript to `<clip>_korr.srt`. One audio file can be attached to one korr buffer at a time; attaching another buffer to the same audio is refused with a notice naming the buffer that already owns it.
 
 ### Korr file format
 
