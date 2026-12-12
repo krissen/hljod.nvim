@@ -1,4 +1,4 @@
--- Invariant matrix (ORDER 7): every public playback action in every
+-- Invariant matrix: every public playback action in every
 -- session state must either succeed via its callback or fail via its
 -- callback -- never a Lua error. States: idle (attached, never
 -- started), connecting (delayed wrapper mpv), connected, after mpv
@@ -204,7 +204,7 @@ local T = MiniTest.new_set({
       end
       original_path = vim.env.PATH
       fixture_dir = vim.fn.getcwd()
-        .. "/.grunt-tmp/tests/states-"
+        .. "/.tmp/tests/states-"
         .. tostring(os.time())
         .. "-"
         .. tostring(vim.fn.getpid())
@@ -278,7 +278,7 @@ T["idle: every action fails via callback, never raises"] = function()
   end
   MiniTest.expect.equality(player.toggle_follow(bufnr), true)
   MiniTest.expect.equality(player.toggle_follow(bufnr), false)
-  -- ORDER 8.1: an actual key press before :HljodStart (the A1 scenario:
+  -- An actual key press before :HljodStart must not throw; the key
   -- buffer attached, mpv never started) must not raise either.
   local keys = require("hljod.keys")
   local effective = keys.effective()
@@ -299,7 +299,7 @@ T["connecting: actions queue in order and succeed on connect"] = function()
   MiniTest.expect.equality(hljod.start(bufnr), true)
   session = hljod.get_session(bufnr)
   MiniTest.expect.equality(session.state, "connecting")
-  -- ORDER 8.1/D8: a second start while the first is still probing must
+  -- A second start while the first is still probing must
   -- not spawn a second mpv.
   MiniTest.expect.equality(hljod.start(bufnr), true)
   MiniTest.expect.equality(session.state, "connecting")
@@ -524,7 +524,7 @@ T["failed connect: queued actions fail via callback, state dead"] = function()
   MiniTest.expect.equality(exited_notified, true)
 end
 
-T["stop of a never-started session leaves a foreign socket alone (D1)"] = function()
+T["stop of a never-started session leaves a foreign socket alone"] = function()
   local socket_path = session.socket_path
   MiniTest.expect.equality(session.owns_socket, false)
   if vim.fn.getftype(socket_path) ~= "" then
@@ -545,7 +545,7 @@ T["stop of a never-started session leaves a foreign socket alone (D1)"] = functi
   end
 end
 
-T["detaching the last buffer without mpv removes session and band (D7)"] = function()
+T["detaching the last buffer without mpv removes session and band"] = function()
   local waveform_mod = require("hljod.waveform")
   hljod.setup({
     window = false,
@@ -560,7 +560,7 @@ T["detaching the last buffer without mpv removes session and band (D7)"] = funct
   MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), false)
 end
 
-T["broken audio file: end-file error notifies once, queue fails, no tracks (D3)"] = function()
+T["broken audio file: end-file error notifies once, queue fails, no tracks"] = function()
   local messages = {}
   local original_notify = vim.notify
   vim.notify = function(msg)
@@ -601,7 +601,7 @@ T["broken audio file: end-file error notifies once, queue fails, no tracks (D3)"
   vim.cmd("bwipeout! " .. broken_buf)
 end
 
-T["connecting gate opens promptly after first time-pos (D4)"] = function()
+T["connecting gate opens promptly after first time-pos"] = function()
   set_path_mode("delay")
   MiniTest.expect.equality(hljod.start(bufnr), true)
   session = hljod.get_session(bufnr)
@@ -628,7 +628,7 @@ T["connecting gate opens promptly after first time-pos (D4)"] = function()
   MiniTest.expect.equality(delta <= 2000, true)
 end
 
-T["stop followed by start restarts after the old mpv exits (H3)"] = function()
+T["stop followed by start restarts after the old mpv exits"] = function()
   MiniTest.expect.equality(hljod.start(bufnr), true)
   MiniTest.expect.equality(
     wait_until(function()

@@ -58,7 +58,7 @@ local T = MiniTest.new_set({
         error("integration tests require mpv and ffmpeg on PATH")
       end
       fixture_dir = vim.fn.getcwd()
-        .. "/.grunt-tmp/tests/subs-"
+        .. "/.tmp/tests/subs-"
         .. tostring(os.time())
         .. "-"
         .. tostring(vim.fn.getpid())
@@ -298,7 +298,7 @@ T["overlay marks exactly the speaker-change edit on the speech fixture"] = funct
   vim.cmd("bwipeout! " .. samtal_buf)
 end
 
-T["malformed timestamp-like lines warn at save but stay as text (D2)"] = function()
+T["malformed timestamp-like lines warn at save but stay as text"] = function()
   local messages = {}
   local original_notify = vim.notify
   vim.notify = function(msg)

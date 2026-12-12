@@ -1,5 +1,5 @@
 -- Integration tests against a real mpv (headless: --ao=null --vo=null).
--- Fixtures are generated with ffmpeg inside ./.grunt-tmp/tests/ and every
+-- Fixtures are generated with ffmpeg inside ./.tmp/tests/ and every
 -- case stops its mpv; post_once asserts nothing is left behind.
 
 local hljod = require("hljod")
@@ -38,7 +38,7 @@ local T = MiniTest.new_set({
         error("ffmpeg not found on PATH (integration tests require ffmpeg)")
       end
       fixture_dir = vim.fn.getcwd()
-        .. "/.grunt-tmp/tests/player-"
+        .. "/.tmp/tests/player-"
         .. tostring(os.time())
         .. "-"
         .. tostring(vim.fn.getpid())
@@ -157,7 +157,7 @@ T["seek relative+exact moves 3 seconds both ways"] = function()
   MiniTest.expect.equality(ok_fwd, true)
 end
 
-T["seek relative notify formats the actual delta (H2)"] = function()
+T["seek relative notify formats the actual delta"] = function()
   local messages = {}
   local original_notify = vim.notify
   vim.notify = function(msg)
@@ -255,7 +255,7 @@ T["observe_property time-pos survives across several commands"] = function()
   MiniTest.expect.equality(session.current_lnum, 2) -- segment [00:05, 00:10)
 end
 
-T["restart after stop rebinds autocommands to the new session (D1)"] = function()
+T["restart after stop rebinds autocommands to the new session"] = function()
   local old = session
   player.stop(session)
   local started = hljod.start(bufnr)

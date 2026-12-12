@@ -116,7 +116,7 @@ T["diff reference lines carry korr timestamps (no false changes)"] = function()
   MiniTest.expect.equality(ref_lines, korr)
 end
 
-T["diff reference pairs close cues order-preservingly (N1)"] = function()
+T["diff reference pairs close cues in time order"] = function()
   local diff = require("hljod.diff")
   local korr = { "[00:10.00] SPEAKER_00: ja", "[00:10.01] SPEAKER_01: nej" }
   local pristine = vim.deepcopy(korr)
@@ -130,7 +130,7 @@ T["diff reference pairs close cues order-preservingly (N1)"] = function()
     "SPEAKER_01: nej",
     "",
   }
-  local srt_path = vim.fn.getcwd() .. "/.grunt-tmp/n1_pair_close.srt"
+  local srt_path = vim.fn.getcwd() .. "/.tmp/n1_pair_close.srt"
   vim.fn.mkdir(vim.fn.fnamemodify(srt_path, ":h"), "p")
   vim.fn.writefile(srt_lines, srt_path)
   local session = { original_srt = srt_path, lines = korr }
@@ -229,7 +229,7 @@ T["overlay reference pairs cues to korr lines by time (A1 matrix)"] = function()
   MiniTest.expect.equality(nc, 1)
 end
 
-T["known speaker labels switch speakers, other colon text does not (H4)"] = function()
+T["known speaker labels switch speakers, other colon text does not"] = function()
   local segments = parser.parse_lines({
     "[00:00.00] Klara: hej",
     "Oskar: Ja.",
@@ -242,7 +242,7 @@ T["known speaker labels switch speakers, other colon text does not (H4)"] = func
   MiniTest.expect.equality(segments[1].parts[3].text, "Hon sa: ja")
 end
 
-T["speaker label needs a space after the colon and text after it (H4)"] = function()
+T["speaker label needs a space after the colon and text after it"] = function()
   local lines = {
     "[00:00.00] SPEAKER_00: first",
     "SPEAKER_01:Ja.",
@@ -255,7 +255,7 @@ T["speaker label needs a space after the colon and text after it (H4)"] = functi
   MiniTest.expect.equality(parser.unparsed_lines(lines), { 3 })
 end
 
-T["speaker labels with å/ä/ö and spaces are recognised when known (H1)"] = function()
+T["speaker labels with å/ä/ö and spaces are recognised when known"] = function()
   local segments = parser.parse_lines({
     "[00:00.00] Åsa: hej",
     "Örjan: Ja.",
@@ -275,7 +275,7 @@ T["speaker labels with å/ä/ö and spaces are recognised when known (H1)"] = fu
   MiniTest.expect.equality(segments2[1].parts[2].text, "Ja.")
 end
 
-T["SPEAKER_nn label is recognised even if not seen on a timestamped line (H1)"] = function()
+T["SPEAKER_nn label is recognised even if not seen on a timestamped line"] = function()
   local segments = parser.parse_lines({
     "[00:00.00] Klara: hej",
     "SPEAKER_99: nytt",
@@ -285,7 +285,7 @@ T["SPEAKER_nn label is recognised even if not seen on a timestamped line (H1)"] 
   MiniTest.expect.equality(segments[1].parts[2].text, "nytt")
 end
 
-T["cue_text skips an empty first run instead of breaking the cue (N4)"] = function()
+T["cue_text skips an empty first run instead of breaking the cue"] = function()
   local text, ok = parser.to_srt({
     "[00:00.00] SPEAKER_00: ",
     "SPEAKER_01: Ja.",

@@ -1,4 +1,4 @@
--- Key table as data (single prefix scheme, ORDER 9) and waveform
+-- Key table as data (single prefix scheme) and waveform
 -- band defaults.
 
 local keys = require("hljod.keys")
@@ -69,7 +69,7 @@ T["prefix is configurable (' and <leader>h)"] = function()
   config.setup({})
 end
 
-T["default prefix is § and no hljod mappings under ' (ORDER 14)"] = function()
+T["default prefix is § and no hljod mappings under '"] = function()
   config.setup({})
   MiniTest.expect.equality(config.current.keys_prefix, "§")
   local buf = vim.api.nvim_create_buf(false, true)
@@ -91,7 +91,7 @@ T["default prefix is § and no hljod mappings under ' (ORDER 14)"] = function()
   vim.cmd("bwipeout! " .. buf)
 end
 
-T["§ is multibyte: mappings, which-key group, winbar reminder and help text (ORDER 14)"] = function()
+T["§ is multibyte: mappings, which-key group, winbar reminder and help text"] = function()
   config.setup({})
   local prefix = config.current.keys_prefix
   MiniTest.expect.equality(#prefix, 2, "§ is two bytes in UTF-8")
@@ -136,7 +136,7 @@ T["§ is multibyte: mappings, which-key group, winbar reminder and help text (OR
   vim.cmd("bwipeout! " .. buf2)
 end
 
-T["mappings trigger in headless nvim via nvim_feedkeys with § (ORDER 14)"] = function()
+T["mappings trigger in headless nvim via nvim_feedkeys with §"] = function()
   config.setup({})
   local buf = vim.api.nvim_create_buf(false, true)
   local fired = {}
@@ -153,7 +153,7 @@ T["mappings trigger in headless nvim via nvim_feedkeys with § (ORDER 14)"] = fu
   vim.cmd("bwipeout! " .. buf)
 end
 
-T["prefix ' gives the same setup and the known cost applies (ORDER 14)"] = function()
+T["prefix ' gives the same setup and the known cost applies"] = function()
   config.setup({ keys_prefix = "'" })
   local effective = keys.effective()
   MiniTest.expect.equality(effective.play_pause, "'<Space>")
@@ -177,7 +177,7 @@ T["prefix ' gives the same setup and the known cost applies (ORDER 14)"] = funct
   config.setup({})
 end
 
-T["prefix <leader>h gives the same setup (ORDER 14)"] = function()
+T["prefix <leader>h gives the same setup"] = function()
   config.setup({ keys_prefix = "<leader>h" })
   local effective = keys.effective()
   MiniTest.expect.equality(effective.play_pause, "<leader>h<Space>")
@@ -225,7 +225,7 @@ T["help window lists the whole table and closes with q"] = function()
   MiniTest.expect.equality(vim.api.nvim_win_is_valid(win), false)
 end
 
-T["help window height accounts for wrapped lines in narrow windows (H6)"] = function()
+T["help window height accounts for wrapped lines in narrow windows"] = function()
   local hljod = require("hljod")
   local help_mod = require("hljod.help")
   hljod.setup({})
@@ -252,7 +252,7 @@ T["default waveform band height is 6+1+1 rows and stays configurable"] = functio
   config.setup({})
 end
 
-T["every default suffix is reachable without Shift or Option (ORDER 10)"] = function()
+T["every default suffix is reachable without Shift or Option on a Swedish Mac keyboard"] = function()
   -- Allowed suffixes on a Swedish Mac keyboard: lowercase a-z, digits,
   -- <Space>, <CR>, and the unshifted punctuation . , - + (plus/minus
   -- are unshifted on Swedish layout; ? needs Shift and [ ] need Option,
@@ -272,7 +272,7 @@ T["every default suffix is reachable without Shift or Option (ORDER 10)"] = func
   end
 end
 
-T["which-key group is registered buffer-locally (H2)"] = function()
+T["which-key group is registered buffer-locally"] = function()
   config.setup({})
   local recorded = nil
   local previous = package.loaded["which-key"]
@@ -291,7 +291,7 @@ T["which-key group is registered buffer-locally (H2)"] = function()
   vim.cmd("bwipeout! " .. buf)
 end
 
-T["notify table warns on unknown keys (H3)"] = function()
+T["notify table warns on unknown keys"] = function()
   local warnings = {}
   local orig = vim.notify
   vim.notify = function(msg, level)

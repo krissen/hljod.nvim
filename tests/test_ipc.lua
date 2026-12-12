@@ -1,10 +1,10 @@
--- IPC unit tests against a local vim.uv pipe server (D11): responses
+-- IPC unit tests against a local vim.uv pipe server: responses
 -- split mid-line, events arriving before the response, commands queued
 -- before connect, and pending callbacks failing on EOF.
 
 local ipc = require("hljod.ipc")
 
-local socket_path = vim.fn.getcwd() .. "/.grunt-tmp/tests/ipc-" .. tostring(vim.fn.getpid()) .. ".sock"
+local socket_path = vim.fn.getcwd() .. "/.tmp/tests/ipc-" .. tostring(vim.fn.getpid()) .. ".sock"
 
 local server = nil
 local connections = {}

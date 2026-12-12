@@ -1,6 +1,6 @@
 -- Loop mode, cursor follow and the editor waveform window against a
 -- real mpv (headless). Fixtures are generated with ffmpeg in
--- ./.grunt-tmp/tests/; every case stops its mpv.
+-- ./.tmp/tests/; every case stops its mpv.
 
 local hljod = require("hljod")
 local player = require("hljod.player")
@@ -74,7 +74,7 @@ local T = MiniTest.new_set({
         mini_diff.setup({ source = mini_diff.gen_source.none() })
       end)
       fixture_dir = vim.fn.getcwd()
-        .. "/.grunt-tmp/tests/loop-"
+        .. "/.tmp/tests/loop-"
         .. tostring(os.time())
         .. "-"
         .. tostring(vim.fn.getpid())
@@ -207,7 +207,7 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("LYSSNA", 1, true) ~= nil, true)
 end
 
-T["loop entry uses the fresh time-pos, not the last observed one (D3)"] = function()
+T["loop entry uses the fresh time-pos, not the last observed one"] = function()
   seek_paused(47)
   session.last_time_pos = 5 -- falsified observer value; must be ignored
   local done = false
@@ -224,7 +224,7 @@ T["loop entry uses the fresh time-pos, not the last observed one (D3)"] = functi
   MiniTest.expect.equality(near(session.loop_b, 57, 0.6), true)
 end
 
-T["loop exit clears bounds and preserves position and pause (D3)"] = function()
+T["loop exit clears bounds and preserves position and pause"] = function()
   seek_paused(47)
   local done = false
   player.toggle_loop(bufnr, function()
@@ -291,7 +291,7 @@ T["loop exit clears bounds and preserves position and pause (D3)"] = function()
   )
 end
 
-T["cursor follow is suspended while looping (D3)"] = function()
+T["cursor follow is suspended while looping"] = function()
   MiniTest.expect.equality(player.toggle_follow(bufnr), true)
   seek_paused(47)
   MiniTest.expect.equality(
@@ -320,7 +320,7 @@ T["cursor follow is suspended while looping (D3)"] = function()
   player.toggle_follow(bufnr)
 end
 
-T["loop entry and shift clamp at the end of the file (D3)"] = function()
+T["loop entry and shift clamp at the end of the file"] = function()
   seek_paused(115)
   local done = false
   player.toggle_loop(bufnr, function()
@@ -537,7 +537,7 @@ T["continuation lines are marked together with their segment"] = function()
   end)
 end
 
-T["rebuilding the time table never moves the cursor (D1)"] = function()
+T["rebuilding the time table never moves the cursor"] = function()
   MiniTest.expect.equality(player.toggle_follow(bufnr), true)
   seek_paused(25)
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 3)
@@ -550,7 +550,7 @@ T["rebuilding the time table never moves the cursor (D1)"] = function()
   player.toggle_follow(bufnr)
 end
 
-T["loop marks from the first line when the span starts before it (D5)"] = function()
+T["loop marks from the first line when the span starts before it"] = function()
   local buf = vim.api.nvim_create_buf(false, true)
   local lines = {
     "[00:03.50] SPEAKER_00: late first",
@@ -577,7 +577,7 @@ T["loop marks from the first line when the span starts before it (D5)"] = functi
   vim.cmd("bwipeout! " .. buf)
 end
 
-T["loop exit from playing stays playing (H5)"] = function()
+T["loop exit from playing stays playing"] = function()
   seek_paused(47)
   local done = false
   player.toggle_loop(bufnr, function()
@@ -612,7 +612,7 @@ T["loop exit from playing stays playing (H5)"] = function()
   player.set_pause(session, true)
 end
 
-T["loop_mark modes sign/line/both/none (K1)"] = function()
+T["loop_mark modes sign/line/both/none"] = function()
   local config = require("hljod.config")
   local buf = vim.api.nvim_create_buf(false, true)
   local lines = {
@@ -663,7 +663,7 @@ T["loop_mark modes sign/line/both/none (K1)"] = function()
   vim.cmd("bwipeout! " .. buf)
 end
 
-T["action notifications carry title and replaceable id, toggleable (K2)"] = function()
+T["action notifications carry title and replaceable id, toggleable"] = function()
   local messages = {}
   local original_notify = vim.notify
   vim.notify = function(msg, level, opts)

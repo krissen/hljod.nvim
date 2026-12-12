@@ -1,4 +1,4 @@
--- Shared test helpers (ORDER 11): waits are confirmation-based, never
+-- Shared test helpers: waits are confirmation-based, never
 -- time-based. wait_until errors with what it waited for instead of
 -- returning false into a bare equality assert, and its generous
 -- default timeout absorbs machine load. wait_property issues ONE

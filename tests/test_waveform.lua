@@ -87,7 +87,7 @@ T["render one row maps silence to the lowest block"] = function()
   MiniTest.expect.equality(rendered.time, nil)
 end
 
-T["render does not leak the next column's bucket (D10)"] = function()
+T["render does not leak the next column's bucket"] = function()
   local rendered = waveform.render({ 0, 100, 0, 100 }, 100, {
     width = 4,
     rows = 1,
@@ -100,7 +100,7 @@ T["render does not leak the next column's bucket (D10)"] = function()
   MiniTest.expect.equality(rendered.waveform[1], "▁█▁█")
 end
 
-T["compute_peaks finishes after stdout EOF with all buckets (D6)"] = function()
+T["compute_peaks finishes after stdout EOF with all buckets"] = function()
   config.setup({})
   local done = false
   local peaks, peak_max, err = nil, nil, "pending"
