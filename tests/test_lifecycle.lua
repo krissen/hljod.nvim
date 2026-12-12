@@ -180,8 +180,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      local leftover = run_system("pgrep -f 'mpv.*hljod' || true")
-      MiniTest.expect.equality(vim.trim(leftover), "")
+      MiniTest.expect.equality(helpers.mpv_pids(fixture_dir), "")
     end,
   },
 })

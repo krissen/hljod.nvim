@@ -126,4 +126,21 @@ function M.seek_paused(player, parser, session, time)
   end, "seek_paused observer confirmation for t=" .. tostring(time))
 end
 
+--- PIDs of mpv processes whose command line contains dir. Runs pgrep
+--- without a shell (vim.system) so the pattern cannot match itself,
+--- and is always scoped to the given directory.
+function M.mpv_pids(dir)
+  local ok, obj = pcall(vim.system, { "pgrep", "-f", "mpv.*" .. dir }, { text = true })
+  if not ok or not obj then
+    return ""
+  end
+  local ok2, result = pcall(function()
+    return obj:wait()
+  end)
+  if not ok2 or type(result) ~= "table" then
+    return ""
+  end
+  return vim.trim(result.stdout or "")
+end
+
 return M
