@@ -598,12 +598,23 @@ function M.seek_absolute(session_or_bufnr, time, cb)
   end
 end
 
+local function format_delta_seconds(delta)
+  local abs = math.abs(delta)
+  local n
+  if abs == math.floor(abs) then
+    n = string.format("%d", abs)
+  else
+    n = string.format("%.1f", abs)
+  end
+  return (delta > 0 and "+" or "-") .. n .. " s"
+end
+
 function M.seek_relative(session_or_bufnr, delta, cb)
   local session = require_session(session_or_bufnr)
   if session then
     dispatch(session, { "seek", delta, "relative+exact" }, function(err)
       if not err then
-        action_notify("seek", (delta > 0 and "+" or "-") .. "3 s")
+        action_notify("seek", format_delta_seconds(delta))
       end
       if cb then
         cb(err)
@@ -625,7 +636,7 @@ function M.set_speed(session_or_bufnr, factor, cb)
     status.update(session)
     M.set_property(session, "speed", clamped, function(err)
       if not err then
-        action_notify("speed", "Hastighet " .. tostring(math.floor(clamped * 100 + 0.5)) .. " %")
+        action_notify("speed", "Speed " .. tostring(math.floor(clamped * 100 + 0.5)) .. "%")
       end
       if cb then
         cb(err)
@@ -657,7 +668,7 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
     M.set_property(session, "speed", next_percent / 100, function(set_err)
       status.update(session)
       if not set_err then
-        action_notify("speed", "Hastighet " .. tostring(next_percent) .. " %")
+        action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
       end
       if cb then
         cb(set_err)
@@ -784,7 +795,7 @@ function M.toggle_loop(bufnr, cb)
           move_cursor_to_entry(bufnr, session, entry, true)
         end
         if not err2 then
-          action_notify("loop", "Loop av")
+          action_notify("loop", "Loop off")
         end
         if cb then
           cb(err2)
@@ -904,7 +915,7 @@ function M.toggle_follow(bufnr)
     local entry = parser.line_for_time(session.time_table, session.last_time_pos)
     move_cursor_to_entry(bufnr, session, entry, true)
   end
-  action_notify("follow", session.follow_cursor and "Följning på" or "Följning av")
+  action_notify("follow", session.follow_cursor and "Follow on" or "Follow off")
   return session.follow_cursor
 end
 

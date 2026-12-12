@@ -73,8 +73,12 @@ local function attach_buffer(bufnr, audio_override)
     group = group,
     buffer = bufnr,
     callback = function()
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        player.rebuild_table(session, bufnr)
+      if not vim.api.nvim_buf_is_valid(bufnr) then
+        return
+      end
+      local current = player.get_session_for_buffer(bufnr)
+      if current then
+        player.rebuild_table(current, bufnr)
       end
     end,
   })
@@ -82,8 +86,12 @@ local function attach_buffer(bufnr, audio_override)
     group = group,
     buffer = bufnr,
     callback = function()
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        subs.on_buf_write(session, bufnr)
+      if not vim.api.nvim_buf_is_valid(bufnr) then
+        return
+      end
+      local current = player.get_session_for_buffer(bufnr)
+      if current then
+        subs.on_buf_write(current, bufnr)
       end
     end,
   })

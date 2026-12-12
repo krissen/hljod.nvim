@@ -679,7 +679,7 @@ T["action notifications carry title and replaceable id, toggleable (K2)"] = func
   vim.notify = original_notify
   local found = nil
   for _, entry in ipairs(messages) do
-    if entry.msg == "Hastighet 70 %" then
+    if entry.msg == "Speed 70%" then
       found = entry
     end
   end

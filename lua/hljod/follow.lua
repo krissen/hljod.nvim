@@ -61,6 +61,9 @@ function M.apply_loop_range(session)
             if mode == "sign" or mode == "both" then
               opts.sign_text = "▸"
               opts.sign_hl_group = config.current.loop_range_hl
+              -- Below mini.diff's default sign priority (199) so the diff
+              -- sign wins on the same row (N2).
+              opts.priority = 150
             end
             vim.api.nvim_buf_set_extmark(bufnr, M.loop_namespace(), lnum - 1, 0, opts)
           end

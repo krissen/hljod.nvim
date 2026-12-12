@@ -291,4 +291,20 @@ T["which-key group is registered buffer-locally (H2)"] = function()
   vim.cmd("bwipeout! " .. buf)
 end
 
+T["notify table warns on unknown keys (H3)"] = function()
+  local warnings = {}
+  local orig = vim.notify
+  vim.notify = function(msg, level)
+    if level == vim.log.levels.WARN then
+      warnings[#warnings + 1] = msg
+    end
+  end
+  config.setup({ notify = { loops = false } })
+  vim.notify = orig
+  MiniTest.expect.equality(#warnings, 1)
+  MiniTest.expect.equality(warnings[1]:find("loops", 1, true) ~= nil, true)
+  MiniTest.expect.equality(warnings[1]:find("speed, loop, seek, follow", 1, true) ~= nil, true)
+  config.setup({})
+end
+
 return T

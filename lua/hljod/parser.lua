@@ -37,7 +37,7 @@ local function known_speakers(lines)
 end
 
 local function speaker_label_of(line, known)
-  local label, text = line:match("^([%a_][%w_]*):%s+(.+)$")
+  local label, text = line:match("^(.-):%s+(.+)$")
   if label and (known[label] or label:match("^SPEAKER_%d+$")) then
     return label, text
   end
@@ -45,7 +45,7 @@ local function speaker_label_of(line, known)
 end
 
 local function empty_speaker_label(line, known)
-  local label = line:match("^([%a_][%w_]*):%s*$")
+  local label = line:match("^(.-):%s*$")
   if label and (known[label] or label:match("^SPEAKER_%d+$")) then
     return label
   end

@@ -89,7 +89,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `waveform_bucket_seconds` | `0.1` | peak bucket size when computing peaks |
 | `waveform_pos_hl` / `waveform_loop_hl` | `"CursorLine"` / `"Visual"` | highlight groups for position and loop span |
 | `hl_group` | `"CursorLine"` | highlight for the currently heard line |
-| `loop_mark` | `"sign"` | loop span marking in the korr buffer: `"sign"` (gutter only), `"line"`, `"both"` or `"none"` |
+| `loop_mark` | `"sign"` | loop span marking in the korr buffer: `"sign"` (gutter only), `"line"`, `"both"` or `"none"`. For `"sign"`, set `signcolumn=yes` (or `yes:2`) so the gutter does not shift text on loop toggle; with `yes:2` the diff sign can also show. |
 | `loop_back_seconds` | `20` | N: seconds back when loop mode engages |
 | `loop_seconds` | `30` | M: loop span length |
 | `loop_shift_seconds` | `nil` (= M) | step for shifting the span |
@@ -97,7 +97,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
 | `diff_overlay` | `true` | mini.diff overlay in loop mode (needs mini.diff set up) |
-| `notify` | `true` | short action notifications (speed, loop, ±3 s, follow); `false` or a per-action table to disable |
+| `notify` | `true` | short action notifications (speed, loop, seek, follow); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true }`) to disable selectively |
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
 | `keys_prefix` | `"§"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |

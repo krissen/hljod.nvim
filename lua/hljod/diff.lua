@@ -59,22 +59,19 @@ function M.ref_lines(session)
       }
     end
   end
-  local used = {}
+  -- Order-preserving pairing (N1): both lists are in time order, so a
+  -- two-pointer walk matches each ref cue to the closest korr entry
+  -- within 2 cs without swapping neighbors.
+  local j = 1
   for i, ref_line in ipairs(lines) do
     local ref_cs = prefix_cs(ref_line:match("^%[[^%]]+%]") or "")
     if ref_cs then
-      local best, best_diff = nil, nil
-      for j, entry in ipairs(entries) do
-        if not used[j] then
-          local diff_cs = math.abs(entry.cs - ref_cs)
-          if not best_diff or diff_cs < best_diff then
-            best, best_diff = j, diff_cs
-          end
-        end
+      while j <= #entries and entries[j].cs < ref_cs - 2 do
+        j = j + 1
       end
-      if best and best_diff <= 2 then
-        lines[i] = ref_line:gsub("^%[[^%]]+%]", entries[best].prefix, 1)
-        used[best] = true
+      if j <= #entries and math.abs(entries[j].cs - ref_cs) <= 2 then
+        lines[i] = ref_line:gsub("^%[[^%]]+%]", entries[j].prefix, 1)
+        j = j + 1
       end
     end
   end

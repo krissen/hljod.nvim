@@ -70,7 +70,13 @@ local T = MiniTest.new_set({
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
       })
-      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      local korr = fixture_dir .. "/tone_korr.txt"
+      local lines = {}
+      for i = 0, 5 do
+        lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
+      end
+      vim.fn.writefile(lines, korr)
+      vim.cmd.edit(vim.fn.fnameescape(korr))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       local started = hljod.start(bufnr)
@@ -224,6 +230,39 @@ T["observe_property time-pos survives across several commands"] = function()
   end, "observe confirmation at t=8 (line 2)")
   MiniTest.expect.equality(ok3, true)
   MiniTest.expect.equality(session.current_lnum, 2) -- segment [00:05, 00:10)
+end
+
+T["restart after stop rebinds autocommands to the new session (D1)"] = function()
+  local old = session
+  player.stop(session)
+  local started = hljod.start(bufnr)
+  MiniTest.expect.equality(started, true)
+  local new_session = nil
+  local connected = wait_until(function()
+    new_session = hljod.get_session(bufnr)
+    return new_session ~= nil and new_session ~= old and new_session.ipc ~= nil and new_session.ipc.connected
+  end, 10000)
+  MiniTest.expect.equality(connected, true)
+  session = new_session -- hand over early for post_case cleanup
+
+  -- Edit buffer and fire TextChanged: must rebuild the new session, not the old.
+  vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[00:30.00] SPEAKER_00: added" })
+  vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+  MiniTest.expect.equality(#new_session.segments, 7) -- original 6 + 1
+  MiniTest.expect.equality(#old.segments, 6)
+
+  -- Save triggers BufWritePost -> subs.on_buf_write on the new session.
+  -- Wait for initial sub load, then save and confirm the correction reaches the new mpv.
+  local loaded = wait_property(new_session, "sub-text", function(data)
+    return type(data) == "string" and data ~= ""
+  end, 10000)
+  MiniTest.expect.equality(loaded, true)
+  vim.cmd("silent write")
+  player.seek_absolute(new_session, 30)
+  local ok = wait_property(new_session, "sub-text", function(value)
+    return type(value) == "string" and value:find("added", 1, true) ~= nil
+  end, 5000)
+  MiniTest.expect.equality(ok, true)
 end
 
 return T

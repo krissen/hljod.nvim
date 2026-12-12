@@ -226,6 +226,36 @@ T["speaker label needs a space after the colon and text after it (H4)"] = functi
   MiniTest.expect.equality(parser.unparsed_lines(lines), { 3 })
 end
 
+T["speaker labels with å/ä/ö and spaces are recognised when known (H1)"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] Åsa: hej",
+    "Örjan: Ja.",
+    "[00:05.00] Örjan: sen",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "Örjan")
+  MiniTest.expect.equality(segments[1].parts[2].text, "Ja.")
+
+  local segments2 = parser.parse_lines({
+    "[00:00.00] Klara Berg: hej",
+    "Oskar Lind: Ja.",
+    "[00:05.00] Oskar Lind: sen",
+  })
+  MiniTest.expect.equality(#segments2, 2)
+  MiniTest.expect.equality(segments2[1].parts[2].speaker, "Oskar Lind")
+  MiniTest.expect.equality(segments2[1].parts[2].text, "Ja.")
+end
+
+T["SPEAKER_nn label is recognised even if not seen on a timestamped line (H1)"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] Klara: hej",
+    "SPEAKER_99: nytt",
+    "[00:05.00] Klara: sen",
+  })
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_99")
+  MiniTest.expect.equality(segments[1].parts[2].text, "nytt")
+end
+
 T["cue_text skips an empty first run instead of breaking the cue (N4)"] = function()
   local text, ok = parser.to_srt({
     "[00:00.00] SPEAKER_00: ",

@@ -91,6 +91,17 @@ local function validate(config)
   if type(config.notify) ~= "boolean" and type(config.notify) ~= "table" then
     fail("notify must be a boolean or a table of per-action booleans")
   end
+  if type(config.notify) == "table" then
+    local known = { speed = true, loop = true, seek = true, follow = true }
+    for key in pairs(config.notify) do
+      if not known[key] then
+        vim.notify(
+          "hljod: unknown notify key '" .. tostring(key) .. "' (known: speed, loop, seek, follow)",
+          vim.log.levels.WARN
+        )
+      end
+    end
+  end
   if type(config.keys_prefix) ~= "string" or config.keys_prefix == "" then
     fail("keys_prefix must be a non-empty string")
   end
