@@ -1,2 +1,2 @@
 std = "neovim"
-exclude = [".grunt-tmp/*", ".grunt-tmp/**"]
+exclude = [".tmp/*", ".tmp/**"]

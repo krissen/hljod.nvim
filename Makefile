@@ -1,7 +1,15 @@
-NVIM ?= nvim
+HLJOD_MINI_NVIM ?= $(HOME)/.local/share/nvim/lazy/mini.nvim
 
 test:
-	$(NVIM) --headless --noplugin -u tests/minimal_init.lua -c "lua require('mini.test').setup()" -c "lua MiniTest.run()" -c "cquit 1"
+	HLJOD_MINI_NVIM="$(HLJOD_MINI_NVIM)" nvim --headless --noplugin -u tests/minimal_init.lua \
+		-c "lua require('mini.test').setup()" \
+		-c "lua MiniTest.run()"
 
-deps/mini.nvim:
-	git clone --filter=blob:none https://github.com/nvim-mini/mini.nvim $@
+check-public:
+	./scripts/check-public.sh
+
+lint: check-public
+	stylua --check .
+	selene .
+
+.PHONY: test check-public lint
