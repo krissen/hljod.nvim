@@ -641,6 +641,7 @@ T["loop_mark modes sign/line/both/none (K1)"] = function()
   for _, mark in ipairs(sign_marks) do
     MiniTest.expect.equality((mark[4].sign_text or ""):gsub("%s", ""), "▸")
     MiniTest.expect.equality(mark[4].hl_group, nil)
+    MiniTest.expect.equality(mark[4].priority, 150)
   end
   config.setup({ loop_mark = "line" })
   follow.apply_loop_range(fake_session)
@@ -649,11 +650,13 @@ T["loop_mark modes sign/line/both/none (K1)"] = function()
   for _, mark in ipairs(line_marks) do
     MiniTest.expect.equality(mark[4].hl_group, config.current.loop_range_hl)
     MiniTest.expect.equality(mark[4].sign_text, nil)
+    MiniTest.expect.equality(mark[4].priority ~= 150, true)
   end
   config.setup({ loop_mark = "both" })
   follow.apply_loop_range(fake_session)
   MiniTest.expect.equality(#marks(), 3)
   MiniTest.expect.equality(marks()[1][4].hl_group, config.current.loop_range_hl)
+  MiniTest.expect.equality(marks()[1][4].priority, 150)
   config.setup({ loop_mark = "none" })
   follow.apply_loop_range(fake_session)
   MiniTest.expect.equality(#marks(), 0)

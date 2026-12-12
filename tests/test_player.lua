@@ -157,6 +157,29 @@ T["seek relative+exact moves 3 seconds both ways"] = function()
   MiniTest.expect.equality(ok_fwd, true)
 end
 
+T["seek relative notify formats the actual delta (H2)"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  local done = false
+  player.seek_relative(session, 10, function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end)
+  vim.notify = original_notify
+  local found = nil
+  for _, msg in ipairs(messages) do
+    if msg:find("+10 s", 1, true) then
+      found = msg
+    end
+  end
+  MiniTest.expect.equality(found ~= nil, true)
+end
+
 T["speed set and additive percentage-point step"] = function()
   player.set_speed_percent(session, 70)
   local ok70 = wait_property(session, "speed", function(value)
@@ -246,19 +269,17 @@ T["restart after stop rebinds autocommands to the new session (D1)"] = function(
   session = new_session -- hand over early for post_case cleanup
 
   -- Edit buffer and fire TextChanged: must rebuild the new session, not the old.
-  vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[00:30.00] SPEAKER_00: added" })
+  vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[00:28.00] SPEAKER_00: added" })
   vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
   MiniTest.expect.equality(#new_session.segments, 7) -- original 6 + 1
   MiniTest.expect.equality(#old.segments, 6)
 
   -- Save triggers BufWritePost -> subs.on_buf_write on the new session.
-  -- Wait for initial sub load, then save and confirm the correction reaches the new mpv.
-  local loaded = wait_property(new_session, "sub-text", function(data)
-    return type(data) == "string" and data ~= ""
-  end, 10000)
-  MiniTest.expect.equality(loaded, true)
+  -- The sub-text of a cue is only visible once the playback position
+  -- reaches that cue, so seek into the added cue and confirm the
+  -- correction reaches the new mpv.
   vim.cmd("silent write")
-  player.seek_absolute(new_session, 30)
+  helpers.seek_confirmed(player, new_session, 29, "seek into the added cue")
   local ok = wait_property(new_session, "sub-text", function(value)
     return type(value) == "string" and value:find("added", 1, true) ~= nil
   end, 5000)
