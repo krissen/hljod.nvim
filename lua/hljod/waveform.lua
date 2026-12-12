@@ -388,6 +388,7 @@ function M.update(session)
     and session.wave_last_loop_b == session.loop_b
     and session.wave_last_duration == session.duration
     and session.peaks == session.wave_rendered_peaks
+    and session.wave_last_buf == session.wave_buf
   then
     return true
   end
@@ -400,6 +401,7 @@ function M.update(session)
   session.wave_last_loop_b = session.loop_b
   session.wave_last_duration = session.duration
   session.wave_rendered_peaks = session.peaks
+  session.wave_last_buf = session.wave_buf
 
   vim.bo[session.wave_buf].modifiable = true
   vim.api.nvim_buf_set_lines(session.wave_buf, 0, -1, false, lines)
