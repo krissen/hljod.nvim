@@ -181,6 +181,9 @@ local T = MiniTest.new_set({
       wait_property(session, "duration", function(v)
         return type(v) == "number" and v > 100
       end, "duration")
+      wait_until(function()
+        return type(session.last_time_pos) == "number"
+      end, "initial time-pos observed")
     end,
     post_case = function()
       if session then

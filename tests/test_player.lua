@@ -100,6 +100,9 @@ local T = MiniTest.new_set({
       end, "initial time-pos observed")
       -- Pause is the --pause start state; make sure seeks below are exact.
       player.set_pause(session, true)
+      wait_property(session, "pause", function(v)
+        return v == true
+      end, "paused")
     end,
     post_case = function()
       if session then

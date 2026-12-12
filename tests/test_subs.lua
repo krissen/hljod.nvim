@@ -99,7 +99,13 @@ local T = MiniTest.new_set({
       wait_until(function()
         return session.sub_ids ~= nil and session.sub_ids.revised ~= nil and session.sub_ids.original ~= nil
       end, "both subtitle tracks selected")
+      wait_until(function()
+        return type(session.duration) == "number" and type(session.last_time_pos) == "number"
+      end, "duration and initial time-pos known")
       player.set_pause(session, true)
+      wait_property(session, "pause", function(v)
+        return v == true
+      end, "paused")
     end,
     post_case = function()
       if session then
