@@ -75,7 +75,7 @@ local function attach_buffer(bufnr, audio_override)
   end
   keys.apply(bufnr, actions_for(bufnr))
   local group = vim.api.nvim_create_augroup("HljodBuffer" .. bufnr, { clear = true })
-  vim.api.nvim_create_autocmd({ "TextChanged", "BufWritePost" }, {
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, {
     group = group,
     buffer = bufnr,
     callback = function()
