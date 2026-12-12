@@ -217,18 +217,22 @@ function M.attach_buffer(bufnr, audio_override)
   end
   local key = audio_key(paths.audio)
   local old_key = vim.b[bufnr].hljod_audio_key
-  if old_key and old_key ~= key then
-    M.detach_buffer(bufnr)
-  end
-  local session = M.sessions[key]
-  if session and session.bufnr and session.bufnr ~= bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
-    local owner = vim.api.nvim_buf_get_name(session.bufnr)
+
+  -- Refuse before tearing down: one buffer per audio file.
+  local existing = M.sessions[key]
+  if existing and existing.bufnr and existing.bufnr ~= bufnr and vim.api.nvim_buf_is_valid(existing.bufnr) then
+    local owner = vim.api.nvim_buf_get_name(existing.bufnr)
     notify(
       "hljod: audio is already attached to " .. vim.fn.fnamemodify(owner, ":t") .. "; one buffer per audio file",
       vim.log.levels.WARN
     )
     return nil
   end
+
+  if old_key and old_key ~= key then
+    M.detach_buffer(bufnr)
+  end
+  local session = M.sessions[key]
   if not session then
     session = new_session(paths)
     M.sessions[key] = session

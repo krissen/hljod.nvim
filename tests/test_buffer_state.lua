@@ -310,4 +310,47 @@ T["buffer wipe during start probe leaves no connecting session"] = function()
   MiniTest.expect.equality(pids, "")
 end
 
+T["attach to audio owned by another buffer does not tear down current session"] = function()
+  local audio_b = make_audio("other_owned.mp3", 30)
+  local korr_b = fixture_dir .. "/other_owned_korr.txt"
+  vim.fn.writefile({ "[00:00.00] SPEAKER_00: other" }, korr_b)
+  vim.cmd("edit " .. vim.fn.fnameescape(korr_b))
+  local bufnr_b = vim.api.nvim_get_current_buf()
+  local session_b = hljod.attach(bufnr_b, audio_b)
+  MiniTest.expect.equality(session_b ~= nil, true)
+  MiniTest.expect.equality(player.start(bufnr_b), true)
+  wait_property(session_b, "duration", function(v)
+    return type(v) == "number" and v > 20
+  end, "b duration")
+
+  vim.api.nvim_set_current_buf(bufnr)
+  local warned = nil
+  local orig_notify = vim.notify
+  vim.notify = function(msg, level, opts)
+    warned = { msg = msg, level = level, opts = opts }
+    return orig_notify(msg, level, opts)
+  end
+  local result = player.attach_buffer(bufnr, audio_b)
+  vim.notify = orig_notify
+
+  MiniTest.expect.equality(result, nil)
+  MiniTest.expect.equality(type(warned) == "table", true)
+  MiniTest.expect.equality(warned.msg:find("already attached", 1, true) ~= nil, true)
+  -- buffer A keeps its own session/audio/key
+  MiniTest.expect.equality(vim.b[bufnr].hljod_audio_key, session.key)
+  MiniTest.expect.equality(player.get_session_for_buffer(bufnr), session)
+  MiniTest.expect.equality(session.bufnr, bufnr)
+  -- mpv for audio A still alive
+  MiniTest.expect.equality(session.job ~= nil, true)
+  MiniTest.expect.equality(session.cleaned == true, false)
+  -- autocommands still present
+  local groups = vim.api.nvim_get_autocmds({ group = "HljodBuffer" .. bufnr })
+  MiniTest.expect.equality(#groups > 0, true)
+
+  player.stop(session_b)
+  wait_until(function()
+    return session_b.job == nil
+  end, "b stopped", 10000)
+end
+
 return T
