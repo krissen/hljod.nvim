@@ -135,6 +135,20 @@ local T = MiniTest.new_set({
         { "1", "00:00:00,000 --> 00:00:10,000", "SPEAKER_00: segment 1", "" },
         fixture_dir .. "/tone.srt"
       )
+      local mp3b = fixture_dir .. "/toneb.mp3"
+      local output2 = run_system(
+        "ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k "
+          .. vim.fn.shellescape(mp3b)
+      )
+      if vim.fn.filereadable(mp3b) ~= 1 then
+        error("ffmpeg fixture generation failed: " .. output2)
+      end
+      local lines2 = {}
+      for i = 0, 5 do
+        lines2[#lines2 + 1] = string.format("[00:%02d.00] SPEAKER_00: toneb %d", i * 5, i + 1)
+      end
+      vim.fn.writefile(lines2, fixture_dir .. "/toneb_korr.txt")
+      vim.fn.writefile({ "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: toneb 1", "" }, fixture_dir .. "/toneb.srt")
     end,
     pre_case = function()
       hljod.setup({
@@ -154,6 +168,7 @@ local T = MiniTest.new_set({
           string.format("[%02d:%02d.00] SPEAKER_00: segment %d", math.floor(i * 10 / 60), (i * 10) % 60, i + 1)
       end
       vim.fn.writefile(lines, korr)
+      vim.cmd("silent! bwipeout! " .. vim.fn.fnameescape(korr))
       vim.cmd.edit(vim.fn.fnameescape(korr))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
@@ -290,6 +305,85 @@ T["pending restart (stop then start immediately) goes through full lifecycle"] =
   vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
   MiniTest.expect.equality(#new_session.segments, 13)
   MiniTest.expect.equality(#old.segments, 12)
+end
+
+T["attach to a different audio detaches old session and stops its mpv"] = function()
+  local old = session
+  local old_job = old.job
+  local old_pid = nil
+  if old_job and old_job > 0 then
+    old_pid = vim.fn.jobpid(old_job)
+  end
+
+  local new_audio = fixture_dir .. "/toneb.mp3"
+  local attached = hljod.attach(bufnr, new_audio)
+  MiniTest.expect.equality(attached ~= nil, true)
+
+  local new_session = hljod.get_session(bufnr)
+  MiniTest.expect.equality(new_session ~= nil, true)
+  MiniTest.expect.equality(new_session ~= old, true)
+  session = new_session
+
+  -- Old session no longer owns the buffer and is stopped.
+  MiniTest.expect.equality(old.buffers[bufnr], nil)
+  wait_until(function()
+    return old.job == nil
+  end, "old session stopped after audio switch", 10000)
+  if old_job and old_job > 0 then
+    MiniTest.expect.equality(vim.fn.jobwait({ old_job }, 0)[1] ~= -1, true)
+  end
+  if old_pid then
+    wait_until(function()
+      local pids = helpers.mpv_pids(fixture_dir)
+      return not pids:match(tostring(old_pid))
+    end, "old mpv pid gone after audio switch", 10000)
+  end
+
+  -- New session owns the buffer; buffer resources are attached.
+  MiniTest.expect.equality(new_session.buffers[bufnr], true)
+  assert_resources_attached()
+end
+
+T["closed waveform window is redrawn on reattach"] = function()
+  assert_resources_attached()
+  -- Ensure waveform was rendered at least once.
+  wait_until(function()
+    return session.wave_buf ~= nil
+      and vim.api.nvim_buf_is_valid(session.wave_buf)
+      and vim.api.nvim_buf_line_count(session.wave_buf) == 4
+  end, "waveform rendered", 10000)
+
+  -- Simulate user closing the waveform window.
+  local old_buf = session.wave_buf
+  if session.wave_win and vim.api.nvim_win_is_valid(session.wave_win) then
+    vim.api.nvim_win_close(session.wave_win, true)
+  end
+  session.wave_win = nil
+  session.wave_buf = nil
+  if old_buf and vim.api.nvim_buf_is_valid(old_buf) then
+    vim.api.nvim_buf_delete(old_buf, { force = true })
+  end
+
+  -- Reattach same audio (idempotent path).
+  local attached = hljod.attach(bufnr)
+  MiniTest.expect.equality(attached ~= nil, true)
+  session = hljod.get_session(bufnr)
+
+  MiniTest.expect.equality(session.wave_win ~= nil and vim.api.nvim_win_is_valid(session.wave_win), true)
+  local lines = vim.api.nvim_buf_get_lines(session.wave_buf, 0, -1, false)
+  MiniTest.expect.equality(#lines, 4)
+end
+
+T["attach twice to same audio keeps resources healthy"] = function()
+  assert_resources_attached()
+  local first = hljod.get_session(bufnr)
+  local attached = hljod.attach(bufnr)
+  MiniTest.expect.equality(attached ~= nil, true)
+  local second = hljod.get_session(bufnr)
+  MiniTest.expect.equality(second, first)
+  session = second
+  assert_resources_attached()
+  MiniTest.expect.equality(session.buffers[bufnr], true)
 end
 
 return T
