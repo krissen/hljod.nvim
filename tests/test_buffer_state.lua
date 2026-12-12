@@ -1,5 +1,5 @@
--- Order 28 regression matrix: per-buffer derived state, stale async
--- continuations, and defensive line handling.
+-- Per-buffer derived state, stale async continuations, and defensive
+-- line handling when buffer content or attachment changes.
 
 local hljod = require("hljod")
 local player = require("hljod.player")
