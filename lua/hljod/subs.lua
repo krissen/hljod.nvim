@@ -47,11 +47,13 @@ function M.write_revised(session, bufnr)
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return false
   end
+  -- plan
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  -- Continuation lines (with or without a speaker change) belong to
-  -- the segment above and never warn; only lines before the first
-  -- timestamped segment are orphans worth reporting.
   local unparsed = parser.unparsed_lines(lines)
+  local segments = parser.parse_lines(lines)
+  local time_table = parser.build_time_table(segments)
+  local text, ok = parser.to_srt(lines, last_end_for(session, segments))
+  -- validate
   if #unparsed > 0 then
     notify(
       "hljod: "
@@ -62,17 +64,16 @@ function M.write_revised(session, bufnr)
       vim.log.levels.WARN
     )
   end
-  local segments = parser.parse_lines(lines)
-  if session.bufnr == bufnr then
-    session.segments = segments
-    session.time_table = parser.build_time_table(segments)
-    session.lines = lines
-    session.ref_lines = nil
-  end
-  local text, ok = parser.to_srt(lines, last_end_for(session, segments))
   if not ok or not text then
     notify("hljod: segment times are not monotonic; revised srt not written", vim.log.levels.WARN)
     return false
+  end
+  -- commit
+  if session.bufnr == bufnr then
+    session.segments = segments
+    session.time_table = time_table
+    session.lines = lines
+    session.ref_lines = nil
   end
   local wrote, err = write_atomic(session.revised_srt, text)
   if not wrote then
