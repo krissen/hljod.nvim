@@ -89,27 +89,31 @@ end
 
 --- Turn the overlay on (loop entered) or off (loop left) for a buffer.
 function M.set_overlay(session, bufnr, enabled)
+  if not enabled then
+    -- Disabling is a cleanup path: never warn when mini.diff is absent.
+    local ok, mini_diff = pcall(require, "mini.diff")
+    if not ok then
+      return false
+    end
+    ensure_overlay(mini_diff, bufnr, false)
+    return true
+  end
   local mini_diff = load_mini_diff(session)
   if not mini_diff then
     return false
   end
-  if enabled then
-    local ref_lines = M.ref_lines(session)
-    if #ref_lines == 0 then
-      warn_once(session, "hljod: no original srt found for diff reference")
-      return false
-    end
-    local ok = pcall(mini_diff.set_ref_text, bufnr, ref_lines)
-    if not ok then
-      warn_once(session, "hljod: mini.diff not set up for overlay (see README)")
-      return false
-    end
-    ensure_overlay(mini_diff, bufnr, true)
-    return true
-  else
-    ensure_overlay(mini_diff, bufnr, false)
-    return true
+  local ref_lines = M.ref_lines(session)
+  if #ref_lines == 0 then
+    warn_once(session, "hljod: no original srt found for diff reference")
+    return false
   end
+  local ok = pcall(mini_diff.set_ref_text, bufnr, ref_lines)
+  if not ok then
+    warn_once(session, "hljod: mini.diff not set up for overlay (see README)")
+    return false
+  end
+  ensure_overlay(mini_diff, bufnr, true)
+  return true
 end
 
 return M

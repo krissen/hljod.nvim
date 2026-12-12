@@ -231,11 +231,37 @@ local function mpv_args(session)
 end
 
 local function cleanup_session(session)
+  local was_loop = session.loop_on
+  local restart_buf = nil
+  if session.restart_pending then
+    for _, bufnr in ipairs(session_buffers(session)) do
+      if vim.api.nvim_buf_is_valid(bufnr) then
+        restart_buf = bufnr
+        break
+      end
+    end
+  end
   if session.state == "connecting" or session.state == "connected" then
     set_state(session, "dead")
   end
+  -- Symmetric buffer-side cleanup: undo everything attachment and loop
+  -- mode set (overlay, loop/follow marks, waveform, winbar, autocommands).
+  if was_loop then
+    for _, bufnr in ipairs(session_buffers(session)) do
+      diff.set_overlay(session, bufnr, false)
+    end
+  end
   follow.clear_session(session)
   waveform.close(session)
+  status.clear(session)
+  for _, bufnr in ipairs(session_buffers(session)) do
+    pcall(vim.api.nvim_del_augroup_by_name, "HljodBuffer" .. bufnr)
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      vim.b[bufnr].hljod_audio_key = nil
+    end
+  end
+  local restart_fn = session.lifecycle_start
+  session.buffers = {}
   session.job = nil
   session.proc_dead = true
   session.duration = nil
@@ -255,11 +281,10 @@ local function cleanup_session(session)
   end
   if session.restart_pending then
     session.restart_pending = false
-    for buf in pairs(session.buffers) do
-      if vim.api.nvim_buf_is_valid(buf) then
-        M.start(buf)
-        break
-      end
+    if restart_buf and restart_fn then
+      restart_fn(restart_buf)
+    elseif restart_buf then
+      M.start(restart_buf)
     end
   end
 end

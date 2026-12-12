@@ -67,6 +67,12 @@ local function attach_buffer(bufnr, audio_override)
   if not session then
     return nil
   end
+  -- Single lifecycle entry point: pending restart and future full
+  -- restarts go through init.start (attach + player.start), not
+  -- player.start alone.
+  session.lifecycle_start = function(buf)
+    return M.start(buf)
+  end
   keys.apply(bufnr, actions_for(bufnr))
   local group = vim.api.nvim_create_augroup("HljodBuffer" .. bufnr, { clear = true })
   vim.api.nvim_create_autocmd({ "TextChanged", "BufWritePost" }, {

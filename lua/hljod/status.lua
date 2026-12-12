@@ -51,4 +51,20 @@ function M.update(session)
   end
 end
 
+--- Clear the winbar for every window showing a session buffer.
+function M.clear(session)
+  if not session then
+    return
+  end
+  for bufnr in pairs(session.buffers) do
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+        if vim.api.nvim_win_is_valid(win) then
+          pcall(vim.api.nvim_win_set_option, win, "winbar", "")
+        end
+      end
+    end
+  end
+end
+
 return M
