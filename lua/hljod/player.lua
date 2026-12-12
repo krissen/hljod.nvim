@@ -58,23 +58,49 @@ local function session_buffers(session)
 end
 M.session_buffers = session_buffers
 
+local function ensure_buf_state(session, bufnr)
+  session.bufdata = session.bufdata or {}
+  local state = session.bufdata[bufnr]
+  if not state then
+    state = {
+      bufnr = bufnr,
+      segments = {},
+      time_table = {},
+      lines = {},
+      current_lnum = nil,
+      ref_lines = nil,
+    }
+    session.bufdata[bufnr] = state
+  end
+  return state
+end
+
+function M.buf_state(session, bufnr)
+  if not session or not session.bufdata then
+    return nil
+  end
+  return session.bufdata[bufnr]
+end
+
 --- Rebuild segments and the time table from a buffer's current lines.
 function M.rebuild_table(session, bufnr)
+  local bstate = ensure_buf_state(session, bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  session.segments = parser.parse_lines(lines)
-  session.time_table = parser.build_time_table(session.segments)
-  session.lines = lines
+  bstate.segments = parser.parse_lines(lines)
+  bstate.time_table = parser.build_time_table(bstate.segments)
+  bstate.lines = lines
+  bstate.ref_lines = nil
   if session.loop_on then
     follow.apply_loop_range(session)
   end
   -- Rebuilt segments may have gained/lost continuation lines: force
   -- the current-line marking to be recomputed on the next event (and
   -- immediately, when a position is already known).
-  session.current_lnum = nil
+  bstate.current_lnum = nil
   if session.last_time_pos ~= nil then
     follow.on_time_pos(session, { move_cursor = false })
   end
-  return session.segments
+  return bstate.segments
 end
 
 -- Central command dispatch: the ONE place that touches session.ipc.
@@ -150,6 +176,7 @@ local function new_session(paths)
     revised_srt = paths.revised_srt,
     socket_path = M.socket_path_for(paths.audio),
     buffers = {},
+    bufdata = {},
     job = nil,
     proc_dead = true,
     ipc = ipc_module.new(),
@@ -157,12 +184,10 @@ local function new_session(paths)
     state = "idle",
     command_queue = {},
     not_running_warned = false,
+    generation = 0,
+    start_generation = 0,
     duration = nil,
     last_time_pos = nil,
-    current_lnum = nil,
-    segments = {},
-    time_table = {},
-    lines = {},
     loop_on = false,
     loop_a = nil,
     loop_b = nil,
@@ -245,6 +270,7 @@ local function cleanup_session(session)
       end
     end
   end
+  session.generation = (session.generation or 0) + 1
   if session.state == "connecting" or session.state == "connected" then
     set_state(session, "dead")
   end
@@ -266,11 +292,11 @@ local function cleanup_session(session)
   end
   local restart_fn = session.lifecycle_start
   session.buffers = {}
+  session.bufdata = {}
   session.job = nil
   session.proc_dead = true
   session.duration = nil
   session.last_time_pos = nil
-  session.current_lnum = nil
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
@@ -300,6 +326,10 @@ function M.detach_buffer(bufnr)
     return
   end
   session.buffers[bufnr] = nil
+  if session.bufdata then
+    session.bufdata[bufnr] = nil
+  end
+  follow.clear_buffer(bufnr)
   if next(session.buffers) == nil then
     waveform.close(session)
     if session.job then
@@ -315,6 +345,9 @@ local function on_time_pos(session, data)
     -- Transient "unavailable" events arrive around seeks; the last
     -- known position stands until a real value replaces it (cleanup
     -- on stop/death clears it). Clearing here lost the heard line.
+    return
+  end
+  if session.state ~= "connecting" and session.state ~= "connected" then
     return
   end
   session.last_time_pos = data
@@ -333,7 +366,24 @@ function M.set_property(session, name, value, cb)
   dispatch(session, { "set_property", name, value }, cb)
 end
 
-local function launch(session)
+local function session_current(session, generation)
+  return session ~= nil
+    and M.sessions[session.key] == session
+    and (generation == nil or session.generation == generation)
+end
+
+local function buffer_owns_session(session, bufnr)
+  return vim.api.nvim_buf_is_valid(bufnr)
+    and vim.b[bufnr].hljod_audio_key == session.key
+    and session.buffers[bufnr] == true
+end
+
+local function launch(session, generation, start_generation)
+  generation = generation or session.generation
+  start_generation = start_generation or session.start_generation
+  local function alive()
+    return session_current(session, generation) and session.start_generation == start_generation
+  end
   local args = mpv_args(session)
   set_state(session, "connecting")
   session.restart_pending = false
@@ -341,6 +391,9 @@ local function launch(session)
   session.proc_dead = false
   session.job = vim.fn.jobstart(args, {
     on_stdout = function(_, data)
+      if not alive() then
+        return
+      end
       for _, line in ipairs(data or {}) do
         if line ~= "" then
           session.log_tail[#session.log_tail + 1] = line
@@ -351,6 +404,9 @@ local function launch(session)
       end
     end,
     on_stderr = function(_, data)
+      if not alive() then
+        return
+      end
       for _, line in ipairs(data or {}) do
         if line ~= "" then
           session.log_tail[#session.log_tail + 1] = line
@@ -362,6 +418,9 @@ local function launch(session)
     end,
     on_exit = function(_, code)
       vim.schedule(function()
+        if not session_current(session, generation) then
+          return
+        end
         session.ipc:close()
         if not session.stop_requested and not session.load_error_notified then
           local tail_lines = {}
@@ -391,7 +450,7 @@ local function launch(session)
   session.ipc = client
   session.load_failed = false
   local function fail_load(detail)
-    if session.load_failed then
+    if not alive() or session.load_failed then
       return
     end
     session.load_failed = true
@@ -411,18 +470,30 @@ local function launch(session)
     end
   end
   client.on_event = function(event_name, event)
+    if not alive() then
+      return
+    end
     if event_name == "end-file" and event.reason == "error" and session.state == "connecting" then
       fail_load(event.file_error and (": " .. tostring(event.file_error)) or "")
     end
   end
   client.on_close = function()
+    if not alive() then
+      return
+    end
     if session.state == "connecting" or session.state == "connected" then
       set_state(session, "dead")
     end
   end
   client:connect(session.socket_path, {
     on_connect = function()
+      if not alive() then
+        return
+      end
       client:observe(OBSERVE_TIME_POS_ID, "time-pos", function(data)
+        if not alive() then
+          return
+        end
         on_time_pos(session, data)
       end)
       -- The socket can come up before the file is loaded. Fetch the
@@ -433,6 +504,9 @@ local function launch(session)
       -- "connected" and flush the queue. That keeps seeks issued
       -- while connecting from hitting a still-loading demuxer.
       local function finish_connect()
+        if not alive() then
+          return
+        end
         if session.load_failed then
           if session.state == "connecting" then
             set_state(session, "dead")
@@ -444,6 +518,9 @@ local function launch(session)
         end
         set_state(session, "connected")
         M.get_property(session, "speed", function(err_speed, data_speed)
+          if not alive() then
+            return
+          end
           if not err_speed and type(data_speed) == "number" then
             session.speed_cache = data_speed
           end
@@ -453,32 +530,53 @@ local function launch(session)
       end
       session.finish_connect = finish_connect
       vim.defer_fn(function()
+        if not alive() or session.state ~= "connecting" then
+          return
+        end
         finish_connect()
       end, 10000)
       local duration_attempts = 0
       local function fetch_duration()
+        if not alive() or session.state ~= "connecting" then
+          return
+        end
         duration_attempts = duration_attempts + 1
         client:send({ "get_property", "duration" }, function(err, data)
+          if not alive() then
+            return
+          end
           if (err or type(data) ~= "number") and duration_attempts < 100 and session.state == "connecting" then
             -- The end-file event can fire before our client connects;
             -- idle-active + no duration is the reliable fallback signal.
             if duration_attempts % 5 == 0 then
               client:send({ "get_property", "idle-active" }, function(_, idle)
+                if not alive() then
+                  return
+                end
                 if idle == true and session.state == "connecting" then
                   fail_load(": player idle without a loaded file")
                 end
               end)
             end
-            vim.defer_fn(fetch_duration, 100)
+            vim.defer_fn(function()
+              if not alive() or session.state ~= "connecting" then
+                return
+              end
+              fetch_duration()
+            end, 100)
             return
           end
           if not err and type(data) == "number" then
             session.duration = data
-            for buf in pairs(session.buffers) do
+            local target = nil
+            for _, buf in ipairs(session_buffers(session)) do
               if vim.api.nvim_buf_is_valid(buf) then
-                subs.write_revised(session, buf)
+                target = buf
                 break
               end
+            end
+            if target then
+              subs.write_revised(session, target)
             end
             if session.last_time_pos ~= nil then
               finish_connect()
@@ -493,6 +591,9 @@ local function launch(session)
       fetch_duration()
     end,
     on_error = function(message)
+      if not alive() then
+        return
+      end
       set_state(session, "dead")
       session.connect_error = message
       notify(message, vim.log.levels.ERROR)
@@ -533,13 +634,18 @@ function M.start(bufnr)
     return false
   end
   set_state(session, "connecting")
+  session.start_generation = (session.start_generation or 0) + 1
+  local generation = session.generation
+  local start_generation = session.start_generation
   local socket_path = session.socket_path
   ipc_module.probe(socket_path, function(connectable)
-    if session.state == "stopped" then
+    if not session_current(session, generation) then
       return
     end
-    if not vim.api.nvim_buf_is_valid(bufnr) then
-      set_state(session, "dead")
+    if session.state ~= "connecting" or session.start_generation ~= start_generation then
+      return
+    end
+    if not buffer_owns_session(session, bufnr) then
       return
     end
     if connectable then
@@ -550,15 +656,8 @@ function M.start(bufnr)
     if vim.fn.getftype(socket_path) ~= "" then
       vim.uv.fs_unlink(socket_path)
     end
-    if not M.sessions[session.key] and session.job == nil then
-      M.sessions[session.key] = session
-    end
-    session.buffers[bufnr] = true
-    vim.b[bufnr].hljod_audio_key = session.key
-    if vim.api.nvim_buf_is_valid(bufnr) then
-      subs.write_revised(session, bufnr)
-    end
-    launch(session)
+    subs.write_revised(session, bufnr)
+    launch(session, generation, start_generation)
   end)
   return true
 end
@@ -706,8 +805,12 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
   end)
 end
 
-function M.segment_for_line(session, lnum)
-  for _, segment in ipairs(session.segments) do
+function M.segment_for_line(session, bufnr, lnum)
+  local bstate = M.buf_state(session, bufnr)
+  if not bstate then
+    return nil
+  end
+  for _, segment in ipairs(bstate.segments) do
     if segment.lnum == lnum then
       return segment
     end
@@ -727,14 +830,15 @@ function M.play_from_line(bufnr, cb)
     return
   end
   M.rebuild_table(session, bufnr)
+  local bstate = M.buf_state(session, bufnr)
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
-  local segment = M.segment_for_line(session, lnum)
-  if not segment then
+  local segment = M.segment_for_line(session, bufnr, lnum)
+  if not segment and bstate then
     -- Fall back to the segment that owns the cursor position by start time:
     -- nearest preceding segment when the cursor sits on a non-segment line.
-    for i = #session.segments, 1, -1 do
-      if session.segments[i].lnum <= lnum then
-        segment = session.segments[i]
+    for i = #bstate.segments, 1, -1 do
+      if bstate.segments[i].lnum <= lnum then
+        segment = bstate.segments[i]
         break
       end
     end
@@ -771,7 +875,7 @@ local function move_cursor_to_entry(bufnr, session, entry, keep_column)
   if not entry then
     return
   end
-  local segment = M.segment_for_line(session, entry.lnum)
+  local segment = M.segment_for_line(session, bufnr, entry.lnum)
   local col = segment and segment.text_col0 or 0
   follow.set_cursor(bufnr, entry.lnum, col, keep_column)
 end
@@ -809,6 +913,9 @@ function M.toggle_loop(bufnr, cb)
     end
     local pos = data
 
+    local bstate = M.buf_state(session, bufnr)
+    local time_table = bstate and bstate.time_table or {}
+
     if session.loop_on then
       session.loop_on = false
       session.loop_a = nil
@@ -820,7 +927,7 @@ function M.toggle_loop(bufnr, cb)
         status.update(session)
         waveform.update(session)
         if session.follow_cursor and pos ~= nil then
-          local entry = parser.line_for_time(session.time_table, pos)
+          local entry = parser.line_for_time(time_table, pos)
           move_cursor_to_entry(bufnr, session, entry, true)
         end
         if not err2 then
@@ -834,7 +941,7 @@ function M.toggle_loop(bufnr, cb)
     end
 
     local function proceed(duration)
-      local entry = parser.line_for_time(session.time_table, pos) or session.time_table[1]
+      local entry = parser.line_for_time(time_table, pos) or time_table[1]
       local start_t = math.max(0, pos - cfg.loop_back_seconds)
       local end_t = start_t + cfg.loop_seconds
       if duration then
@@ -914,7 +1021,9 @@ function M.shift_loop(bufnr, direction, cb)
   session.loop_a, session.loop_b = new_a, new_b
   follow.apply_loop_range(session)
   status.update(session)
-  local entry = parser.line_for_time(session.time_table, new_a)
+  local bstate = M.buf_state(session, bufnr)
+  local time_table = bstate and bstate.time_table or {}
+  local entry = parser.line_for_time(time_table, new_a)
   move_cursor_to_entry(bufnr, session, entry, false)
   -- Shifting leaves the overlay exactly as the user left it.
   set_loop_bounds(session, new_a, new_b, function()
@@ -941,7 +1050,9 @@ function M.toggle_follow(bufnr)
   end
   session.follow_cursor = not session.follow_cursor
   if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
-    local entry = parser.line_for_time(session.time_table, session.last_time_pos)
+    local bstate = M.buf_state(session, bufnr)
+    local time_table = bstate and bstate.time_table or {}
+    local entry = parser.line_for_time(time_table, session.last_time_pos)
     move_cursor_to_entry(bufnr, session, entry, true)
   end
   action_notify("follow", session.follow_cursor and "Follow on" or "Follow off")

@@ -306,8 +306,8 @@ T["pending restart (stop then start immediately) goes through full lifecycle"] =
   -- Autocommands are bound to the NEW session, not the old one.
   vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[02:10.00] SPEAKER_00: after restart" })
   vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
-  MiniTest.expect.equality(#new_session.segments, 13)
-  MiniTest.expect.equality(#old.segments, 12)
+  MiniTest.expect.equality(#player.buf_state(new_session, bufnr).segments, 13)
+  MiniTest.expect.equality(player.buf_state(old, bufnr), nil)
 end
 
 T["attach to a different audio detaches old session and stops its mpv"] = function()

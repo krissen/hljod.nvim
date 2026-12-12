@@ -237,20 +237,23 @@ end
 T["observe_property time-pos survives across several commands"] = function()
   player.seek_absolute(session, 5)
   local ok1 = wait_until(function()
-    return near(session.last_time_pos, 5, 0.3) and session.current_lnum == 2
+    local bs = player.buf_state(session, bufnr)
+    return near(session.last_time_pos, 5, 0.3) and bs and bs.current_lnum == 2
   end, "observe confirmation at t=5 (line 2)")
   MiniTest.expect.equality(ok1, true)
   player.seek_absolute(session, 20)
   local ok2 = wait_until(function()
-    return near(session.last_time_pos, 20, 0.3) and session.current_lnum == 5
+    local bs = player.buf_state(session, bufnr)
+    return near(session.last_time_pos, 20, 0.3) and bs and bs.current_lnum == 5
   end, "observe confirmation at t=20 (line 5)")
   MiniTest.expect.equality(ok2, true)
   player.seek_absolute(session, 8)
   local ok3 = wait_until(function()
-    return near(session.last_time_pos, 8, 0.3) and session.current_lnum == 2
+    local bs = player.buf_state(session, bufnr)
+    return near(session.last_time_pos, 8, 0.3) and bs and bs.current_lnum == 2
   end, "observe confirmation at t=8 (line 2)")
   MiniTest.expect.equality(ok3, true)
-  MiniTest.expect.equality(session.current_lnum, 2) -- segment [00:05, 00:10)
+  MiniTest.expect.equality((player.buf_state(session, bufnr) or {}).current_lnum, 2) -- segment [00:05, 00:10)
 end
 
 T["follow_cursor config initializes new sessions"] = function()
@@ -303,8 +306,8 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   -- Edit buffer and fire TextChanged: must rebuild the new session, not the old.
   vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[00:28.00] SPEAKER_00: added" })
   vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
-  MiniTest.expect.equality(#new_session.segments, 7) -- original 6 + 1
-  MiniTest.expect.equality(#old.segments, 6)
+  MiniTest.expect.equality(#player.buf_state(new_session, bufnr).segments, 7) -- original 6 + 1
+  MiniTest.expect.equality(player.buf_state(old, bufnr), nil)
 
   -- Save triggers BufWritePost -> subs.on_buf_write on the new session.
   -- The sub-text of a cue is only visible once the playback position

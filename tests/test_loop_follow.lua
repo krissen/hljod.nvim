@@ -185,7 +185,8 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   )
   local cursor = vim.api.nvim_win_get_cursor(0)
   MiniTest.expect.equality(cursor[1], 5)
-  MiniTest.expect.equality(cursor[2], session.segments[5].text_col0)
+  local bstate = player.buf_state(session, bufnr)
+  MiniTest.expect.equality(cursor[2], bstate.segments[5].text_col0)
   MiniTest.expect.equality(mini_diff_overlay(), true)
   MiniTest.expect.equality(loop_mark_rows(), { 2, 3, 4, 5 })
   local winbar = vim.api.nvim_win_get_option(0, "winbar")
@@ -313,7 +314,7 @@ T["cursor follow is suspended while looping"] = function()
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
   MiniTest.expect.equality(
     wait_until(function()
-      return session.current_lnum == 4
+      return (player.buf_state(session, bufnr) or {}).current_lnum == 4
     end),
     true
   )
@@ -422,14 +423,14 @@ end
 
 T["follow marks the heard line and only moves the cursor when enabled"] = function()
   seek_paused(25)
-  MiniTest.expect.equality(session.current_lnum, 3)
+  MiniTest.expect.equality((player.buf_state(session, bufnr) or {}).current_lnum, 3)
   local marks = vim.api.nvim_buf_get_extmarks(bufnr, follow.namespace(), 0, -1, {})
   MiniTest.expect.equality(#marks, 1)
   MiniTest.expect.equality(marks[1][2], 2) -- 0-based row 2 == line 3
 
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
   seek_paused(35)
-  MiniTest.expect.equality(session.current_lnum, 4)
+  MiniTest.expect.equality((player.buf_state(session, bufnr) or {}).current_lnum, 4)
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 1)
 
   MiniTest.expect.equality(player.toggle_follow(bufnr), true)
@@ -440,7 +441,7 @@ T["follow marks the heard line and only moves the cursor when enabled"] = functi
 
   MiniTest.expect.equality(player.toggle_follow(bufnr), false)
   seek_paused(75)
-  MiniTest.expect.equality(session.current_lnum, 8)
+  MiniTest.expect.equality((player.buf_state(session, bufnr) or {}).current_lnum, 8)
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 7)
 end
 
@@ -547,7 +548,7 @@ T["rebuilding the time table never moves the cursor"] = function()
   vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { (line2:gsub("segment 2", "segment two")) })
   player.rebuild_table(session, bufnr) -- the TextChanged handler body
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 6, 12 })
-  MiniTest.expect.equality(session.current_lnum, 3)
+  MiniTest.expect.equality((player.buf_state(session, bufnr) or {}).current_lnum, 3)
   player.toggle_follow(bufnr)
 end
 
@@ -563,8 +564,13 @@ T["loop marks from the first line when the span starts before it"] = function()
   local segments = parser.parse_lines(lines)
   local fake_session = {
     buffers = { [buf] = true },
-    segments = segments,
-    time_table = parser.build_time_table(segments),
+    bufdata = {
+      [buf] = {
+        segments = segments,
+        time_table = parser.build_time_table(segments),
+        lines = lines,
+      },
+    },
     loop_on = true,
     loop_a = 0,
     loop_b = 30,
@@ -626,8 +632,13 @@ T["loop_mark modes sign/line/both/none"] = function()
   local segments = parser.parse_lines(lines)
   local fake_session = {
     buffers = { [buf] = true },
-    segments = segments,
-    time_table = parser.build_time_table(segments),
+    bufdata = {
+      [buf] = {
+        segments = segments,
+        time_table = parser.build_time_table(segments),
+        lines = lines,
+      },
+    },
     loop_on = true,
     loop_a = 0,
     loop_b = 30,

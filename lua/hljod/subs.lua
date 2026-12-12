@@ -29,11 +29,11 @@ local function write_atomic(path, text)
   return true
 end
 
-local function last_end_for(session)
+local function last_end_for(session, segments)
   if session.duration then
     return session.duration
   end
-  local last = session.segments[#session.segments]
+  local last = segments and segments[#segments] or nil
   if last then
     return last.start + config.current.srt_last_seconds
   end
@@ -41,6 +41,9 @@ local function last_end_for(session)
 end
 
 --- Generate the revised srt from buffer lines. Returns true on success.
+--- When multiple korr buffers share one audio/session, the buffer being
+--- saved/written is the source of the revised srt (the session has one
+--- revised srt path per audio file).
 function M.write_revised(session, bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   -- Continuation lines (with or without a speaker change) belong to
@@ -57,8 +60,15 @@ function M.write_revised(session, bufnr)
       vim.log.levels.WARN
     )
   end
-  session.segments = parser.parse_lines(lines)
-  local text, ok = parser.to_srt(lines, last_end_for(session))
+  local segments = parser.parse_lines(lines)
+  local bstate = session.bufdata and session.bufdata[bufnr]
+  if bstate then
+    bstate.segments = segments
+    bstate.time_table = parser.build_time_table(segments)
+    bstate.lines = lines
+    bstate.ref_lines = nil
+  end
+  local text, ok = parser.to_srt(lines, last_end_for(session, segments))
   if not ok or not text then
     notify("hljod: segment times are not monotonic; revised srt not written", vim.log.levels.WARN)
     return false
@@ -98,8 +108,20 @@ function M.select_tracks(session, done)
   end
   local attempts = 0
   local function try_select()
+    if session.state ~= "connecting" and session.state ~= "connected" then
+      if done then
+        done()
+      end
+      return
+    end
     attempts = attempts + 1
     send({ "get_property", "track-list" }, function(err, tracks)
+      if session.state ~= "connecting" and session.state ~= "connected" then
+        if done then
+          done()
+        end
+        return
+      end
       local revised_id, original_id = nil, nil
       if not err and type(tracks) == "table" then
         for _, track in ipairs(tracks) do
@@ -145,6 +167,10 @@ function M.select_tracks(session, done)
         return
       end
       send({ "set_property", "sid", revised_id }, function()
+        if session.state ~= "connecting" and session.state ~= "connected" then
+          finish()
+          return
+        end
         if original_id then
           send({ "set_property", "secondary-sid", original_id }, finish)
         else

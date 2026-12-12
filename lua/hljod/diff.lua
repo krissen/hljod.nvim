@@ -25,14 +25,18 @@ local function load_mini_diff(session)
   return mini_diff
 end
 
-function M.ref_lines(session)
-  if session.ref_lines then
-    return session.ref_lines
+function M.ref_lines(session, bufnr)
+  local bstate = session.bufdata and session.bufdata[bufnr]
+  if bstate and bstate.ref_lines then
+    return bstate.ref_lines
   end
   local file = io.open(session.original_srt, "r")
   if not file then
-    session.ref_lines = {}
-    return session.ref_lines
+    if bstate then
+      bstate.ref_lines = {}
+      return bstate.ref_lines
+    end
+    return {}
   end
   local text = file:read("*a")
   file:close()
@@ -51,7 +55,8 @@ function M.ref_lines(session)
     return (tonumber(m) * 60 + tonumber(sec)) * 100 + tonumber(cs)
   end
   local entries = {}
-  for _, line in ipairs(session.lines or {}) do
+  local source_lines = (bstate and bstate.lines) or {}
+  for _, line in ipairs(source_lines) do
     local segment = parser.parse_line(line)
     if segment then
       entries[#entries + 1] = {
@@ -76,8 +81,10 @@ function M.ref_lines(session)
       end
     end
   end
-  session.ref_lines = lines
-  return session.ref_lines
+  if bstate then
+    bstate.ref_lines = lines
+  end
+  return lines
 end
 
 local function ensure_overlay(mini_diff, bufnr, wanted)
@@ -102,7 +109,7 @@ function M.set_overlay(session, bufnr, enabled)
   if not mini_diff then
     return false
   end
-  local ref_lines = M.ref_lines(session)
+  local ref_lines = M.ref_lines(session, bufnr)
   if #ref_lines == 0 then
     warn_once(session, "hljod: no original srt found for diff reference")
     return false
