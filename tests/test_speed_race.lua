@@ -47,13 +47,9 @@ local T = MiniTest.new_set({
       original_path = vim.env.PATH
     end,
     pre_case = function()
-      fixture_dir = vim.fn.getcwd()
-        .. "/.tmp/tests/speed-race-"
-        .. tostring(os.time())
-        .. "-"
-        .. tostring(vim.fn.getpid())
-      vim.fn.mkdir(fixture_dir, "p")
+      fixture_dir = helpers.fixture_dir("speed-race")
       local mp3 = fixture_dir .. "/tone.mp3"
+      helpers.ensure_socket_free(mp3)
       local ffmpeg_cmd = "ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k "
         .. vim.fn.shellescape(mp3)
       run_system(ffmpeg_cmd)

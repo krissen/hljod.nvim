@@ -10,6 +10,28 @@ local M = {}
 
 local DEFAULT_TIMEOUT_MS = 30000
 
+local fixture_counter = 0
+
+--- Unique per-case fixture directory inside the worktree.
+function M.fixture_dir(prefix)
+  fixture_counter = fixture_counter + 1
+  local base = vim.fn.getcwd() .. "/.tmp/tests"
+  vim.fn.mkdir(base, "p")
+  local dir = string.format("%s/%s-%d-%d", base, prefix or "case", vim.fn.getpid(), fixture_counter)
+  vim.fn.mkdir(dir, "p")
+  return dir
+end
+
+--- Fail fast if a stale socket exists for this audio path.
+function M.ensure_socket_free(audio_path)
+  local player = require("hljod.player")
+  local sock = player.socket_path_for(audio_path)
+  if vim.fn.filereadable(sock) == 1 then
+    error("test socket already exists for " .. tostring(audio_path) .. ": " .. sock)
+  end
+  return sock
+end
+
 --- Wait until condition() is truthy. condition must be a pure flag
 --- check (no requests issued inside it).
 --- Signature: wait_until(cond, what_or_timeout, timeout_ms?)

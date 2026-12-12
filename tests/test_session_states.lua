@@ -203,7 +203,8 @@ local T = MiniTest.new_set({
         error("integration tests require mpv and ffmpeg on PATH")
       end
       original_path = vim.env.PATH
-      fixture_dir = vim.fn.getcwd() .. "/.tmp/tests/states-" .. tostring(os.time()) .. "-" .. tostring(vim.fn.getpid())
+      fixture_dir = helpers.fixture_dir("states")
+      helpers.ensure_socket_free(fixture_dir .. "/tone.mp3")
       vim.fn.mkdir(fixture_dir .. "/bin-delay", "p")
       vim.fn.mkdir(fixture_dir .. "/bin-fail", "p")
       vim.fn.writefile({ "#!/bin/sh", "sleep 2", "exec " .. real_mpv .. ' "$@"' }, fixture_dir .. "/bin-delay/mpv")

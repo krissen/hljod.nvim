@@ -69,9 +69,9 @@ end
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      fixture_dir = vim.fn.tempname()
-      vim.fn.mkdir(fixture_dir, "p")
+      fixture_dir = helpers.fixture_dir("buffer-state")
       make_audio("clip.mp3", 30)
+      helpers.ensure_socket_free(fixture_dir .. "/clip.mp3")
       local korr = fixture_dir .. "/clip_korr.txt"
       local lines = {
         "[00:00.00] SPEAKER_00: first",

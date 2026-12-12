@@ -108,13 +108,9 @@ local T = MiniTest.new_set({
         local mini_diff = require("mini.diff")
         mini_diff.setup({ source = mini_diff.gen_source.none() })
       end)
-      fixture_dir = vim.fn.getcwd()
-        .. "/.tmp/tests/lifecycle-"
-        .. tostring(os.time())
-        .. "-"
-        .. tostring(vim.fn.getpid())
-      vim.fn.mkdir(fixture_dir, "p")
+      fixture_dir = helpers.fixture_dir("lifecycle")
       local mp3 = fixture_dir .. "/tone.mp3"
+      helpers.ensure_socket_free(mp3)
       local output = run_system(
         "ffmpeg -y -v error -f lavfi -i 'sine=frequency=330:duration=120' -c:a libmp3lame -b:a 128k "
           .. vim.fn.shellescape(mp3)
