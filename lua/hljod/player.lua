@@ -815,24 +815,20 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
     return
   end
   local cfg = config.current
-  M.get_property(session, "speed", function(err, data)
-    local percent = 100
-    if not err and type(data) == "number" then
-      percent = math.floor(data * 100 + 0.5)
+  local current_percent = math.floor(((session.speed_cache or 1.0) * 100) + 0.5)
+  local next_percent = current_percent + delta_percent
+  next_percent =
+    math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
+  local next_speed = next_percent / 100
+  session.speed_cache = next_speed
+  status.update(session)
+  M.set_property(session, "speed", next_speed, function(set_err)
+    if not set_err then
+      action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
     end
-    local next_percent = percent + delta_percent
-    next_percent =
-      math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
-    session.speed_cache = next_percent / 100
-    M.set_property(session, "speed", next_percent / 100, function(set_err)
-      status.update(session)
-      if not set_err then
-        action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
-      end
-      if cb then
-        cb(set_err)
-      end
-    end)
+    if cb then
+      cb(set_err)
+    end
   end)
 end
 
