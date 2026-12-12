@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HLJOD_MINI_NVIM: ${{ github.workspace }}/deps/mini.nvim
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Neovim
+        run: |
+          curl -fsSLO https://github.com/neovim/neovim/releases/download/v0.12.7/nvim-linux-x86_64.tar.gz
+          tar xzf nvim-linux-x86_64.tar.gz
+          echo "$PWD/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Install mpv and ffmpeg
+        uses: krissen/ci-actions/apt-cached@6af0e381c9fe725fa29441f5b62e814c76fc8df5 # v0.1.1
+        timeout-minutes: 6
+        with:
+          packages: mpv ffmpeg
+          commands: mpv --version
+
+      - name: Install mini.nvim
+        run: |
+          mkdir -p deps
+          git clone --depth 1 https://github.com/echasnovski/mini.nvim.git "$HLJOD_MINI_NVIM"
+
+      - name: Install stylua
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLO https://github.com/JohnnyMorganz/StyLua/releases/download/v2.6.0/stylua-linux-x86_64.zip
+          unzip -o stylua-linux-x86_64.zip -d "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/stylua"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          stylua --version
+
+      - name: Install selene
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLO https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-linux.zip
+          unzip -o selene-0.33.0-linux.zip -d "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/selene"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          selene --version
+
+      - name: Lint
+        run: make lint
+
+      - name: Test
+        run: make test
