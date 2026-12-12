@@ -57,11 +57,7 @@ local T = MiniTest.new_set({
       if vim.fn.exepath("mpv") == "" or vim.fn.exepath("ffmpeg") == "" then
         error("integration tests require mpv and ffmpeg on PATH")
       end
-      fixture_dir = vim.fn.getcwd()
-        .. "/.tmp/tests/subs-"
-        .. tostring(os.time())
-        .. "-"
-        .. tostring(vim.fn.getpid())
+      fixture_dir = vim.fn.getcwd() .. "/.tmp/tests/subs-" .. tostring(os.time()) .. "-" .. tostring(vim.fn.getpid())
       vim.fn.mkdir(fixture_dir, "p")
       local mp3 = fixture_dir .. "/tone.mp3"
       local output = run_system(

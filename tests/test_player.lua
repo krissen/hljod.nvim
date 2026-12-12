@@ -37,11 +37,7 @@ local T = MiniTest.new_set({
       if vim.fn.exepath("ffmpeg") == "" then
         error("ffmpeg not found on PATH (integration tests require ffmpeg)")
       end
-      fixture_dir = vim.fn.getcwd()
-        .. "/.tmp/tests/player-"
-        .. tostring(os.time())
-        .. "-"
-        .. tostring(vim.fn.getpid())
+      fixture_dir = vim.fn.getcwd() .. "/.tmp/tests/player-" .. tostring(os.time()) .. "-" .. tostring(vim.fn.getpid())
       vim.fn.mkdir(fixture_dir, "p")
       local mp3 = fixture_dir .. "/tone.mp3"
       local ffmpeg_cmd = "ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k "

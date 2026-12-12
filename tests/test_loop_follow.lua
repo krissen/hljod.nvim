@@ -73,11 +73,7 @@ local T = MiniTest.new_set({
         local mini_diff = require("mini.diff")
         mini_diff.setup({ source = mini_diff.gen_source.none() })
       end)
-      fixture_dir = vim.fn.getcwd()
-        .. "/.tmp/tests/loop-"
-        .. tostring(os.time())
-        .. "-"
-        .. tostring(vim.fn.getpid())
+      fixture_dir = vim.fn.getcwd() .. "/.tmp/tests/loop-" .. tostring(os.time()) .. "-" .. tostring(vim.fn.getpid())
       vim.fn.mkdir(fixture_dir, "p")
       local mp3 = fixture_dir .. "/tone.mp3"
       local output = run_system(
