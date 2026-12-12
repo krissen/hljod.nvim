@@ -25,7 +25,7 @@ end
 
 local N = tonumber(vim.env.HLJOD_REPRO_N) or 30
 local MODE = vim.env.HLJOD_REPRO_MODE or "variants" -- "variants" | "refresh"
-local dir = vim.fn.getcwd() .. "/.grunt-tmp/repro-reload-variants"
+local dir = vim.fn.getcwd() .. "/.tmp/repro-reload-variants"
 vim.fn.mkdir(dir, "p")
 local mp3 = dir .. "/tone.mp3"
 run("ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k " .. vim.fn.shellescape(mp3))
@@ -292,7 +292,7 @@ if MODE == "refresh" then
   return
 end
 
--- default: variants mode (ORDER 41)
+-- default: variants mode (variant comparison)
 local variants = { "A", "B", "C", "D" }
 local results = {}
 for _, v in ipairs(variants) do results[v] = { pass = 0, fail = 0, fails = {} } end

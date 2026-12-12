@@ -20,7 +20,7 @@ local function run(cmd)
   return out
 end
 
-local dir = vim.fn.getcwd() .. "/.grunt-tmp/repro-sub-reload-pause"
+local dir = vim.fn.getcwd() .. "/.tmp/repro-sub-reload-pause"
 vim.fn.mkdir(dir, "p")
 local mp3 = dir .. "/tone.mp3"
 run(
