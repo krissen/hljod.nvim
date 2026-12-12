@@ -300,4 +300,69 @@ T["cue_text skips an empty first run instead of breaking the cue"] = function()
   MiniTest.expect.equality(text:find("[SPEAKER_01]: Ja.", 1, true) ~= nil, true)
 end
 
+T["srt_to_korr_lines normalizes line endings and BOM"] = function()
+  local lf = table.concat({
+    "1",
+    "00:00:01,000 --> 00:00:02,000",
+    "[SPEAKER_00]: Hej",
+    "",
+    "2",
+    "00:00:03,500 --> 00:00:04,000",
+    "[SPEAKER_01]: Två",
+    "",
+  }, "\n")
+  local expected = parser.srt_to_korr_lines(lf)
+
+  local variants = {
+    CRLF = lf:gsub("\n", "\r\n"),
+    CR = lf:gsub("\n", "\r"),
+    ["BOM+LF"] = "\239\187\191" .. lf,
+    ["BOM+CRLF"] = "\239\187\191" .. lf:gsub("\n", "\r\n"),
+    trailing_blank_lines = lf .. "\n\n\n",
+    trailing_space_after_cue_number = table.concat({
+      "1 ",
+      "00:00:01,000 --> 00:00:02,000 ",
+      "[SPEAKER_00]: Hej",
+      "",
+      "2\t",
+      "00:00:03,500 --> 00:00:04,000",
+      "[SPEAKER_01]: Två",
+      "",
+    }, "\n"),
+  }
+
+  for name, text in pairs(variants) do
+    local got = parser.srt_to_korr_lines(text)
+    MiniTest.expect.equality(got, expected, { fail_reason = "srt variant " .. name })
+  end
+end
+
+T["parse_line/parse_lines normalizes line endings and BOM for korr lines"] = function()
+  local lines_lf = {
+    "[00:00.00] SPEAKER_00: first",
+    "[00:05.00] SPEAKER_01: second",
+  }
+  local expected = parser.parse_lines(lines_lf)
+  MiniTest.expect.equality(#expected, 2)
+
+  local variants = {
+    CRLF = { "[00:00.00] SPEAKER_00: first\r", "[00:05.00] SPEAKER_01: second\r" },
+    CR = { "[00:00.00] SPEAKER_00: first\r", "[00:05.00] SPEAKER_01: second\r" },
+    ["BOM+LF"] = { "\239\187\191[00:00.00] SPEAKER_00: first", "[00:05.00] SPEAKER_01: second" },
+    ["BOM+CRLF"] = { "\239\187\191[00:00.00] SPEAKER_00: first\r", "[00:05.00] SPEAKER_01: second\r" },
+    trailing_blank_lines = { "[00:00.00] SPEAKER_00: first", "[00:05.00] SPEAKER_01: second", "", "" },
+    trailing_space_after_timestamp = { "[00:00.00] SPEAKER_00: first ", "[00:05.00] SPEAKER_01: second\t" },
+  }
+
+  for name, lines in pairs(variants) do
+    local got = parser.parse_lines(lines)
+    MiniTest.expect.equality(#got, #expected, { fail_reason = "korr variant count " .. name })
+    for i, seg in ipairs(expected) do
+      MiniTest.expect.equality(got[i].start, seg.start, { fail_reason = "korr variant start " .. name })
+      MiniTest.expect.equality(got[i].speaker, seg.speaker, { fail_reason = "korr variant speaker " .. name })
+      MiniTest.expect.equality(got[i].text, seg.text, { fail_reason = "korr variant text " .. name })
+    end
+  end
+end
+
 return T
