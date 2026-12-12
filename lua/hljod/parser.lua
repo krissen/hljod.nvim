@@ -54,7 +54,7 @@ end
 
 --- Parse buffer lines into segments with 1-based line numbers.
 --- A segment is a timestamped line plus any following continuation
---- lines (ORDER 12): a line starting with a speaker label switches
+--- lines: a line starting with a speaker label switches
 --- the speaker inside the segment, a plain line continues it with
 --- the same speaker. Continuations carry parts[] entries
 --- { lnum, speaker, text, text_col0 }; the segment's own speaker/text
@@ -100,7 +100,7 @@ end
 --- Line numbers worth warning about at save time: continuation-shaped
 --- lines before the first timestamped segment (orphans), and lines
 --- that start like a timestamp (`^%[%d`) but do not parse -- those are
---- kept as continuation text, but never silently (D2).
+--- kept as continuation text, but never silently.
 function M.unparsed_lines(lines)
   local known = known_speakers(lines)
   local bad = {}
@@ -232,7 +232,7 @@ function M.srt_to_korr_lines(srt_text)
         text = speaker .. ":" .. rest
       end
       -- Round to centiseconds with integer arithmetic: a 59.996 s cue
-      -- becomes 6000 cs and lands at [01:00.00], not [00:60.00] (H1).
+      -- becomes 6000 cs and lands at [01:00.00], not [00:60.00].
       -- (The korr files stamp the raw float times rounded to cs, so
       -- this aligns overlay reference lines with the buffer.)
       local minutes = math.floor(block_start_cs / 6000)

@@ -17,7 +17,7 @@ local function notify(message, level)
   vim.notify(message, level or vim.log.levels.INFO, { title = "hljod" })
 end
 
---- Short action notification (ORDER 13 K2). The stable opts.id lets
+--- Short action notification. The stable opts.id lets
 --- snacks.nvim replace the previous message of the same kind instead
 --- of stacking; plain vim.notify simply ignores the id.
 local function action_notify(kind, message)
@@ -649,7 +649,7 @@ function M.set_speed_percent(session_or_bufnr, percent, cb)
   M.set_speed(session_or_bufnr, percent / 100, cb)
 end
 
---- Additive percentage-point step (100 -> 103 -> 106), per ORDER 2.
+--- Additive percentage-point step (100 -> 103 -> 106).
 function M.speed_step(session_or_bufnr, delta_percent, cb)
   local session = require_session(session_or_bufnr)
   if not session then
@@ -701,7 +701,7 @@ function M.play_from_line(bufnr, cb)
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
   local segment = M.segment_for_line(session, lnum)
   if not segment then
-    -- Fall back to the segment that owns the cursor position by time order:
+    -- Fall back to the segment that owns the cursor position by start time:
     -- nearest preceding segment when the cursor sits on a non-segment line.
     for i = #session.segments, 1, -1 do
       if session.segments[i].lnum <= lnum then
@@ -887,7 +887,7 @@ function M.shift_loop(bufnr, direction, cb)
   status.update(session)
   local entry = parser.line_for_time(session.time_table, new_a)
   move_cursor_to_entry(bufnr, session, entry, false)
-  -- Shifting leaves the overlay exactly as the user left it (D9).
+  -- Shifting leaves the overlay exactly as the user left it.
   set_loop_bounds(session, new_a, new_b, function()
     dispatch(session, { "seek", new_a, "absolute+exact" }, function()
       M.set_property(session, "pause", false, function(err)

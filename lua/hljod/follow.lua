@@ -31,7 +31,7 @@ local function ensure_loop_hl()
 end
 
 --- Mark every korr line inside the loop span with its own highlight
---- group and a sign-column marker (ORDER 9 point 3). No-op when the
+--- group and a sign-column marker. No-op when the
 --- loop is off.
 function M.apply_loop_range(session)
   ensure_loop_hl()
@@ -62,7 +62,7 @@ function M.apply_loop_range(session)
               opts.sign_text = "▸"
               opts.sign_hl_group = config.current.loop_range_hl
               -- Below mini.diff's default sign priority (199) so the diff
-              -- sign wins on the same row (N2).
+              -- sign wins on the same row.
               opts.priority = 150
             end
             vim.api.nvim_buf_set_extmark(bufnr, M.loop_namespace(), lnum - 1, 0, opts)

@@ -45,7 +45,7 @@ function M.write_revised(session, bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   -- Continuation lines (with or without a speaker change) belong to
   -- the segment above and never warn; only lines before the first
-  -- timestamped segment are orphans worth reporting (D4/ORDER 12).
+  -- timestamped segment are orphans worth reporting.
   local unparsed = parser.unparsed_lines(lines)
   if #unparsed > 0 then
     notify(

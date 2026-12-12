@@ -1,10 +1,10 @@
--- Floating key help (:HljodHelp and <prefix>.), ORDER 9 point 4.
+-- Floating key help (:HljodHelp and <prefix>.).
 local config = require("hljod.config")
 local keys = require("hljod.keys")
 
 local M = {}
 
-local ORDER = {
+local ACTIONS = {
   "play_pause",
   "play_from_line",
   "play_from_start",
@@ -31,7 +31,7 @@ function M.lines()
     "Prefix: " .. config.current.keys_prefix .. "  (normal mode, korr buffers only)",
     "",
   }
-  for _, action in ipairs(ORDER) do
+  for _, action in ipairs(ACTIONS) do
     local lhs = effective[action]
     if type(lhs) == "string" then
       lines[#lines + 1] = string.format("  %-18s %s", lhs, keys.descriptions[action] or action)

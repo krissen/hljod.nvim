@@ -37,7 +37,8 @@ function M.ref_lines(session)
   local text = file:read("*a")
   file:close()
   local lines = parser.srt_to_korr_lines(text)
-  -- Compare on text, not timestamps (ORDER 9 point 5, A1 in round 2):
+  -- Compare on text, not timestamps: the timestamp is the line's start
+  -- and follows audio, not proofreading edits.
   -- pair each reference cue with a korr line by TIME (within 0.02 s),
   -- never by index, so merging/splitting/deleting segments cannot
   -- cascade false changes into every following line. Unpaired cues
@@ -59,7 +60,7 @@ function M.ref_lines(session)
       }
     end
   end
-  -- Order-preserving pairing (N1): both lists are in time order, so a
+  -- Order-preserving pairing: both lists are in time order, so a
   -- two-pointer walk matches each ref cue to the closest korr entry
   -- within 2 cs without swapping neighbors.
   local j = 1

@@ -1,4 +1,4 @@
--- Winbar status for korr windows (ORDER 9 point 4): mode ("LYSSNA" or
+-- Winbar status for korr windows: mode ("LYSSNA" or
 -- "LOOP mm:ss–mm:ss"), speed, and a short key reminder.
 local config = require("hljod.config")
 

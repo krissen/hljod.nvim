@@ -84,7 +84,7 @@ function M.compute_peaks(audio_path, on_done)
   local stdout_eof = false
   local finished = false
   -- Finish only after BOTH process exit and stdout EOF: libuv does not
-  -- guarantee EOF (final chunk) has been delivered when exit fires (D6).
+  -- guarantee EOF (final chunk) has been delivered when exit fires.
   local function finish()
     if finished or exit_code == nil or not stdout_eof then
       return
