@@ -132,6 +132,9 @@ function M.select_tracks(session, done)
         M.select_tracks(session, finish)
       end)
     else
+      if session.subs_ready then
+        session.subs_generation = (session.subs_generation or 0) + 1
+      end
       finish()
     end
   end
