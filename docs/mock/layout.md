@@ -1,62 +1,62 @@
-# hljod.nvim i Neovide: statisk skiss (grind B, kontur före körbar mock)
+# hljod.nvim in Neovide: static layout sketch
 
-Status: statiska textskisser 2026-12-11 för beslut om layouten innan någon körbar mock byggs (ORDER 4). Mätningarna som skisserna bygger på står i designtillägget (b') i `docs/design.md`. Båda skisserna visar samma fönstergeometri: ett smalt vågformsfönster överst för korrfilen under, ingen separat mpv-yta och ingen högerpanel.
+A static text sketch of the layout: a narrow waveform window at the top for the korr file below, no separate mpv surface and no side panel.
 
-Mått, ungefärliga men som avsikten: Neovide-fönstret cirka 170 kolumner brett och 46 rader högt; vågformsfönstret tar de översta 3 raderna över hela bredden (rad 1 vågform som blocktecken, rad 2 loopspannets streck under motsvarande kolumner, rad 3 tidsangivelser och läge); korrfilen fyller resten (cirka 40 rader) från rad 4; statusraden längst ner visar läge, hastighet och position. Vågformen visar ett 120-sekundersfönster över 160 kolumner, det vill säga 0,75 sekunder per kolumn, och panorera så att uppspelningspositionen hålls ungefär en tredjedel in från vänster; i loopläget låses fönstret i stället så att hela spannet med cirka 10 sekunders marginal syns.
+Measurements, approximate but showing the intent: a Neovide window about 170 columns wide and 46 rows high; the waveform window takes the top 3 rows across the full width (row 1 waveform as block characters, row 2 the loop-span line under the matching columns, row 3 time labels and mode); the korr file fills the rest (about 40 rows) from row 4; the status line at the bottom shows mode, speed and position. The waveform shows a 120-second window over 160 columns, that is 0.75 seconds per column, and pans so the playback position stays about one third in from the left; in loop mode the window instead locks so the whole span with about 10 seconds of margin is visible.
 
-## Läge 1: "lyssna och nicka" (löpande uppspelning)
+## Mode 1: continuous listening
 
 ```text
-┌─ tone_korr.txt ─ vågform 120 s ───────────────────────────────────────────────────────────────────────────────┐
+┌─ tone_korr.txt ─ waveform 120 s ──────────────────────────────────────────────────────────────────────────────┐
 │ ▁▁▂▂▃▃▃▄▄▄▅▅▅▆▆▆▆▇▇▇▇██▇▇▆▆▅▅▄▄▃▃▂▂▁▁▂▂▃▃▄▄▅▅▆▆▇▇██▇▇▇▆▆▆▅▅▄▄▃▃▂▂▁▁▂▂▃▃▄▅▅▆▆▇▇▇██▇▇▆▆▅▅▃▃▂▂▁▁▂▂▃▃▄▄▅▅▆▆▇▇█▇▆▅▅▄▃▃▂▂▁▁▂▃▃▄▄▅▅▆▆▇▇▇▇██▇▆▅▅▃▃▂▁▁▂▂▃▃▄▅▅▆▆▇▇█▇▇▆▅▅▄▄▃▃▂▂▁▁▂▂▃▃▄▃│
 │                                                                                                                    │
 │ 03:40          04:00          04:20          04:40          05:00          05:20          05:40      ▲ pos 04:52   │
 ├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ [03:41.20] SPEAKER_00: … och så sa hon att mötet börjar redan på torsdag morgon, │
-│ [03:48.65] SPEAKER_00: eftersom tåget …                                        │
-│ [03:55.10] SPEAKER_01: mm, det hade jag inte sett.                              │
-│ [04:02.30] SPEAKER_00: nej, det kom med kort varsel i går kväll.                │
-│ [04:09.80] SPEAKER_00: vi får väl se vem som hinner läsa handlingarna innan.    │
-│ [04:17.45] SPEAKER_01: jag har läst dem, och det är tre sidor om budgeten som   │
-│              inte stämmer med förra årets siffror.                             │
-▸[04:24.90] SPEAKER_00: det var just det jag ville fråga om, för i tabellen står  │  ← aktuell rad (extmark), hörs nu
-│              det 1,4 miljoner men i texten 1,04 miljoner.                       │
-│ [04:33.15] SPEAKER_01: …                                                          │
-│ [04:41.00] SPEAKER_00: …                                                          │
-│   ⋮ (cirka 40 rader korrfil synliga)                                             │
+│ [03:41.20] SPEAKER_00: ... and then she said the meeting starts on Thursday morning, │
+│ [03:48.65] SPEAKER_00: because the train ...                                        │
+│ [03:55.10] SPEAKER_01: mm, I had not seen that.                                     │
+│ [04:02.30] SPEAKER_00: no, it came on short notice last night.                      │
+│ [04:09.80] SPEAKER_00: we will see who has time to read the papers before.           │
+│ [04:17.45] SPEAKER_01: I have read them, and there are three pages about the budget  │
+│              that do not match last year's figures.                                 │
+▸[04:24.90] SPEAKER_00: that was what I wanted to ask, because the table says         │  ← current line (extmark), heard now
+│              1.4 million but the text says 1.04 million.                            │
+│ [04:33.15] SPEAKER_01: ...                                                          │
+│ [04:41.00] SPEAKER_00: ...                                                          │
+│   ⋮ (about 40 korr lines visible)                                                    │
 ├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ HLJOD  löpande  100%  pos 04:52 / 10:00  rad 41                                 │
+│ HLJOD  playing  100%  pos 04:52 / 10:00  row 41                                     │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Att läsa i skissen: uppspelningspositionen är en markerad kolumn i vågformen (i implementationen en extmark över ett tecken på rad 1, här antydd med `▲ pos` på rad 3); det finns inget loopspann att rita i löpande läge, så rad 2 är tom; aktuell rad i texten är markerad med extmark (`CursorLine`-liknande bakgrund) och markören står där användaren lämnade den — i löpande läge flyttar ljudet aldrig markören om inte följväxeln är på; inget original är synligt i detta läge (maskinversionen visas först i loopläget, se nedan; den sekundära undertexten i mpv:s fönster finns inte eftersom mpv kör utan fönster när editorvågformen används).
+Reading the sketch: the playback position is a marked column in the waveform (in the implementation an extmark over a character on row 1, hinted here with `▲ pos` on row 3); there is no loop span to draw in continuous mode, so row 2 is empty; the current line in the text is marked with an extmark (`CursorLine`-like background) and the cursor stays where the user left it — in continuous mode the audio never moves the cursor unless follow mode is on; no original is visible in this mode (the machine version appears in loop mode, see below; the secondary subtitle in mpv's window is not present because mpv runs without a window when the editor waveform is used).
 
-## Läge 2: "loopa och rätta" (samma tangentväxel, efter tryck vid 04:52)
+## Mode 2: loop and correct (same toggle, after a press at 04:52)
 
 ```text
-┌─ tone_korr.txt ─ vågform 120 s ───────────────────────────────────────────────────────────────────────────────┐
+┌─ tone_korr.txt ─ waveform 120 s ──────────────────────────────────────────────────────────────────────────────┐
 │ ▁▁▂▂▃▃▃▄▄▄▅▅▅▆▆▅▅▃▃▂▂▁▁▂▂▃▃▄▄▅▅▆▆▇▇██▇▇▇▆▆▆▅▅▄▄▃▃▂▂▁▁▂▂▃▃▄▅▅▆▆▇▇▇██▇▇▆▆▅▅▃▃▂▂▁▁▂▂▃▃▄▄▅▅▆▆▇▇█▆▅▅▄▃▃▂▂▁▁▂▃▃▄▄▅▅▆▆▇▇▇▇██▇▆▅▅▃▃▂▁▁▂▂▃▃▄▅▅▆▆▇▇█▇▇▆▅▅▄▄▃▃▂▂▁▁▂▂▃▃▄▃│
 │                                  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━                                      │
 │ 04:20          04:30          04:40          04:50          05:00          05:10          LOOP 04:32–05:02      │
 ├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ [04:17.45] SPEAKER_01: jag har läst dem, och det är tre sidor om budgeten som   │
-│              inte stämmer med förra årets siffror.                             │
-│ [04:24.90] SPEAKER_00: det var just det jag ville fråga om, för i tabellen står  │
-│              det 1,4 miljoner men i texten 1,04 miljoner.                       │
-│ [04:33.15] SPEAKER_01: det har du rätt i, det måste vi rätta i handlingen.       │
-│ [04:41.00] SPEAKER_00: …                                                          │
-│   maskin: [04:49.60] SPEAKER_01: jag ska kolla upp det tills på fredag           │  ← referensrad (mini.diff virtual line)
-│ [04:49.60] SPEAKER_01: jag ska kolla upp det [[innan]] fredag                    │  ← rättad rad (den hörda), ändring markerad
-│              ████ CURSOR vid textens början                                       │
-│ [04:57.20] SPEAKER_00: …                                                          │
+│ [04:17.45] SPEAKER_01: I have read them, and there are three pages about the budget  │
+│              that do not match last year's figures.                                 │
+│ [04:24.90] SPEAKER_00: that was what I wanted to ask, because the table says         │
+│              1.4 million but the text says 1.04 million.                            │
+│ [04:33.15] SPEAKER_01: you are right, we must correct that in the papers.            │
+│ [04:41.00] SPEAKER_00: ...                                                          │
+│   machine: [04:49.60] SPEAKER_01: I will check that by Friday                        │  ← reference line (mini.diff virtual line)
+│ [04:49.60] SPEAKER_01: I will check that [[before]] Friday                          │  ← corrected line (the one heard), change marked
+│              ████ CURSOR at the start of the text                                    │
+│ [04:57.20] SPEAKER_00: ...                                                          │
 │   ⋮                                                                              │
 ├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ HLJOD  LOOP 04:32–05:02  140%  pos 04:36 (omspelning)  overlay PÅ                │
+│ HLJOD  LOOP 04:32–05:02  140%  pos 04:36 (replaying)  overlay ON                    │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Att läsa i skissen: växlingen skedde vid position 04:52 — ljudet spolades tillbaka 20 sekunder (N) till 04:32 och spannet 04:32–05:02 (M = 30 s) loopas nu; spannet är markerat på vågformsrad 2 (streck under motsvarande kolumner, i implementationen en extmark över rad 2) och gränstiderna står på rad 3; markören står på den hörda raden (04:49.60-raden som spelades vid tangenttrycket 04:52, vid textens början) redo för rättning, medan extmarken för aktuell rad följer ljudet inuti loopen och kommer att vandra mellan spannets rader vid varje omspelning utan att flytta markören; under den rättade raden syns mini.diff-overlayen: maskinversionens motsvarande rad som virtuell referensrad överst (`maskin:`) och de ändrade orden markerade i själva raden — overlayen är på exakt så länge loopläget är på; vid växling tillbaka till löpande läge rensas loopmarkeringen, overlayen stängs av och uppspelningen fortsätter från aktuell position utan sök.
+Reading the sketch: the toggle happened at position 04:52 — the audio rewound 20 seconds (N) to 04:32 and the span 04:32–05:02 (M = 30 s) is now looping; the span is marked on waveform row 2 (a line under the matching columns, in the implementation an extmark over row 2) and the boundary times are on row 3; the cursor is on the heard line (the 04:49.60 line that played at the key press at 04:52, at the start of the text) ready for correction, while the extmark for the current line follows the audio inside the loop and will move between the span's lines on every replay without moving the cursor; under the corrected line the mini.diff overlay is visible: the machine version's matching line as a virtual reference line above (`machine:`) and the changed words marked in the line itself — the overlay is on exactly as long as loop mode is on; when switching back to continuous mode the loop marking is cleared, the overlay is turned off and playback continues from the current position without a seek.
 
-## Vad skissen medvetet inte visar
+## What the sketch intentionally does not show
 
-Sekundär undertext i ett mpv-fönster (ersatt av overlay + radmarkering enligt designtillägget b'), någon högerpanel eller diff i andra fönstret, och själva mpv-fönstret som tillval när editorvågformen är av — de tre är medvetna avgränsningar att godkänna eller ändra vid grinden, inte förbiseenden; höjderna ovan (3 rader vågform) är ett förslag som kan justeras till 1 rad (bara blocken, utan streck- och tidrader) om Kristian vill ha ännu tunnare band.
+A secondary subtitle in an mpv window (replaced by the overlay + line marking in the editor waveform layout), any side panel or diff in another window, and the mpv window itself as an option when the editor waveform is off — these are deliberate limits to accept or change, not oversights; the heights above (3 waveform rows) are a suggestion that can be adjusted to 1 row (only the blocks, without the line and time rows) for an even thinner band.

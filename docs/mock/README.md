@@ -1,21 +1,21 @@
-# Körbar mock: hljod-layouten i Neovide
+# Runnable mock: the hljod layout in Neovide
 
-Detta är den körbara mocken från grind B (ORDER 5): den öppnar den godkända layouten med editorvågform, aktuell-rad-markering, loopläge och mini.diff-overlay, byggd på pluginets egen kod och med påhittad testdata. Inga riktiga inspelningar används.
+This is a runnable layout mock. It opens the editor waveform, current-line marking, loop mode and the mini.diff overlay, built on the plugin's own code and with made-up test data. No real recordings are used.
 
-## Starta i Neovide (huvudvägen)
+## Start in Neovide (main path)
 
-Öppna Neovide i repots rot och kör sedan kommandot `:luafile docs/mock/run.lua` i Neovide; från en terminal i repots rot är motsvarande start `neovide .` och därefter samma `:luafile`.
+Open Neovide in the repository root and run `:luafile docs/mock/run.lua` in Neovide; from a terminal in the repository root the equivalent is `neovide .` followed by the same `:luafile`.
 
-## Starta i terminal-nvim
+## Start in terminal nvim
 
-Kör `nvim -l docs/mock/run.lua` från repots rot; layouten öppnas i terminalfönstret med samma prefixschema (`§` som i Neovide).
+Run `nvim -l docs/mock/run.lua` from the repository root; the layout opens in the terminal window with the same key prefix scheme (`§` as in Neovide).
 
-## Vad som händer
+## What happens
 
-Skriptet kopierar talfixturen från `tests/fixtures/samtal/` (syntetiskt macOS `say`-tal med rösterna Klara och Oskar, 63 sekunder, aldrig en riktig inspelning — proveniens i fixturkatalogens `meta.yaml`) till `./.grunt-tmp/mock/samtal.mp3` med `samtal.srt` som maskinversion och `samtal_korr.txt` som korrfil, sätter upp mini.diff (om det finns installerat) och hljod.nvim, öppnar korrfilen, startar uppspelningen från början och slår om autoplay: efter cirka 4 sekunder växlar den till loopläge, så att markören hamnar på den hörda raden, ljudet spolar tillbaka 20 sekunder och loopar 30 sekunder, och mini.diff-overlayen visar maskintexten mot bufferten på den raden — rätta gärna maskinens verkliga fel där själv (de försvinner nästa körning, eftersom mocken kopierar fixturen på nytt).
+The script copies the speech fixture from `tests/fixtures/samtal/` (synthetic macOS `say` speech with voices Klara and Oskar, 63 seconds, never a real recording — provenance in the fixture's `meta.yaml`) to `./.tmp/mock/samtal.mp3` with `samtal.srt` as the machine original and `samtal_korr.txt` as the korr file, sets up mini.diff (if installed) and hljod.nvim, opens the korr file, starts playback from the beginning and triggers autoplay: after about 4 seconds it switches to loop mode so the cursor lands on the heard line, the audio rewinds 20 seconds and loops 30 seconds, and the mini.diff overlay shows the machine text against the buffer. Edits are not preserved (the mock copies the fixture again on each run).
 
-Prova tangenterna efter prefixet `§` (samma schema i Neovide och terminal, bara normalläge): `§␣` (mellanslagstangenten) paus/spela, `§h`/`§l` ∓3 s, `§b` loopväxel, `§k`,`§j` flytta spannet, `§f` markörfölje, `§r` från start, `§s` stopp, `§.` hjälp med hela tabellen; avsluta med `:HljodStop` och `:qa!`. Om du har bytt prefix i setup() (t.ex. till `'` eller `<leader>h`) gäller i stället det prefixet — hjälptexten i mocken visar alltid det aktiva prefixet.
+Try the keys after the prefix `§` (same scheme in Neovide and terminal, normal mode only): `§<Space>` pause/play, `§h`/`§l` ±3 s, `§b` toggle loop, `§k`/`§j` shift the span, `§f` cursor follow, `§r` from start, `§s` stop, `§.` help with the full table; quit with `:HljodStop` and `:qa!`. If you changed the prefix in setup (for example to `'` or `<leader>h`), that prefix applies instead — the mock's help text always shows the active prefix.
 
-## Kontrollkörning utan ljud och fönster
+## Silent check run
 
-Miljövariabeln `HLJOD_MOCK_CHECK=1` kör samma förlopp tyst (`--ao=null --vo=null`) och avslutar av sig själv med utskriften `MOCK_CHECK_OK` när uppspelning, loopväxling och overlay verifierats; kommando från repots rot: `HLJOD_MOCK_CHECK=1 nvim --headless -u NONE -c "luafile docs/mock/run.lua"`. Variabeln `HLJOD_MOCK_SILENT=1` ger tyst uppspelning även i interaktivt läge.
+The environment variable `HLJOD_MOCK_CHECK=1` runs the same sequence silently (`--ao=null --vo=null`) and exits by itself with the line `MOCK_CHECK_OK` when playback, loop switch and overlay have been verified; command from the repository root: `HLJOD_MOCK_CHECK=1 nvim --headless -u NONE -c "luafile docs/mock/run.lua"`. The variable `HLJOD_MOCK_SILENT=1` gives silent playback even in interactive mode.
