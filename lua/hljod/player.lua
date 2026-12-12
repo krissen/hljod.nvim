@@ -567,7 +567,7 @@ local function launch(session, generation, start_generation)
           if not alive() then
             return
           end
-          if not err_speed and type(data_speed) == "number" then
+          if not err_speed and type(data_speed) == "number" and not session.speed_target_touched then
             session.speed_cache = data_speed
           end
           status.update(session)
@@ -792,6 +792,7 @@ function M.set_speed(session_or_bufnr, factor, cb)
   if session then
     local clamped = clamp_speed(factor)
     session.speed_cache = clamped
+    session.speed_target_touched = true
     status.update(session)
     M.set_property(session, "speed", clamped, function(err)
       if not err then
@@ -821,6 +822,7 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
     math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
   local next_speed = next_percent / 100
   session.speed_cache = next_speed
+  session.speed_target_touched = true
   status.update(session)
   M.set_property(session, "speed", next_speed, function(set_err)
     if not set_err then

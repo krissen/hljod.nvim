@@ -140,4 +140,39 @@ T["five queued speed steps during connect give 115 percent"] = function()
   )
 end
 
+T["local speed target survives initial mpv speed read"] = function()
+  set_path_mode("delay")
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(session.state, "connecting")
+  for _ = 1, 5 do
+    player.speed_step(session, 3)
+  end
+  -- Hold finish_connect's initial speed read so we can deliver it late.
+  local pending_speed_cb = nil
+  local orig_get = player.get_property
+  player.get_property = function(s, name, cb)
+    if name == "speed" and pending_speed_cb == nil then
+      pending_speed_cb = cb
+      return
+    end
+    return orig_get(s, name, cb)
+  end
+  wait_until(function()
+    return session.state == "connected"
+  end, "connected after delay", 10000)
+  wait_until(function()
+    return pending_speed_cb ~= nil
+  end, "initial speed read captured")
+  player.get_property = orig_get
+  -- Late mpv response reports default 1.0; local target must win.
+  pending_speed_cb(nil, 1.0)
+  player.speed_step(session, 3)
+  MiniTest.expect.equality(
+    wait_property(session, "speed", function(v)
+      return math.floor(v * 100 + 0.5) == 118
+    end, "speed 118"),
+    true
+  )
+end
+
 return T
