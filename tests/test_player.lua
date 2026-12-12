@@ -249,10 +249,10 @@ end
 
 T["follow_cursor config initializes new sessions"] = function()
   MiniTest.expect.equality(session.follow_cursor, false)
-  player.stop(session)
+  player.detach_buffer(bufnr)
   local dead = wait_until(function()
     return session.job == nil
-  end, "stopped", 10000)
+  end, "detached", 10000)
   MiniTest.expect.equality(dead, true)
 
   hljod.setup({
@@ -283,12 +283,12 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   local new_session = nil
   local connected = wait_until(function()
     new_session = hljod.get_session(bufnr)
-    return new_session ~= nil and new_session ~= old and new_session.ipc ~= nil and new_session.ipc.connected
+    return new_session ~= nil and new_session.ipc ~= nil and new_session.ipc.connected
   end, 10000)
   MiniTest.expect.equality(connected, true)
   session = new_session -- hand over early for post_case cleanup
   wait_until(function()
-    return old.job == nil
+    return old.job ~= old_job
   end, "old session exited after pending restart", 10000)
   helpers.wait_ready(player, new_session)
   if old_job and old_job > 0 then
@@ -296,11 +296,11 @@ T["restart after stop rebinds autocommands to the new session"] = function()
     MiniTest.expect.equality(waited ~= -1, true)
   end
 
-  -- Edit buffer and fire TextChanged: must rebuild the new session, not the old.
+  -- Edit buffer and fire TextChanged: must rebuild the session after restart.
   vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[00:28.00] SPEAKER_00: added" })
   vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
-  MiniTest.expect.equality(#player.buf_state(new_session, bufnr).segments, 7) -- original 6 + 1
-  MiniTest.expect.equality(player.buf_state(old, bufnr), nil)
+  MiniTest.expect.equality(#player.buf_state(session, bufnr).segments, 7) -- original 6 + 1
+  MiniTest.expect.equality(session.bufnr, bufnr)
 
   -- Save triggers BufWritePost -> subs.on_buf_write on the new session.
   -- User scenario: paused on a cue, correct text, :w, subtitle updates
@@ -359,7 +359,7 @@ T["explicit audio attachment survives stop/start and pending restart"] = functio
   local s2 = nil
   wait_until(function()
     s2 = hljod.get_session(bufnr)
-    return s2 ~= nil and s2 ~= s1 and s2.ipc ~= nil and s2.ipc.connected
+    return s2 ~= nil and s2.ipc ~= nil and s2.ipc.connected
   end, "restarted on other", 10000)
   helpers.wait_ready(player, s2, { pause = true })
   MiniTest.expect.equality(s2.audio, other)
@@ -371,16 +371,17 @@ T["explicit audio attachment survives stop/start and pending restart"] = functio
 
   -- Pending restart (process death while exiting): should keep other.mp3.
   local old = s2
+  local old_job = s2.job
   player.stop(old)
   local started2 = hljod.start(bufnr)
   MiniTest.expect.equality(started2, true)
   local s3 = nil
   wait_until(function()
     s3 = hljod.get_session(bufnr)
-    return s3 ~= nil and s3 ~= old and s3.ipc ~= nil and s3.ipc.connected
+    return s3 ~= nil and s3.ipc ~= nil and s3.ipc.connected
   end, "pending restart on other", 10000)
   wait_until(function()
-    return old.job == nil
+    return old.job ~= old_job
   end, "old exited", 10000)
   helpers.wait_ready(player, s3)
   MiniTest.expect.equality(s3.audio, other)

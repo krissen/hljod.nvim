@@ -656,7 +656,7 @@ T["stop followed by start restarts after the old mpv exits"] = function()
   helpers.wait_ready(player, session)
   MiniTest.expect.equality(
     wait_until(function()
-      return old.job == nil
+      return old.job ~= old_job
     end, "old session exited after pending restart"),
     true
   )

@@ -174,9 +174,13 @@ local T = MiniTest.new_set({
       helpers.wait_ready(player, session)
     end,
     post_case = function()
-      if session then
+      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+        pcall(player.detach_buffer, bufnr)
+      elseif session then
         pcall(player.stop, session)
-        wait_until(function()
+      end
+      if session then
+        pcall(wait_until, function()
           return session.job == nil
         end, "session stopped", 10000)
       end
@@ -199,12 +203,17 @@ T["start attaches resources (autocommands, waveform, winbar)"] = function()
   MiniTest.expect.equality(#loop_mark_rows(), 0)
 end
 
-T["stop cleans up resources"] = function()
+T["stop keeps binding; detach cleans up resources"] = function()
   assert_resources_attached()
   player.stop(session)
   wait_until(function()
     return session.job == nil
   end, "stopped", 10000)
+  -- Stop stops process but keeps buffer binding.
+  MiniTest.expect.equality(session.bufnr, bufnr)
+  MiniTest.expect.equality(has_autocommands(), true)
+  MiniTest.expect.equality(winbar_text() ~= "", true)
+  player.detach_buffer(bufnr)
   assert_resources_clean()
 end
 
@@ -218,7 +227,7 @@ T["mpv death cleans up resources"] = function()
   assert_resources_clean()
 end
 
-T["stop in loop mode cleans overlay and loop marks"] = function()
+T["stop in loop mode keeps binding; detach cleans overlay and loop marks"] = function()
   seek_paused(40)
   local toggled = false
   player.toggle_loop(bufnr, function()
@@ -235,11 +244,14 @@ T["stop in loop mode cleans overlay and loop marks"] = function()
   wait_until(function()
     return session.job == nil
   end, "stopped", 10000)
+  -- Stop keeps binding; detach cleans.
+  MiniTest.expect.equality(session.bufnr, bufnr)
+  player.detach_buffer(bufnr)
   assert_resources_clean()
 end
 
 T["start after completed cleanup reattaches resources"] = function()
-  player.stop(session)
+  player.detach_buffer(bufnr)
   wait_until(function()
     return session.job == nil
   end, "stopped", 10000)
@@ -270,11 +282,11 @@ T["pending restart (stop then start immediately) goes through full lifecycle"] =
   local new_session = nil
   wait_until(function()
     new_session = hljod.get_session(bufnr)
-    return new_session ~= nil and new_session ~= old and new_session.ipc ~= nil and new_session.ipc.connected
+    return new_session ~= nil and new_session.ipc ~= nil and new_session.ipc.connected
   end, "pending restart connected", 15000)
   session = new_session
   wait_until(function()
-    return old.job == nil
+    return old.job ~= old_job
   end, "old session exited after pending restart", 10000)
   helpers.wait_ready(player, new_session)
   if old_job and old_job > 0 then
@@ -287,11 +299,11 @@ T["pending restart (stop then start immediately) goes through full lifecycle"] =
   MiniTest.expect.equality(mini_diff_overlay(), false)
   MiniTest.expect.equality(#loop_mark_rows(), 0)
 
-  -- Autocommands are bound to the NEW session, not the old one.
+  -- Autocommands are bound to the session after restart (same session reused).
   vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[02:10.00] SPEAKER_00: after restart" })
   vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
-  MiniTest.expect.equality(#player.buf_state(new_session, bufnr).segments, 13)
-  MiniTest.expect.equality(player.buf_state(old, bufnr), nil)
+  MiniTest.expect.equality(#player.buf_state(session, bufnr).segments, 13)
+  MiniTest.expect.equality(session.bufnr, bufnr)
 end
 
 T["attach to a different audio detaches old session and stops its mpv"] = function()

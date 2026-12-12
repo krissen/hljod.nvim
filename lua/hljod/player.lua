@@ -179,6 +179,7 @@ local function new_session(layout)
     lines = {},
     current_lnum = nil,
     ref_lines = nil,
+    process = nil,
     job = nil,
     proc_dead = true,
     ipc = ipc_module.new(),
@@ -200,6 +201,23 @@ local function new_session(layout)
     return dispatch(session, command, cb)
   end
   return session
+end
+
+local function new_process(session, generation, start_generation)
+  return {
+    session = session,
+    generation = generation,
+    start_generation = start_generation,
+    job = nil,
+    ipc = ipc_module.new(),
+    owns_socket = false,
+    stop_requested = false,
+    load_failed = false,
+    load_error_notified = false,
+    connect_error = nil,
+    log_tail = {},
+    cleaned = false,
+  }
 end
 
 --- Attach a buffer to the session for its derived audio file.
@@ -287,15 +305,7 @@ local function mpv_args(session)
   return args
 end
 
-local function cleanup_session(session)
-  local restart_buf = session.restart_pending and session.bufnr or nil
-  local job = session.job
-  local was_connected = session.state == "connected"
-  local had_process = (job ~= nil or session.state == "connecting" or session.state == "connected")
-    and not session.cleaned
-  local requested = session.stop_requested == true
-
-  -- One cleanup path (idempotent): clear buffer-side resources immediately.
+local function cleanup_binding(session)
   local bufnr = session.bufnr
   if bufnr then
     if session.loop_on then
@@ -321,36 +331,143 @@ local function cleanup_session(session)
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
+end
 
-  if had_process then
-    if requested then
-      if session.state == "connecting" or session.state == "connected" then
-        set_state(session, "stopped")
-      end
-    else
-      if session.state == "connecting" or session.state == "connected" then
-        set_state(session, "dead")
+local function cleanup_process(proc)
+  if proc.cleaned then
+    return false
+  end
+  proc.cleaned = true
+  local session = proc.session
+  local is_current = session.process == proc
+
+  -- Process resources are owned by proc; close only proc resources.
+  if proc.ipc then
+    proc.ipc:close()
+  end
+  if proc.owns_socket then
+    local owned_by_current = session.process == proc
+    proc.owns_socket = false
+    if owned_by_current then
+      if vim.fn.filereadable(session.socket_path) == 1 or vim.fn.getftype(session.socket_path) ~= "" then
+        pcall(vim.uv.fs_unlink, session.socket_path)
       end
     end
-    local client = session.ipc
-    if was_connected and requested then
-      client:send({ "quit" })
+    -- A non-current process must not unlink a socket another process owns.
+  end
+
+  if not is_current then
+    return false
+  end
+
+  -- Current process: clear session process state only.
+  session.process = nil
+  session.job = nil
+  session.ipc = ipc_module.new()
+  session.owns_socket = false
+  session.stop_requested = proc.stop_requested
+  session.load_failed = proc.load_failed
+  session.load_error_notified = proc.load_error_notified
+  session.log_tail = proc.log_tail
+  session.proc_dead = true
+  if proc.stop_requested then
+    if session.state == "connecting" or session.state == "connected" or session.state == "idle" then
+      set_state(session, "stopped")
+    end
+  else
+    if session.state == "connecting" or session.state == "connected" then
+      set_state(session, "dead")
+    end
+  end
+  if session.command_queue and #session.command_queue > 0 then
+    fail_queue(session, NOT_RUNNING_ERR)
+  end
+  return true
+end
+
+local function maybe_restart_after_process(session)
+  if not session.restart_pending then
+    return false
+  end
+  local restart_buf = session.restart_pending and session.bufnr or nil
+  local restart_fn = session.lifecycle_start
+  session.restart_pending = false
+  if restart_buf and vim.api.nvim_buf_is_valid(restart_buf) then
+    if restart_fn then
+      restart_fn(restart_buf)
+    else
+      M.start(restart_buf)
+    end
+    return true
+  end
+  return false
+end
+
+local function finalize_dead_current_process(proc)
+  local session = proc.session
+  local was_current = cleanup_process(proc)
+  if not was_current then
+    return
+  end
+  if maybe_restart_after_process(session) then
+    return
+  end
+  if proc.stop_requested then
+    -- Stopped process exit must never tear down binding (may have been rebound).
+    if session.bufnr == nil and not session.cleaned then
+      session.cleaned = true
+      session.generation = (session.generation or 0) + 1
+      if M.sessions[session.key] == session then
+        M.sessions[session.key] = nil
+      end
+    end
+    return
+  end
+  -- Unexpected death of the current process with no restart/new binding.
+  cleanup_binding(session)
+  session.cleaned = true
+  session.generation = (session.generation or 0) + 1
+  if M.sessions[session.key] == session then
+    M.sessions[session.key] = nil
+  end
+end
+
+local function cleanup_session(session)
+  local proc = session.process
+  local restart_buf = session.restart_pending and session.bufnr or nil
+  local was_connected = session.state == "connected"
+  local had_process = proc ~= nil and not proc.cleaned
+
+  -- Explicit stop/detach: tear down binding now.
+  cleanup_binding(session)
+
+  if had_process then
+    proc.stop_requested = true
+    session.stop_requested = true
+    if session.state == "connecting" or session.state == "connected" then
+      set_state(session, "stopped")
+    end
+    if was_connected then
+      proc.ipc:send({ "quit" })
     end
     if session.command_queue and #session.command_queue > 0 then
       fail_queue(session, NOT_RUNNING_ERR)
     end
-    if job then
+    if proc.job then
+      local job = proc.job
+      local ipc = proc.ipc
       vim.defer_fn(function()
-        client:close()
+        if not proc.cleaned then
+          ipc:close()
+        end
         if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
           vim.fn.jobstop(job)
         end
       end, 100)
-      -- on_exit will finalize the rest.
+      -- on_exit will finalize process state/removal.
       return
     end
-    client:close()
-    -- No job means no on_exit will arrive; finalize now.
+    cleanup_process(proc)
   end
 
   if session.cleaned then
@@ -371,14 +488,10 @@ local function cleanup_session(session)
     fail_queue(session, NOT_RUNNING_ERR)
   end
   local restart_fn = session.lifecycle_start
-  session.job = nil
   session.proc_dead = true
-  if session.owns_socket then
-    session.owns_socket = false
-    if vim.fn.filereadable(session.socket_path) == 1 or vim.fn.getftype(session.socket_path) ~= "" then
-      vim.uv.fs_unlink(session.socket_path)
-    end
-  end
+  session.job = nil
+  session.process = nil
+  session.ipc = ipc_module.new()
   if M.sessions[session.key] == session then
     M.sessions[session.key] = nil
   end
@@ -447,51 +560,70 @@ end
 local function launch(session, generation, start_generation)
   generation = generation or session.generation
   start_generation = start_generation or session.start_generation
+  local proc = new_process(session, generation, start_generation)
+  session.process = proc
+  session.ipc = proc.ipc
+  session.job = nil
+  session.owns_socket = false
+  session.stop_requested = false
+  session.load_failed = false
+  session.load_error_notified = false
+  session.log_tail = proc.log_tail
+  session.proc_dead = false
+
   local function alive()
-    return session_current(session, generation) and session.start_generation == start_generation
+    return session.process == proc and session.start_generation == start_generation
   end
   local args = mpv_args(session)
   set_state(session, "connecting")
   session.restart_pending = false
+  proc.stop_requested = false
   session.stop_requested = false
-  session.proc_dead = false
-  session.job = vim.fn.jobstart(args, {
+  proc.job = vim.fn.jobstart(args, {
     on_stdout = function(_, data)
-      if not alive() then
+      if session.process ~= proc then
         return
       end
       for _, line in ipairs(data or {}) do
         if line ~= "" then
-          session.log_tail[#session.log_tail + 1] = line
-          if #session.log_tail > 50 then
-            table.remove(session.log_tail, 1)
+          proc.log_tail[#proc.log_tail + 1] = line
+          if #proc.log_tail > 50 then
+            table.remove(proc.log_tail, 1)
           end
         end
       end
     end,
     on_stderr = function(_, data)
-      if not alive() then
+      if session.process ~= proc then
         return
       end
       for _, line in ipairs(data or {}) do
         if line ~= "" then
-          session.log_tail[#session.log_tail + 1] = line
-          if #session.log_tail > 50 then
-            table.remove(session.log_tail, 1)
+          proc.log_tail[#proc.log_tail + 1] = line
+          if #proc.log_tail > 50 then
+            table.remove(proc.log_tail, 1)
           end
         end
       end
     end,
     on_exit = function(_, code)
       vim.schedule(function()
-        if not session_current(session, generation) then
+        if proc.cleaned then
           return
         end
-        session.ipc:close()
-        if not session.stop_requested and not session.load_error_notified then
+        if session.process ~= proc then
+          -- Stale process: clean only this process's own resources.
+          if proc.ipc then
+            proc.ipc:close()
+          end
+          proc.owns_socket = false
+          proc.cleaned = true
+          return
+        end
+        if not proc.stop_requested and not proc.load_error_notified then
           local tail_lines = {}
-          for i = math.max(1, #session.log_tail - 2), #session.log_tail do
-            tail_lines[#tail_lines + 1] = session.log_tail[i]
+          for i = math.max(1, #proc.log_tail - 2), #proc.log_tail do
+            tail_lines[#tail_lines + 1] = proc.log_tail[i]
           end
           local tail = table.concat(tail_lines, " | ")
           notify(
@@ -499,42 +631,46 @@ local function launch(session, generation, start_generation)
             vim.log.levels.ERROR
           )
         end
-        session.job = nil
-        session.proc_dead = true
-        cleanup_session(session)
+        finalize_dead_current_process(proc)
       end)
     end,
   })
-  if session.job > 0 then
+  session.job = proc.job
+  if proc.job > 0 then
+    proc.owns_socket = true
     session.owns_socket = true
   end
-  if session.job <= 0 then
+  if proc.job <= 0 then
+    proc.cleaned = true
+    session.process = nil
+    session.job = nil
     session.proc_dead = true
     set_state(session, "dead")
     notify("could not start mpv", vim.log.levels.ERROR)
     return false
   end
-  local client = ipc_module.new()
+  local client = proc.ipc
   session.ipc = client
-  session.load_failed = false
   local function fail_load(detail)
-    if not alive() or session.load_failed then
+    if not alive() or proc.load_failed then
       return
     end
+    proc.load_failed = true
     session.load_failed = true
     local tail_lines = {}
-    for i = math.max(1, #session.log_tail - 2), #session.log_tail do
-      tail_lines[#tail_lines + 1] = session.log_tail[i]
+    for i = math.max(1, #proc.log_tail - 2), #proc.log_tail do
+      tail_lines[#tail_lines + 1] = proc.log_tail[i]
     end
     local tail = table.concat(tail_lines, " | ")
     notify(
       "hljod: mpv could not load the audio file" .. detail .. (tail ~= "" and (" — " .. tail) or ""),
       vim.log.levels.ERROR
     )
+    proc.load_error_notified = true
     session.load_error_notified = true
     set_state(session, "dead")
-    if session.job then
-      vim.fn.jobstop(session.job)
+    if proc.job then
+      vim.fn.jobstop(proc.job)
     end
   end
   client.on_event = function(event_name, event)
@@ -575,7 +711,7 @@ local function launch(session, generation, start_generation)
         if not alive() then
           return
         end
-        if session.load_failed then
+        if proc.load_failed then
           if session.state == "connecting" then
             set_state(session, "dead")
           end
@@ -663,10 +799,11 @@ local function launch(session, generation, start_generation)
         return
       end
       set_state(session, "dead")
+      proc.connect_error = message
       session.connect_error = message
       notify(message, vim.log.levels.ERROR)
-      if session.job then
-        vim.fn.jobstop(session.job)
+      if proc.job then
+        vim.fn.jobstop(proc.job)
       end
     end,
   })
@@ -739,12 +876,40 @@ function M.stop(session_or_bufnr)
   if not session then
     return
   end
-  if session.state == "stopped" and session.cleaned then
+  local proc = session.process
+  if not proc or proc.cleaned then
+    if session.state == "idle" or session.state == "connecting" or session.state == "connected" then
+      set_state(session, "stopped")
+    end
     return
   end
   session.restart_pending = false
+  proc.stop_requested = true
   session.stop_requested = true
-  cleanup_session(session)
+  if session.state == "connecting" or session.state == "connected" then
+    set_state(session, "stopped")
+  end
+  if session.command_queue and #session.command_queue > 0 then
+    fail_queue(session, NOT_RUNNING_ERR)
+  end
+  local was_connected = proc.ipc and proc.ipc.connected
+  if was_connected then
+    proc.ipc:send({ "quit" })
+  end
+  if proc.job then
+    local job = proc.job
+    local ipc = proc.ipc
+    vim.defer_fn(function()
+      if not proc.cleaned then
+        ipc:close()
+      end
+      if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
+        vim.fn.jobstop(job)
+      end
+    end, 100)
+  else
+    finalize_dead_current_process(proc)
+  end
 end
 
 local function require_session(session_or_bufnr)

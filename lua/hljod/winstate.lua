@@ -88,6 +88,12 @@ function M.restore(win, bufnr, opt)
   if next(w) == nil then
     saved[win] = nil
   end
+  if candidates[win] then
+    candidates[win][opt] = nil
+    if next(candidates[win]) == nil then
+      candidates[win] = nil
+    end
+  end
   if vim.api.nvim_win_is_valid(win) then
     set_opt(win, opt, prev)
   end
