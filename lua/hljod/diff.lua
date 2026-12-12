@@ -30,13 +30,17 @@ function M.ref_lines(session, bufnr)
   if bstate and bstate.ref_lines then
     return bstate.ref_lines
   end
+  if not bstate and session.ref_lines then
+    return session.ref_lines
+  end
   local file = io.open(session.original_srt, "r")
   if not file then
     if bstate then
       bstate.ref_lines = {}
       return bstate.ref_lines
     end
-    return {}
+    session.ref_lines = {}
+    return session.ref_lines
   end
   local text = file:read("*a")
   file:close()
@@ -55,7 +59,7 @@ function M.ref_lines(session, bufnr)
     return (tonumber(m) * 60 + tonumber(sec)) * 100 + tonumber(cs)
   end
   local entries = {}
-  local source_lines = (bstate and bstate.lines) or {}
+  local source_lines = (bstate and bstate.lines) or session.lines or {}
   for _, line in ipairs(source_lines) do
     local segment = parser.parse_line(line)
     if segment then
@@ -83,6 +87,8 @@ function M.ref_lines(session, bufnr)
   end
   if bstate then
     bstate.ref_lines = lines
+  else
+    session.ref_lines = lines
   end
   return lines
 end
