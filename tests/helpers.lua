@@ -131,11 +131,11 @@ function M.seek_paused(player, parser, session, time)
   player.set_pause(session, true)
   M.seek_confirmed(player, session, time, "seek_paused")
   local bstate = any_buf_state(session)
-  local time_table = (bstate and bstate.time_table) or session.time_table or {}
+  local time_table = (bstate and bstate.time_table) or {}
   local expected = parser.line_for_time(time_table, time)
   M.wait_until(function()
     local bs = any_buf_state(session)
-    local cur = bs and bs.current_lnum or session.current_lnum
+    local cur = bs and bs.current_lnum or nil
     return M.near(session.last_time_pos, time, 0.05) and (expected == nil or cur == expected.lnum)
   end, "seek_paused observer confirmation for t=" .. tostring(time))
 end
