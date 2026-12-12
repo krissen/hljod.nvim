@@ -6,6 +6,7 @@ local help = require("hljod.help")
 local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
+local winstate = require("hljod.winstate")
 
 local M = {}
 
@@ -104,7 +105,35 @@ local function attach_buffer(bufnr, audio_override)
   if config.current.waveform_editor and config.waveform_height() > 0 then
     waveform.open(session)
   end
-  status.update(session)
+  for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+    status.apply_win(session, win)
+  end
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      local current = player.get_session_for_buffer(bufnr)
+      if current then
+        status.apply_win(current, vim.api.nvim_get_current_win())
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWinLeave", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      winstate.deactivate(vim.api.nvim_get_current_win(), bufnr, "winbar")
+    end,
+  })
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = group,
+    callback = function(args)
+      local win = tonumber(args.match)
+      if win then
+        status.restore_win(win, bufnr)
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group,
     buffer = bufnr,
@@ -233,6 +262,20 @@ end
 function M.setup(user_config)
   config.setup(user_config)
   local group = vim.api.nvim_create_augroup("Hljod", { clear = true })
+  vim.api.nvim_create_autocmd("BufLeave", {
+    group = group,
+    callback = function()
+      winstate.capture_candidate(vim.api.nvim_get_current_win(), "winbar")
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    callback = function()
+      local win = vim.api.nvim_get_current_win()
+      local buf = vim.api.nvim_get_current_buf()
+      winstate.restore_if_stale(win, buf, "winbar")
+    end,
+  })
   local patterns = config.current.files
   if #patterns > 0 then
     vim.api.nvim_create_autocmd({ "BufReadPost", "BufEnter" }, {

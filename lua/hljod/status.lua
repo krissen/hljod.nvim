@@ -1,6 +1,7 @@
 -- Winbar status for korr windows: mode ("LISTEN" or
 -- "LOOP mm:ss–mm:ss"), speed, and a short key reminder.
 local config = require("hljod.config")
+local winstate = require("hljod.winstate")
 
 local M = {}
 
@@ -31,32 +32,49 @@ function M.format(session)
   )
 end
 
---- Update the winbar of every window showing a session buffer.
---- Cheap no-op when the rendered text is unchanged.
+--- Apply the winbar for a buffer in a window that is showing it.
+function M.apply_win(session, win)
+  if not session or not session.bufnr or not vim.api.nvim_buf_is_valid(session.bufnr) then
+    return
+  end
+  if not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  local text = M.format(session)
+  local value = text:gsub("%%", "%%%%")
+  winstate.activate(win, session.bufnr, "winbar")
+  winstate.set(win, session.bufnr, "winbar", value)
+end
+
+--- Update the winbar of every window actively showing a session buffer.
 function M.update(session)
   if not session or not session.bufnr or not vim.api.nvim_buf_is_valid(session.bufnr) then
     return
   end
   local text = M.format(session)
-  -- winbar is statusline syntax: a literal % must be written as %%.
   local value = text:gsub("%%", "%%%%")
   for _, win in ipairs(vim.fn.win_findbuf(session.bufnr)) do
-    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_option(win, "winbar") ~= value then
-      vim.api.nvim_win_set_option(win, "winbar", value)
+    if vim.api.nvim_win_is_valid(win) and winstate.is_active(win, session.bufnr, "winbar") then
+      winstate.set(win, session.bufnr, "winbar", value)
     end
   end
 end
 
---- Clear the winbar for every window showing the session buffer.
+--- Clear the winbar for all windows where this buffer's status was set.
 function M.clear(session)
-  if not session or not session.bufnr or not vim.api.nvim_buf_is_valid(session.bufnr) then
+  if not session or not session.bufnr then
     return
   end
   for _, win in ipairs(vim.fn.win_findbuf(session.bufnr)) do
-    if vim.api.nvim_win_is_valid(win) then
-      pcall(vim.api.nvim_win_set_option, win, "winbar", "")
-    end
+    winstate.deactivate(win, session.bufnr, "winbar")
   end
+  winstate.restore_all_for_buf(session.bufnr, "winbar")
+end
+
+--- Restore winbar for a buffer in one window (used on BufWinLeave).
+function M.restore_win(win, bufnr)
+  winstate.deactivate(win, bufnr, "winbar")
+  winstate.restore(win, bufnr, "winbar")
 end
 
 return M
