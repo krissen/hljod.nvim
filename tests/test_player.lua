@@ -303,18 +303,21 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   MiniTest.expect.equality(player.buf_state(old, bufnr), nil)
 
   -- Save triggers BufWritePost -> subs.on_buf_write on the new session.
-  -- The sub-text of a cue is only visible once the playback position
-  -- reaches that cue, so seek into the added cue and confirm the
-  -- correction reaches the new mpv.
+  -- User scenario: paused on a cue, correct text, :w, subtitle updates
+  -- without the test seeking after the write.
+  helpers.seek_confirmed(player, new_session, 29, "seek to cue to correct")
+  -- Correct the text at the current position (line 7, 00:28 covers 29s).
+  vim.api.nvim_buf_set_lines(bufnr, 6, 7, false, { "[00:28.00] SPEAKER_00: corrected" })
+  vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
   local subs_gen = new_session.subs_generation or 0
   vim.cmd("silent write")
   wait_until(function()
     return (new_session.subs_generation or 0) > subs_gen
   end, "subs reload complete after write")
-  helpers.seek_confirmed(player, new_session, 29, "seek into the added cue")
+  -- No seek: the subtitle must refresh at the current paused position.
   local ok = wait_property(new_session, "sub-text", function(value)
-    return type(value) == "string" and value:find("added", 1, true) ~= nil
-  end, 5000)
+    return type(value) == "string" and value:find("corrected", 1, true) ~= nil
+  end, 10000)
   MiniTest.expect.equality(ok, true)
 end
 

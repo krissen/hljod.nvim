@@ -175,17 +175,15 @@ function M.wait_property(player, session, name, predicate, what_or_timeout, time
   )
 end
 
---- Pause and seek, then wait for the observer confirmation itself:
---- observed time-pos at the target (tight tolerance, paused exact
---- seek) AND the heard-line index the observer derived from it. The
---- follow/extmark state is updated in that same observer callback, so
---- asserts on current_lnum/cursor/extmarks right after this are safe.
---- Seek and wait until the observer confirms the landing position,
---- retrying the seek itself when mpv rejects it while the file is
---- still loading ("error running command" in a narrow window after
---- duration first becomes known). Never waits on wall-clock alone.
+--- Pause and seek, then confirm the landing position by reading
+--- time-pos from mpv (not the observer cache). The observer may lag
+--- or miss a no-op seek; get_property confirms what mpv actually reports.
+--- Retries the seek when mpv rejects it while the file is still
+--- loading ("error running command" in a narrow window after duration
+--- first becomes known). Never waits on wall-clock alone.
 function M.seek_confirmed(player, session, time, what)
   local last_err = nil
+  local last_pos = nil
   for _ = 1, 30 do
     local called = false
     local seek_err = nil
@@ -194,12 +192,27 @@ function M.seek_confirmed(player, session, time, what)
       seek_err = err
     end)
     vim.wait(1000, function()
-      return called or M.near(session.last_time_pos, time, 0.05)
+      return called
     end, 25)
-    if M.near(session.last_time_pos, time, 0.05) and seek_err == nil then
-      return true
+    local got = false
+    local pos_err, pos = nil, nil
+    local ok_get = pcall(player.get_property, session, "time-pos", function(e, d)
+      got = true
+      pos_err, pos = e, d
+    end)
+    if ok_get then
+      vim.wait(1000, function()
+        return got
+      end, 25)
     end
-    last_err = seek_err
+    if got and pos_err == nil then
+      last_pos = pos
+      if M.near(pos, time, 0.05) then
+        session.last_time_pos = pos
+        return true
+      end
+    end
+    last_err = seek_err or pos_err or last_err
   end
   local diag = ""
   local ok, d = pcall(M.session_diag, player, session)
@@ -213,6 +226,8 @@ function M.seek_confirmed(player, session, time, what)
       .. tostring(what or "seek_confirmed")
       .. ", last seek err="
       .. tostring(last_err)
+      .. " last time-pos="
+      .. tostring(last_pos)
       .. diag
       .. ")",
     2
