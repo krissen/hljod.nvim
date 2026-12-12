@@ -205,28 +205,26 @@ end
 --- An explicit audio override is stored on the buffer and survives
 --- stop/restart; only detach or a new explicit override replaces it.
 function M.attach_buffer(bufnr, audio_override)
+  -- plan (no side effects)
   local name = vim.api.nvim_buf_get_name(bufnr)
+  local explicit = (audio_override and audio_override ~= "") and audio_override or nil
+  local chosen = explicit or vim.b[bufnr].hljod_audio_override
+  local paths = name ~= "" and config.derive_paths(name) or nil
+  if paths and chosen and chosen ~= "" then
+    paths.audio = chosen
+  end
+  local key = (paths and paths.audio) and audio_key(paths.audio) or nil
+  local old_key = vim.b[bufnr].hljod_audio_key
+  local existing = key and M.sessions[key] or nil
+
+  -- validate (no state writes)
   if name == "" then
     return nil
   end
-  local paths = config.derive_paths(name)
-  local explicit = audio_override
-  if explicit and explicit ~= "" then
-    vim.b[bufnr].hljod_audio_override = explicit
-  end
-  local override = vim.b[bufnr].hljod_audio_override
-  if override and override ~= "" then
-    paths.audio = override
-  end
-  if not paths.audio then
+  if not paths or not paths.audio then
     notify("no audio file found for " .. vim.fn.fnamemodify(name, ":t"), vim.log.levels.ERROR)
     return nil
   end
-  local key = audio_key(paths.audio)
-  local old_key = vim.b[bufnr].hljod_audio_key
-
-  -- Refuse before tearing down: one buffer per audio file.
-  local existing = M.sessions[key]
   if existing and existing.bufnr and existing.bufnr ~= bufnr and vim.api.nvim_buf_is_valid(existing.bufnr) then
     local owner = vim.api.nvim_buf_get_name(existing.bufnr)
     notify(
@@ -236,12 +234,16 @@ function M.attach_buffer(bufnr, audio_override)
     return nil
   end
 
+  -- commit
   if old_key and old_key ~= key then
     M.detach_buffer(bufnr)
-    -- Detach clears the buffer choice; restore it for this attach.
-    if override and override ~= "" then
-      vim.b[bufnr].hljod_audio_override = override
+    -- Detach clears the buffer choice; restore the chosen value.
+    if chosen and chosen ~= "" then
+      vim.b[bufnr].hljod_audio_override = chosen
     end
+  end
+  if explicit then
+    vim.b[bufnr].hljod_audio_override = explicit
   end
   local session = M.sessions[key]
   if not session then
@@ -883,24 +885,32 @@ function M.play_from_line(bufnr, cb)
     end
     return
   end
-  M.rebuild_table(session, bufnr)
-  local bstate = M.buf_state(session, bufnr)
+  -- plan: compute target segment without writing session state
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local segments = parser.parse_lines(lines)
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
-  local segment = M.segment_for_line(session, bufnr, lnum)
-  if not segment and bstate then
-    -- Fall back to the segment that owns the cursor position by start time:
-    -- nearest preceding segment when the cursor sits on a non-segment line.
-    for i = #bstate.segments, 1, -1 do
-      if bstate.segments[i].lnum <= lnum then
-        segment = bstate.segments[i]
+  local segment = nil
+  for _, seg in ipairs(segments) do
+    if seg.lnum == lnum then
+      segment = seg
+      break
+    end
+  end
+  if not segment then
+    for i = #segments, 1, -1 do
+      if segments[i].lnum <= lnum then
+        segment = segments[i]
         break
       end
     end
   end
+  -- validate
   if not segment then
     notify("hljod: no segment on this line", vim.log.levels.WARN)
     return
   end
+  -- commit
+  M.rebuild_table(session, bufnr)
   dispatch(session, { "seek", segment.start, "absolute+exact" }, function(err)
     if not err then
       M.set_property(session, "pause", false, cb)
