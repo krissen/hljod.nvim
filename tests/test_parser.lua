@@ -392,4 +392,31 @@ T["srt_to_korr_lines parses blocks without guessing from text content"] = functi
   })
 end
 
+T["parse_line preserves empty speaker utterance (syntax space after colon)"] = function()
+  local cases = {
+    { name = "empty with trailing space", line = "[00:00.00] SPEAKER_00: ", speaker = "SPEAKER_00", text = "" },
+    { name = "empty with CRLF", line = "[00:00.00] SPEAKER_00: \r", speaker = "SPEAKER_00", text = "" },
+    { name = "speaker with text", line = "[00:00.00] SPEAKER_00: hello", speaker = "SPEAKER_00", text = "hello" },
+    { name = "text without speaker", line = "[00:00.00] hello", speaker = "", text = "hello" },
+  }
+  for _, case in ipairs(cases) do
+    local seg = parser.parse_line(case.line)
+    MiniTest.expect.equality(seg ~= nil, true, { fail_reason = case.name })
+    MiniTest.expect.equality(seg.speaker, case.speaker, { fail_reason = case.name })
+    MiniTest.expect.equality(seg.text, case.text, { fail_reason = case.name })
+  end
+
+  -- continuation line after an empty speaker utterance keeps speaker context
+  local lines = {
+    "[00:00.00] SPEAKER_00: ",
+    "fortsatt rad",
+  }
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments, 1)
+  MiniTest.expect.equality(segments[1].speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segments[1].text, "")
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segments[1].parts[2].text, "fortsatt rad")
+end
+
 return T

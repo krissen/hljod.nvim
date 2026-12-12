@@ -17,7 +17,10 @@ function M.normalize_line(line)
   if line:sub(1, 3) == "\239\187\191" then
     line = line:sub(4)
   end
-  return (line:gsub("[ \t\r]+$", ""))
+  -- Strip line-ending CR only; trailing spaces may be syntax (e.g. an
+  -- empty speaker utterance "SPEAKER_00: ") and are trimmed from text
+  -- after parsing.
+  return (line:gsub("\r+$", ""))
 end
 
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
@@ -36,6 +39,8 @@ function M.parse_line(line)
     speaker = ""
     text = rest
   end
+  -- Trailing whitespace is not syntax; strip it from the parsed reply.
+  text = text:gsub("[ \t]+$", "")
   local start = tonumber(minutes) * 60 + tonumber(seconds) + tonumber("0." .. fraction)
   return {
     start = start,
