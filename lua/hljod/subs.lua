@@ -2,6 +2,7 @@
 -- subtitle tracks (revised primary, machine original secondary).
 local config = require("hljod.config")
 local parser = require("hljod.parser")
+local paths = require("hljod.paths")
 
 local M = {}
 
@@ -110,7 +111,7 @@ function M.on_buf_write(session, bufnr)
 end
 
 local function canonical(path)
-  return vim.fn.fnamemodify(path, ":p")
+  return paths.normalize(path) or vim.fn.fnamemodify(path, ":p")
 end
 
 --- Select the revised and original subtitle tracks by track-list id.

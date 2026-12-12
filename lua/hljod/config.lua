@@ -1,3 +1,5 @@
+local paths = require("hljod.paths")
+
 local M = {}
 
 M.defaults = {
@@ -131,24 +133,25 @@ end
 --- Resolve the full file layout for a korr buffer path.
 --- The audio file is the first existing file among audio_exts (or nil).
 function M.derive_paths(korr_path)
-  local dir = vim.fn.fnamemodify(korr_path, ":h")
-  local name = vim.fn.fnamemodify(korr_path, ":t")
+  local normalized = paths.normalize(korr_path) or korr_path
+  local dir = vim.fn.fnamemodify(normalized, ":h")
+  local name = vim.fn.fnamemodify(normalized, ":t")
   local stem = name:gsub("_korr%.txt$", "")
-  local paths = {
-    dir = dir,
+  local result = {
+    dir = paths.normalize(dir) or dir,
     stem = stem,
-    original_srt = dir .. "/" .. stem .. ".srt",
-    revised_srt = dir .. "/" .. stem .. "_korr.srt",
+    original_srt = paths.normalize(dir .. "/" .. stem .. ".srt") or (dir .. "/" .. stem .. ".srt"),
+    revised_srt = paths.normalize(dir .. "/" .. stem .. "_korr.srt") or (dir .. "/" .. stem .. "_korr.srt"),
     audio = nil,
   }
   for _, ext in ipairs(M.current.audio_exts) do
     local candidate = dir .. "/" .. stem .. ext
     if vim.fn.filereadable(candidate) == 1 then
-      paths.audio = candidate
+      result.audio = paths.normalize(candidate) or candidate
       break
     end
   end
-  return paths
+  return result
 end
 
 return M

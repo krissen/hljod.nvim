@@ -4,6 +4,7 @@ local diff = require("hljod.diff")
 local follow = require("hljod.follow")
 local ipc_module = require("hljod.ipc")
 local parser = require("hljod.parser")
+local paths = require("hljod.paths")
 local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
@@ -32,7 +33,7 @@ local function action_notify(kind, message)
 end
 
 local function audio_key(audio_path)
-  return vim.fn.fnamemodify(audio_path, ":p")
+  return paths.normalize(audio_path) or vim.fn.fnamemodify(audio_path, ":p")
 end
 
 function M.socket_path_for(audio_path)
@@ -163,14 +164,14 @@ local function set_state(session, state)
   end
 end
 
-local function new_session(paths)
+local function new_session(layout)
   local session = {
-    key = audio_key(paths.audio),
-    audio = paths.audio,
+    key = audio_key(layout.audio),
+    audio = layout.audio,
     korr_path = nil,
-    original_srt = paths.original_srt,
-    revised_srt = paths.revised_srt,
-    socket_path = M.socket_path_for(paths.audio),
+    original_srt = layout.original_srt,
+    revised_srt = layout.revised_srt,
+    socket_path = M.socket_path_for(layout.audio),
     bufnr = nil,
     segments = {},
     time_table = {},
@@ -206,14 +207,15 @@ end
 --- stop/restart; only detach or a new explicit override replaces it.
 function M.attach_buffer(bufnr, audio_override)
   -- plan (no side effects)
-  local name = vim.api.nvim_buf_get_name(bufnr)
-  local explicit = (audio_override and audio_override ~= "") and audio_override or nil
-  local chosen = explicit or vim.b[bufnr].hljod_audio_override
-  local paths = name ~= "" and config.derive_paths(name) or nil
-  if paths and chosen and chosen ~= "" then
-    paths.audio = chosen
+  local raw_name = vim.api.nvim_buf_get_name(bufnr)
+  local name = paths.normalize(raw_name) or raw_name
+  local explicit = paths.normalize(audio_override)
+  local chosen = explicit or paths.normalize(vim.b[bufnr].hljod_audio_override)
+  local derived = name ~= "" and config.derive_paths(name) or nil
+  if derived and chosen and chosen ~= "" then
+    derived.audio = chosen
   end
-  local key = (paths and paths.audio) and audio_key(paths.audio) or nil
+  local key = (derived and derived.audio) and audio_key(derived.audio) or nil
   local old_key = vim.b[bufnr].hljod_audio_key
   local existing = key and M.sessions[key] or nil
 
@@ -221,7 +223,7 @@ function M.attach_buffer(bufnr, audio_override)
   if name == "" then
     return nil
   end
-  if not paths or not paths.audio then
+  if not derived or not derived.audio then
     notify("no audio file found for " .. vim.fn.fnamemodify(name, ":t"), vim.log.levels.ERROR)
     return nil
   end
@@ -247,7 +249,7 @@ function M.attach_buffer(bufnr, audio_override)
   end
   local session = M.sessions[key]
   if not session then
-    session = new_session(paths)
+    session = new_session(derived)
     M.sessions[key] = session
   end
   session.korr_path = name
