@@ -24,11 +24,21 @@ while IFS= read -r line || [ -n "$line" ]; do
         echo "$matches" >&2
         status=1
       fi
+      if name_matches=$(git ls-files -- . ':!scripts/public-patterns.txt' ':!scripts/check-public.sh' | grep -iE "$pat" 2>/dev/null); then
+        echo "check-public: forbidden pattern in path (case-insensitive): $pat" >&2
+        echo "$name_matches" >&2
+        status=1
+      fi
       ;;
     s)
       if matches=$(git grep -nIP "$pat" -- . ':!scripts/public-patterns.txt' ':!scripts/check-public.sh' $license_exclude 2>/dev/null); then
         echo "check-public: forbidden pattern: $pat" >&2
         echo "$matches" >&2
+        status=1
+      fi
+      if name_matches=$(git ls-files -- . ':!scripts/public-patterns.txt' ':!scripts/check-public.sh' | grep -E "$pat" 2>/dev/null); then
+        echo "check-public: forbidden pattern in path: $pat" >&2
+        echo "$name_matches" >&2
         status=1
       fi
       ;;

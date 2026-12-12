@@ -6,7 +6,7 @@ i:kedar
 i:arbetsledare
 i:Nagelfar
 i:grunt
-s:ORDER[[:space:]#]*[0-9]
+i:ORDER[[:space:]#]*[0-9]
 s:\([ADHKN][0-9]+\)
 i:/Users/[^/]+
 i:/home/[^/]+
