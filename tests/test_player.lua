@@ -251,6 +251,32 @@ T["observe_property time-pos survives across several commands"] = function()
   MiniTest.expect.equality(session.current_lnum, 2) -- segment [00:05, 00:10)
 end
 
+T["follow_cursor config initializes new sessions"] = function()
+  MiniTest.expect.equality(session.follow_cursor, false)
+  player.stop(session)
+  local dead = wait_until(function()
+    return session.job == nil
+  end, "stopped", 10000)
+  MiniTest.expect.equality(dead, true)
+
+  hljod.setup({
+    window = false,
+    waveform_editor = false,
+    follow_cursor = true,
+    mpv_args_extra = { "--ao=null", "--vo=null" },
+  })
+  local started = hljod.start(bufnr)
+  MiniTest.expect.equality(started, true)
+  local new_session = nil
+  local connected = wait_until(function()
+    new_session = hljod.get_session(bufnr)
+    return new_session ~= nil and new_session ~= session and new_session.ipc ~= nil and new_session.ipc.connected
+  end, "connected with follow_cursor config", 10000)
+  MiniTest.expect.equality(connected, true)
+  MiniTest.expect.equality(new_session.follow_cursor, true)
+  session = new_session
+end
+
 T["restart after stop rebinds autocommands to the new session"] = function()
   local old = session
   player.stop(session)
