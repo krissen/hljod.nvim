@@ -34,35 +34,27 @@ end
 --- Update the winbar of every window showing a session buffer.
 --- Cheap no-op when the rendered text is unchanged.
 function M.update(session)
-  if not session then
+  if not session or not session.bufnr or not vim.api.nvim_buf_is_valid(session.bufnr) then
     return
   end
   local text = M.format(session)
   -- winbar is statusline syntax: a literal % must be written as %%.
   local value = text:gsub("%%", "%%%%")
-  for bufnr in pairs(session.buffers) do
-    if vim.api.nvim_buf_is_valid(bufnr) then
-      for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
-        if vim.api.nvim_win_get_option(win, "winbar") ~= value then
-          vim.api.nvim_win_set_option(win, "winbar", value)
-        end
-      end
+  for _, win in ipairs(vim.fn.win_findbuf(session.bufnr)) do
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_option(win, "winbar") ~= value then
+      vim.api.nvim_win_set_option(win, "winbar", value)
     end
   end
 end
 
---- Clear the winbar for every window showing a session buffer.
+--- Clear the winbar for every window showing the session buffer.
 function M.clear(session)
-  if not session then
+  if not session or not session.bufnr or not vim.api.nvim_buf_is_valid(session.bufnr) then
     return
   end
-  for bufnr in pairs(session.buffers) do
-    if vim.api.nvim_buf_is_valid(bufnr) then
-      for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
-        if vim.api.nvim_win_is_valid(win) then
-          pcall(vim.api.nvim_win_set_option, win, "winbar", "")
-        end
-      end
+  for _, win in ipairs(vim.fn.win_findbuf(session.bufnr)) do
+    if vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_win_set_option, win, "winbar", "")
     end
   end
 end

@@ -41,10 +41,12 @@ local function last_end_for(session, segments)
 end
 
 --- Generate the revised srt from buffer lines. Returns true on success.
---- When multiple korr buffers share one audio/session, the buffer being
---- saved/written is the source of the revised srt (the session has one
---- revised srt path per audio file).
+--- One session owns one buffer; the saved buffer writes the revised srt.
 function M.write_revised(session, bufnr)
+  bufnr = bufnr or session.bufnr
+  if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    return false
+  end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   -- Continuation lines (with or without a speaker change) belong to
   -- the segment above and never warn; only lines before the first
@@ -61,12 +63,11 @@ function M.write_revised(session, bufnr)
     )
   end
   local segments = parser.parse_lines(lines)
-  local bstate = session.bufdata and session.bufdata[bufnr]
-  if bstate then
-    bstate.segments = segments
-    bstate.time_table = parser.build_time_table(segments)
-    bstate.lines = lines
-    bstate.ref_lines = nil
+  if session.bufnr == bufnr then
+    session.segments = segments
+    session.time_table = parser.build_time_table(segments)
+    session.lines = lines
+    session.ref_lines = nil
   end
   local text, ok = parser.to_srt(lines, last_end_for(session, segments))
   if not ok or not text then

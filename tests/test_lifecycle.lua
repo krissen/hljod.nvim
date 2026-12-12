@@ -328,7 +328,7 @@ T["attach to a different audio detaches old session and stops its mpv"] = functi
   session = new_session
 
   -- Old session no longer owns the buffer and is stopped.
-  MiniTest.expect.equality(old.buffers[bufnr], nil)
+  MiniTest.expect.equality(old.bufnr, nil)
   wait_until(function()
     return old.job == nil
   end, "old session stopped after audio switch", 10000)
@@ -343,7 +343,7 @@ T["attach to a different audio detaches old session and stops its mpv"] = functi
   end
 
   -- New session owns the buffer; buffer resources are attached.
-  MiniTest.expect.equality(new_session.buffers[bufnr], true)
+  MiniTest.expect.equality(new_session.bufnr, bufnr)
   assert_resources_attached()
 end
 
@@ -386,7 +386,7 @@ T["attach twice to same audio keeps resources healthy"] = function()
   MiniTest.expect.equality(second, first)
   session = second
   assert_resources_attached()
-  MiniTest.expect.equality(session.buffers[bufnr], true)
+  MiniTest.expect.equality(session.bufnr, bufnr)
 end
 
 return T

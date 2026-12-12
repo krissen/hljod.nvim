@@ -1,4 +1,4 @@
--- Per-buffer derived state, stale async continuations, and defensive
+-- Per-buffer session state, stale async continuations, and defensive
 -- line handling when buffer content or attachment changes.
 
 local hljod = require("hljod")
@@ -47,6 +47,28 @@ local function follow_rows(buf)
   return rows
 end
 
+local function loop_mark_rows(buf)
+  local rows = {}
+  local marks = vim.api.nvim_buf_get_extmarks(buf, follow.loop_namespace(), 0, -1, { details = true })
+  for _, mark in ipairs(marks) do
+    rows[#rows + 1] = mark[2]
+  end
+  table.sort(rows)
+  return rows
+end
+
+local function mini_diff_overlay(buf)
+  local ok, mini_diff = pcall(require, "mini.diff")
+  if not ok then
+    return nil
+  end
+  local ok2, data = pcall(mini_diff.get_buf_data, buf)
+  if ok2 and data then
+    return data.overlay
+  end
+  return nil
+end
+
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
@@ -85,17 +107,8 @@ local T = MiniTest.new_set({
       end, "initial time-pos observed")
     end,
     post_case = function()
-      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        local s = player.get_session_for_buffer(bufnr)
-        if s then
-          player.stop(s)
-          wait_until(function()
-            return s.job == nil
-          end, "session stopped", 10000)
-        end
-      end
       for _, s in pairs(player.sessions) do
-        if s.job then
+        if s.job or s.state == "connecting" then
           player.stop(s)
           wait_until(function()
             return s.job == nil
@@ -122,50 +135,38 @@ local T = MiniTest.new_set({
   },
 })
 
-T["two buffers on same audio keep independent line mapping"] = function()
+T["second buffer on same audio is refused"] = function()
   local audio = session.audio
   local korr2 = fixture_dir .. "/clip_other.txt"
-  local other_lines = {
+  vim.fn.writefile({
     "[00:00.00] SPEAKER_00: intro",
     "[00:02.00] SPEAKER_01: moved earlier",
-    "[00:12.00] SPEAKER_00: moved later",
-  }
-  vim.fn.writefile(other_lines, korr2)
+  }, korr2)
   vim.cmd("edit " .. vim.fn.fnameescape(korr2))
   local bufnr2 = vim.api.nvim_get_current_buf()
-  local session2 = hljod.attach(bufnr2, audio)
-  MiniTest.expect.equality(session2, session)
-  MiniTest.expect.equality(player.buf_state(session, bufnr) ~= nil, true)
-  MiniTest.expect.equality(player.buf_state(session, bufnr2) ~= nil, true)
-
-  -- Rebuild bufnr1 with an extra line; bufnr2 must keep its own table.
-  vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "[00:25.00] SPEAKER_00: extra" })
-  vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
-  MiniTest.expect.equality(#player.buf_state(session, bufnr).segments, 5)
-  MiniTest.expect.equality(#player.buf_state(session, bufnr2).segments, 3)
-
-  -- Same playback position maps to different lines per buffer.
-  player.set_pause(session, true)
-  helpers.seek_confirmed(player, session, 3, "seek to 3")
-  wait_until(function()
-    return (player.buf_state(session, bufnr) or {}).current_lnum == 1
-      and (player.buf_state(session, bufnr2) or {}).current_lnum == 2
-  end, "both buffers mapped position 3")
-  MiniTest.expect.equality(follow_rows(bufnr), { 1 })
-  MiniTest.expect.equality(follow_rows(bufnr2), { 2 })
-
-  -- The saved buffer is the source of the revised srt.
-  vim.api.nvim_set_current_buf(bufnr2)
-  vim.cmd("silent write")
-  local srt = table.concat(vim.fn.readfile(session.revised_srt), "\n")
-  MiniTest.expect.equality(srt:find("moved earlier", 1, true) ~= nil, true)
-  MiniTest.expect.equality(srt:find("fourth", 1, true) == nil, true)
+  local warned = nil
+  local orig_notify = vim.notify
+  vim.notify = function(msg, level, opts)
+    warned = { msg = msg, level = level, opts = opts }
+    return orig_notify(msg, level, opts)
+  end
+  local attached = player.attach_buffer(bufnr2, audio)
+  vim.notify = orig_notify
+  MiniTest.expect.equality(attached, nil)
+  MiniTest.expect.equality(player.get_session_for_buffer(bufnr2), nil)
+  MiniTest.expect.equality(vim.b[bufnr2].hljod_audio_key, nil)
+  MiniTest.expect.equality(type(warned) == "table", true)
+  MiniTest.expect.equality(warned.msg:find("already attached", 1, true) ~= nil, true)
+  MiniTest.expect.equality(warned.msg:find("clip_korr.txt", 1, true) ~= nil, true)
+  -- Original session/buffer is unchanged.
+  MiniTest.expect.equality(player.get_session_for_buffer(bufnr), session)
+  MiniTest.expect.equality(session.bufnr, bufnr)
 end
 
 T["insert-mode shorten does not move cursor or error on stale line"] = function()
   player.toggle_follow(bufnr)
   seek_paused(22)
-  MiniTest.expect.equality((player.buf_state(session, bufnr) or {}).current_lnum, 4)
+  MiniTest.expect.equality(session.current_lnum, 4)
 
   -- Shorten buffer so the previously marked line no longer exists.
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "[00:00.00] SPEAKER_00: only" })
@@ -177,7 +178,7 @@ T["insert-mode shorten does not move cursor or error on stale line"] = function(
   local ok2 = pcall(follow.on_time_pos, session, { move_cursor = false })
   MiniTest.expect.equality(ok2, true)
   -- The shortened buffer has one segment at line 1; mapping must clamp to it.
-  MiniTest.expect.equality((player.buf_state(session, bufnr) or {}).current_lnum, 1)
+  MiniTest.expect.equality(session.current_lnum, 1)
   MiniTest.expect.equality(follow_rows(bufnr), { 1 })
   local cursor = vim.api.nvim_win_get_cursor(0)
   MiniTest.expect.equality(cursor[1] >= 1 and cursor[1] <= vim.api.nvim_buf_line_count(bufnr), true)
@@ -226,7 +227,7 @@ T["stale start probe does not revive session after audio switch"] = function()
 
   MiniTest.expect.equality(vim.b[bufnr].hljod_audio_key, session_b.key)
   MiniTest.expect.equality(player.get_session_for_buffer(bufnr), session_b)
-  MiniTest.expect.equality(session_a.buffers[bufnr], nil)
+  MiniTest.expect.equality(session_a.bufnr, nil)
   MiniTest.expect.equality(session_a.job, nil)
   MiniTest.expect.equality(session_a.state == "stopped" or session_a.state == "dead" or session_a.state == "idle", true)
 
@@ -240,6 +241,73 @@ T["stale start probe does not revive session after audio switch"] = function()
   wait_until(function()
     return session_b.job == nil
   end, "session_b stopped", 10000)
+end
+
+T["audio switch in loop mode clears loop marks and overlay"] = function()
+  seek_paused(10)
+  local loop_done = false
+  player.toggle_loop(bufnr, function()
+    loop_done = true
+  end)
+  wait_until(function()
+    return loop_done
+  end, "loop toggled on")
+  MiniTest.expect.equality(session.loop_on, true)
+  MiniTest.expect.equality(#loop_mark_rows(bufnr) > 0, true)
+
+  local other_audio = make_audio("other2.mp3", 30)
+  local session2 = player.attach_buffer(bufnr, other_audio)
+  MiniTest.expect.equality(session2 ~= nil, true)
+  MiniTest.expect.equality(session2 ~= session, true)
+
+  -- Old buffer: no loop marks/overlay/key left behind.
+  MiniTest.expect.equality(loop_mark_rows(bufnr), {})
+  MiniTest.expect.equality(follow_rows(bufnr), {})
+  MiniTest.expect.equality(mini_diff_overlay(bufnr) == true, false)
+  MiniTest.expect.equality(vim.b[bufnr].hljod_audio_key, session2.key)
+
+  -- Old session cleaned.
+  MiniTest.expect.equality(session.bufnr, nil)
+  MiniTest.expect.equality(session.loop_on, false)
+end
+
+T["buffer wipe during start probe leaves no connecting session"] = function()
+  local original = session
+  local audio_a = original.audio
+  player.stop(original)
+  wait_until(function()
+    return original.job == nil
+  end, "original stopped", 10000)
+
+  local session_a = hljod.attach(bufnr, audio_a)
+  local pending = nil
+  local orig_probe = ipc_module.probe
+  ipc_module.probe = function(_path, cb)
+    pending = cb
+  end
+  local started = player.start(bufnr)
+  MiniTest.expect.equality(started, true)
+  MiniTest.expect.equality(type(pending), "function")
+
+  -- Wipe buffer while probe is pending.
+  vim.cmd("bwipeout!")
+  vim.wait(50, function()
+    return false
+  end)
+
+  local ok = pcall(pending, false)
+  ipc_module.probe = orig_probe
+  MiniTest.expect.equality(ok, true)
+  vim.wait(200, function()
+    return false
+  end)
+
+  MiniTest.expect.equality(session_a.bufnr, nil)
+  MiniTest.expect.equality(session_a.job, nil)
+  MiniTest.expect.equality(session_a.state == "stopped" or session_a.state == "dead" or session_a.state == "idle", true)
+  MiniTest.expect.equality(player.sessions[session_a.key] == session_a, false)
+  local pids = helpers.mpv_pids(fixture_dir)
+  MiniTest.expect.equality(pids, "")
 end
 
 return T

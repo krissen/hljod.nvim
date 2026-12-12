@@ -563,14 +563,10 @@ T["loop marks from the first line when the span starts before it"] = function()
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   local segments = parser.parse_lines(lines)
   local fake_session = {
-    buffers = { [buf] = true },
-    bufdata = {
-      [buf] = {
-        segments = segments,
-        time_table = parser.build_time_table(segments),
-        lines = lines,
-      },
-    },
+    bufnr = buf,
+    segments = segments,
+    time_table = parser.build_time_table(segments),
+    lines = lines,
     loop_on = true,
     loop_a = 0,
     loop_b = 30,
@@ -631,14 +627,10 @@ T["loop_mark modes sign/line/both/none"] = function()
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   local segments = parser.parse_lines(lines)
   local fake_session = {
-    buffers = { [buf] = true },
-    bufdata = {
-      [buf] = {
-        segments = segments,
-        time_table = parser.build_time_table(segments),
-        lines = lines,
-      },
-    },
+    bufnr = buf,
+    segments = segments,
+    time_table = parser.build_time_table(segments),
+    lines = lines,
     loop_on = true,
     loop_a = 0,
     loop_b = 30,

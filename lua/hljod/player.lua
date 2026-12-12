@@ -48,59 +48,55 @@ function M.get_session_for_buffer(bufnr)
   return nil
 end
 
-local function session_buffers(session)
-  local buffers = {}
-  for bufnr in pairs(session.buffers) do
-    buffers[#buffers + 1] = bufnr
+local function session_buffer(session)
+  if session and session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
+    return session.bufnr
   end
-  table.sort(buffers)
-  return buffers
+  return nil
+end
+
+local function session_buffers(session)
+  local bufnr = session_buffer(session)
+  if bufnr then
+    return { bufnr }
+  end
+  return {}
 end
 M.session_buffers = session_buffers
 
-local function ensure_buf_state(session, bufnr)
-  session.bufdata = session.bufdata or {}
-  local state = session.bufdata[bufnr]
-  if not state then
-    state = {
-      bufnr = bufnr,
-      segments = {},
-      time_table = {},
-      lines = {},
-      current_lnum = nil,
-      ref_lines = nil,
-    }
-    session.bufdata[bufnr] = state
-  end
-  return state
-end
-
 function M.buf_state(session, bufnr)
-  if not session or not session.bufdata then
+  if not session then
     return nil
   end
-  return session.bufdata[bufnr]
+  bufnr = bufnr or session.bufnr
+  if bufnr and session.bufnr == bufnr then
+    return session
+  end
+  return nil
 end
 
 --- Rebuild segments and the time table from a buffer's current lines.
 function M.rebuild_table(session, bufnr)
-  local bstate = ensure_buf_state(session, bufnr)
+  bufnr = bufnr or session.bufnr
+  if not session or session.bufnr ~= bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    return session and session.segments or {}
+  end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  bstate.segments = parser.parse_lines(lines)
-  bstate.time_table = parser.build_time_table(bstate.segments)
-  bstate.lines = lines
-  bstate.ref_lines = nil
+  session.segments = parser.parse_lines(lines)
+  session.time_table = parser.build_time_table(session.segments)
+  session.lines = lines
+  session.ref_lines = nil
   if session.loop_on then
     follow.apply_loop_range(session)
   end
   -- Rebuilt segments may have gained/lost continuation lines: force
   -- the current-line marking to be recomputed on the next event (and
   -- immediately, when a position is already known).
-  bstate.current_lnum = nil
+  session.current_lnum = nil
   if session.last_time_pos ~= nil then
     follow.on_time_pos(session, { move_cursor = false })
   end
-  return bstate.segments
+  return session.segments
 end
 
 -- Central command dispatch: the ONE place that touches session.ipc.
@@ -175,8 +171,12 @@ local function new_session(paths)
     original_srt = paths.original_srt,
     revised_srt = paths.revised_srt,
     socket_path = M.socket_path_for(paths.audio),
-    buffers = {},
-    bufdata = {},
+    bufnr = nil,
+    segments = {},
+    time_table = {},
+    lines = {},
+    current_lnum = nil,
+    ref_lines = nil,
     job = nil,
     proc_dead = true,
     ipc = ipc_module.new(),
@@ -221,12 +221,20 @@ function M.attach_buffer(bufnr, audio_override)
     M.detach_buffer(bufnr)
   end
   local session = M.sessions[key]
+  if session and session.bufnr and session.bufnr ~= bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
+    local owner = vim.api.nvim_buf_get_name(session.bufnr)
+    notify(
+      "hljod: audio is already attached to " .. vim.fn.fnamemodify(owner, ":t") .. "; one buffer per audio file",
+      vim.log.levels.WARN
+    )
+    return nil
+  end
   if not session then
     session = new_session(paths)
     M.sessions[key] = session
   end
   session.korr_path = name
-  session.buffers[bufnr] = true
+  session.bufnr = bufnr
   vim.b[bufnr].hljod_audio_key = key
   M.rebuild_table(session, bufnr)
   if config.current.waveform_editor then
@@ -260,46 +268,91 @@ local function mpv_args(session)
 end
 
 local function cleanup_session(session)
-  local was_loop = session.loop_on
-  local restart_buf = nil
-  if session.restart_pending then
-    for _, bufnr in ipairs(session_buffers(session)) do
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        restart_buf = bufnr
-        break
-      end
-    end
-  end
-  session.generation = (session.generation or 0) + 1
-  if session.state == "connecting" or session.state == "connected" then
-    set_state(session, "dead")
-  end
-  -- Symmetric buffer-side cleanup: undo everything attachment and loop
-  -- mode set (overlay, loop/follow marks, waveform, winbar, autocommands).
-  if was_loop then
-    for _, bufnr in ipairs(session_buffers(session)) do
+  local restart_buf = session.restart_pending and session.bufnr or nil
+  local job = session.job
+  local was_connected = session.state == "connected"
+  local had_process = (job ~= nil or session.state == "connecting" or session.state == "connected")
+    and not session.cleaned
+  local requested = session.stop_requested == true
+
+  -- One cleanup path (idempotent): clear buffer-side resources immediately.
+  local bufnr = session.bufnr
+  if bufnr then
+    if session.loop_on then
       diff.set_overlay(session, bufnr, false)
     end
-  end
-  follow.clear_session(session)
-  waveform.close(session)
-  status.clear(session)
-  for _, bufnr in ipairs(session_buffers(session)) do
+    follow.clear_session(session)
     pcall(vim.api.nvim_del_augroup_by_name, "HljodBuffer" .. bufnr)
-    if vim.api.nvim_buf_is_valid(bufnr) then
+    if vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].hljod_audio_key == session.key then
       vim.b[bufnr].hljod_audio_key = nil
     end
   end
-  local restart_fn = session.lifecycle_start
-  session.buffers = {}
-  session.bufdata = {}
-  session.job = nil
-  session.proc_dead = true
+  waveform.close(session)
+  status.clear(session)
+  session.bufnr = nil
+  session.korr_path = nil
+  session.segments = {}
+  session.time_table = {}
+  session.lines = {}
+  session.current_lnum = nil
+  session.ref_lines = nil
   session.duration = nil
   session.last_time_pos = nil
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
+
+  if had_process then
+    if requested then
+      if session.state == "connecting" or session.state == "connected" then
+        set_state(session, "stopped")
+      end
+    else
+      if session.state == "connecting" or session.state == "connected" then
+        set_state(session, "dead")
+      end
+    end
+    local client = session.ipc
+    if was_connected and requested then
+      client:send({ "quit" })
+    end
+    if session.command_queue and #session.command_queue > 0 then
+      fail_queue(session, NOT_RUNNING_ERR)
+    end
+    if job then
+      vim.defer_fn(function()
+        client:close()
+        if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
+          vim.fn.jobstop(job)
+        end
+      end, 100)
+      -- on_exit will finalize the rest.
+      return
+    end
+    client:close()
+    -- No job means no on_exit will arrive; finalize now.
+  end
+
+  if session.cleaned then
+    return
+  end
+  session.cleaned = true
+  session.generation = (session.generation or 0) + 1
+  if session.stop_requested then
+    if session.state == "connecting" or session.state == "connected" or session.state == "idle" then
+      set_state(session, "stopped")
+    end
+  else
+    if session.state == "connecting" or session.state == "connected" then
+      set_state(session, "dead")
+    end
+  end
+  if session.command_queue and #session.command_queue > 0 then
+    fail_queue(session, NOT_RUNNING_ERR)
+  end
+  local restart_fn = session.lifecycle_start
+  session.job = nil
+  session.proc_dead = true
   if session.owns_socket then
     session.owns_socket = false
     if vim.fn.filereadable(session.socket_path) == 1 or vim.fn.getftype(session.socket_path) ~= "" then
@@ -311,33 +364,26 @@ local function cleanup_session(session)
   end
   if session.restart_pending then
     session.restart_pending = false
-    if restart_buf and restart_fn then
-      restart_fn(restart_buf)
-    elseif restart_buf then
-      M.start(restart_buf)
+    if restart_buf and vim.api.nvim_buf_is_valid(restart_buf) then
+      if restart_fn then
+        restart_fn(restart_buf)
+      else
+        M.start(restart_buf)
+      end
     end
   end
 end
 
 function M.detach_buffer(bufnr)
   local session = M.get_session_for_buffer(bufnr)
-  vim.b[bufnr].hljod_audio_key = nil
-  if not session then
+  if not session or session.bufnr ~= bufnr then
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      vim.b[bufnr].hljod_audio_key = nil
+    end
     return
   end
-  session.buffers[bufnr] = nil
-  if session.bufdata then
-    session.bufdata[bufnr] = nil
-  end
-  follow.clear_buffer(bufnr)
-  if next(session.buffers) == nil then
-    waveform.close(session)
-    if session.job then
-      M.stop(session)
-    else
-      cleanup_session(session)
-    end
-  end
+  session.stop_requested = true
+  cleanup_session(session)
 end
 
 local function on_time_pos(session, data)
@@ -373,9 +419,7 @@ local function session_current(session, generation)
 end
 
 local function buffer_owns_session(session, bufnr)
-  return vim.api.nvim_buf_is_valid(bufnr)
-    and vim.b[bufnr].hljod_audio_key == session.key
-    and session.buffers[bufnr] == true
+  return vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].hljod_audio_key == session.key and session.bufnr == bufnr
 end
 
 local function launch(session, generation, start_generation)
@@ -433,6 +477,8 @@ local function launch(session, generation, start_generation)
             vim.log.levels.ERROR
           )
         end
+        session.job = nil
+        session.proc_dead = true
         cleanup_session(session)
       end)
     end,
@@ -671,27 +717,12 @@ function M.stop(session_or_bufnr)
   if not session then
     return
   end
-  if session.state == "stopped" then
+  if session.state == "stopped" and session.cleaned then
     return
   end
-  local was_connected = session.state == "connected"
   session.restart_pending = false
   session.stop_requested = true
-  set_state(session, "stopped")
-  local client = session.ipc
-  local job = session.job
-  if was_connected then
-    client:send({ "quit" })
-  end
-  vim.defer_fn(function()
-    client:close()
-    if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
-      vim.fn.jobstop(job)
-    end
-  end, 100)
-  if not job then
-    cleanup_session(session)
-  end
+  cleanup_session(session)
 end
 
 local function require_session(session_or_bufnr)

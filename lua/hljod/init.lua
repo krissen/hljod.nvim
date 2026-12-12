@@ -110,7 +110,6 @@ local function attach_buffer(bufnr, audio_override)
     buffer = bufnr,
     callback = function()
       player.detach_buffer(bufnr)
-      vim.api.nvim_del_augroup_by_id(group)
     end,
   })
   return session

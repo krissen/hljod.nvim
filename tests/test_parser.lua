@@ -111,7 +111,8 @@ T["diff reference lines carry korr timestamps (no false changes)"] = function()
   local bufnr = 1
   local session = {
     original_srt = "tests/fixtures/samtal/samtal.srt",
-    bufdata = { [bufnr] = { lines = korr } },
+    bufnr = bufnr,
+    lines = korr,
   }
   local ref_lines = diff.ref_lines(session, bufnr)
   MiniTest.expect.equality(ref_lines, korr)
@@ -135,7 +136,7 @@ T["diff reference pairs close cues in time order"] = function()
   vim.fn.mkdir(vim.fn.fnamemodify(srt_path, ":h"), "p")
   vim.fn.writefile(srt_lines, srt_path)
   local bufnr = 1
-  local session = { original_srt = srt_path, bufdata = { [bufnr] = { lines = korr } } }
+  local session = { original_srt = srt_path, bufnr = bufnr, lines = korr }
   local ref = diff.ref_lines(session, bufnr)
   local hunks =
     vim.diff(table.concat(ref, "\n") .. "\n", table.concat(pristine, "\n") .. "\n", { result_type = "indices" })
@@ -191,7 +192,7 @@ T["overlay reference pairs cues to korr lines by time (A1 matrix)"] = function()
   local korr = vim.fn.readfile("tests/fixtures/samtal/samtal_korr.txt")
   local function count_changed(lines)
     local bufnr = 1
-    local session = { original_srt = "tests/fixtures/samtal/samtal.srt", bufdata = { [bufnr] = { lines = lines } } }
+    local session = { original_srt = "tests/fixtures/samtal/samtal.srt", bufnr = bufnr, lines = lines }
     local ref = diff.ref_lines(session, bufnr)
     local hunks =
       vim.diff(table.concat(ref, "\n") .. "\n", table.concat(lines, "\n") .. "\n", { result_type = "indices" })

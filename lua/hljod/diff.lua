@@ -26,14 +26,15 @@ local function load_mini_diff(session)
 end
 
 function M.ref_lines(session, bufnr)
-  local bstate = session.bufdata and session.bufdata[bufnr]
-  if bstate and bstate.ref_lines then
-    return bstate.ref_lines
+  bufnr = bufnr or session.bufnr
+  local owns = session.bufnr == bufnr
+  if owns and session.ref_lines then
+    return session.ref_lines
   end
   local file = io.open(session.original_srt, "r")
   if not file then
-    if bstate then
-      bstate.ref_lines = {}
+    if owns then
+      session.ref_lines = {}
     end
     return {}
   end
@@ -54,7 +55,7 @@ function M.ref_lines(session, bufnr)
     return (tonumber(m) * 60 + tonumber(sec)) * 100 + tonumber(cs)
   end
   local entries = {}
-  local source_lines = (bstate and bstate.lines) or {}
+  local source_lines = (owns and session.lines) or {}
   for _, line in ipairs(source_lines) do
     local segment = parser.parse_line(line)
     if segment then
@@ -80,8 +81,8 @@ function M.ref_lines(session, bufnr)
       end
     end
   end
-  if bstate then
-    bstate.ref_lines = lines
+  if owns then
+    session.ref_lines = lines
   end
   return lines
 end
