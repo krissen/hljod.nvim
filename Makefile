@@ -9,7 +9,7 @@ check-public:
 	./scripts/check-public.sh
 
 lint: check-public
-	stylua --check .
-	selene .
+	stylua --check lua/ tests/ docs/mock/
+	selene lua/ tests/ docs/mock/
 
 .PHONY: test check-public lint
