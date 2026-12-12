@@ -158,10 +158,11 @@ function M.on_time_pos(session, opts)
     lnum = nil
   end
   local changed = lnum ~= session.current_lnum
-  session.current_lnum = lnum
-  if not changed then
+  if not changed and not session.marks_dirty then
     return false
   end
+  session.current_lnum = lnum
+  session.marks_dirty = false
   local segment = nil
   if lnum then
     for _, candidate in ipairs(session.segments) do
@@ -209,6 +210,7 @@ function M.clear_session(session)
     end
   end
   session.current_lnum = nil
+  session.marks_dirty = false
 end
 
 -- Waveform redraw is driven from the same observer hook by player.lua,

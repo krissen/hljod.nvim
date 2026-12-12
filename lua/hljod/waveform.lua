@@ -381,7 +381,8 @@ function M.update(session)
     pos_col = M.column_for_time(pos, view_start, view_seconds, width)
   end
   if
-    session.wave_last_col == pos_col
+    not session.wave_dirty
+    and session.wave_last_col == pos_col
     and session.wave_last_view_start == view_start
     and session.wave_last_width == width
     and session.wave_last_loop_a == session.loop_a
@@ -402,6 +403,7 @@ function M.update(session)
   session.wave_last_duration = session.duration
   session.wave_rendered_peaks = session.peaks
   session.wave_last_buf = session.wave_buf
+  session.wave_dirty = false
 
   vim.bo[session.wave_buf].modifiable = true
   vim.api.nvim_buf_set_lines(session.wave_buf, 0, -1, false, lines)

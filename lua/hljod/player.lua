@@ -94,6 +94,7 @@ function M.rebuild_table(session, bufnr)
   -- the current-line marking to be recomputed on the next event (and
   -- immediately, when a position is already known).
   session.current_lnum = nil
+  session.marks_dirty = true
   if session.last_time_pos ~= nil then
     follow.on_time_pos(session, { move_cursor = false })
   end
