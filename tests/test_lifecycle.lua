@@ -11,9 +11,6 @@ local parser = require("hljod.parser")
 
 local helpers = dofile("tests/helpers.lua")
 local wait_until = helpers.wait_until
-local wait_property = function(session_, name, predicate, what, timeout_ms)
-  return helpers.wait_property(player, session_, name, predicate, what, timeout_ms)
-end
 
 local fixture_dir = nil
 local session = nil
@@ -178,12 +175,7 @@ local T = MiniTest.new_set({
         session = hljod.get_session(bufnr)
         return session ~= nil and session.ipc ~= nil and session.ipc.connected
       end, "mpv connected", 10000)
-      wait_property(session, "duration", function(v)
-        return type(v) == "number" and v > 100
-      end, "duration")
-      wait_until(function()
-        return type(session.last_time_pos) == "number"
-      end, "initial time-pos observed")
+      helpers.wait_ready(player, session)
     end,
     post_case = function()
       if session then
@@ -265,9 +257,7 @@ T["start after completed cleanup reattaches resources"] = function()
     return new_session ~= nil and new_session.ipc ~= nil and new_session.ipc.connected
   end, "restarted", 10000)
   session = new_session
-  wait_property(session, "duration", function(v)
-    return type(v) == "number" and v > 100
-  end, "duration")
+  helpers.wait_ready(player, session)
   assert_resources_attached()
   MiniTest.expect.equality(mini_diff_overlay(), false)
 end
@@ -290,13 +280,11 @@ T["pending restart (stop then start immediately) goes through full lifecycle"] =
   wait_until(function()
     return old.job == nil
   end, "old session exited after pending restart", 10000)
+  helpers.wait_ready(player, new_session)
   if old_job and old_job > 0 then
     local waited = vim.fn.jobwait({ old_job }, 0)[1]
     MiniTest.expect.equality(waited ~= -1, true)
   end
-  wait_property(session, "duration", function(v)
-    return type(v) == "number" and v > 100
-  end, "duration")
 
   -- Full lifecycle: waveform/winbar/autocommands present (finding 4899091350).
   assert_resources_attached()

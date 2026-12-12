@@ -92,17 +92,8 @@ local T = MiniTest.new_set({
         end
         error(detail)
       end
-      wait_property(session, "duration", function(data)
-        return type(data) == "number"
-      end)
-      wait_until(function()
-        return session.last_time_pos ~= nil
-      end, "initial time-pos observed")
       -- Pause is the --pause start state; make sure seeks below are exact.
-      player.set_pause(session, true)
-      wait_property(session, "pause", function(v)
-        return v == true
-      end, "paused")
+      helpers.wait_ready(player, session, { pause = true })
     end,
     post_case = function()
       if session then
@@ -278,6 +269,7 @@ T["follow_cursor config initializes new sessions"] = function()
     return new_session ~= nil and new_session ~= session and new_session.ipc ~= nil and new_session.ipc.connected
   end, "connected with follow_cursor config", 10000)
   MiniTest.expect.equality(connected, true)
+  helpers.wait_ready(player, new_session)
   MiniTest.expect.equality(new_session.follow_cursor, true)
   session = new_session
 end
@@ -298,6 +290,7 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   wait_until(function()
     return old.job == nil
   end, "old session exited after pending restart", 10000)
+  helpers.wait_ready(player, new_session)
   if old_job and old_job > 0 then
     local waited = vim.fn.jobwait({ old_job }, 0)[1]
     MiniTest.expect.equality(waited ~= -1, true)

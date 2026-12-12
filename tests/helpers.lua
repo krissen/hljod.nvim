@@ -117,6 +117,34 @@ function M.seek_confirmed(player, session, time, what)
   )
 end
 
+--- Wait until a newly started session is ready for seeks/reads:
+--- duration known, first time-pos observed, pause state known,
+--- and revised/original subtitle tracks selected.
+--- opts.pause = true/false to also enforce and confirm pause state.
+function M.wait_ready(player, session, opts)
+  opts = opts or {}
+  local timeout = opts.timeout or 10000
+  M.wait_property(player, session, "duration", function(v)
+    return type(v) == "number" and v > 0
+  end, "duration", timeout)
+  M.wait_until(function()
+    return type(session.last_time_pos) == "number"
+  end, "initial time-pos observed", timeout)
+  M.wait_property(player, session, "pause", function(v)
+    return type(v) == "boolean"
+  end, "pause state", timeout)
+  M.wait_until(function()
+    return session.subs_ready == true and session.sub_ids ~= nil and session.sub_ids.revised ~= nil
+  end, "subtitle tracks selected", timeout)
+  if opts.pause ~= nil then
+    player.set_pause(session, opts.pause)
+    M.wait_property(player, session, "pause", function(v)
+      return v == opts.pause
+    end, "pause " .. tostring(opts.pause), timeout)
+  end
+  return true
+end
+
 function M.seek_paused(player, parser, session, time)
   player.set_pause(session, true)
   M.seek_confirmed(player, session, time, "seek_paused")

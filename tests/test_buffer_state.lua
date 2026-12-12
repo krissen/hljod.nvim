@@ -9,9 +9,6 @@ local ipc_module = require("hljod.ipc")
 
 local helpers = dofile("tests/helpers.lua")
 local wait_until = helpers.wait_until
-local wait_property = function(session_, name, predicate, what, timeout_ms)
-  return helpers.wait_property(player, session_, name, predicate, what, timeout_ms)
-end
 
 local fixture_dir = nil
 local bufnr = nil
@@ -94,17 +91,8 @@ local T = MiniTest.new_set({
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
       session = hljod.get_session(bufnr)
-      wait_property(session, "duration", function(v)
-        return type(v) == "number" and v > 20
-      end, "duration")
-      -- Confirm initial playback state so seeks are deterministic.
-      player.set_pause(session, true)
-      wait_property(session, "pause", function(v)
-        return v == true
-      end, "pause true")
-      wait_until(function()
-        return type(session.last_time_pos) == "number"
-      end, "initial time-pos observed")
+      MiniTest.expect.equality(session ~= nil, true)
+      helpers.wait_ready(player, session, { pause = true })
     end,
     post_case = function()
       for _, s in pairs(player.sessions) do
@@ -234,9 +222,7 @@ T["stale start probe does not revive session after audio switch"] = function()
   -- The new session can still start normally.
   local started_b = player.start(bufnr)
   MiniTest.expect.equality(started_b, true)
-  wait_property(session_b, "duration", function(v)
-    return type(v) == "number" and v > 20
-  end, "session_b duration")
+  helpers.wait_ready(player, session_b)
   player.stop(session_b)
   wait_until(function()
     return session_b.job == nil
@@ -319,9 +305,7 @@ T["attach to audio owned by another buffer does not tear down current session"] 
   local session_b = hljod.attach(bufnr_b, audio_b)
   MiniTest.expect.equality(session_b ~= nil, true)
   MiniTest.expect.equality(player.start(bufnr_b), true)
-  wait_property(session_b, "duration", function(v)
-    return type(v) == "number" and v > 20
-  end, "b duration")
+  helpers.wait_ready(player, session_b)
 
   vim.api.nvim_set_current_buf(bufnr)
   local warned = nil

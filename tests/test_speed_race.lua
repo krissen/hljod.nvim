@@ -102,8 +102,9 @@ local T = MiniTest.new_set({
 T["five speed steps without waiting give 115 percent"] = function()
   MiniTest.expect.equality(hljod.start(bufnr), true)
   wait_until(function()
-    return session.state == "connected" and session.last_time_pos ~= nil
+    return session.state == "connected"
   end, "connected")
+  helpers.wait_ready(player, session)
   player.set_speed_percent(session, 100)
   MiniTest.expect.equality(
     wait_property(session, "speed", function(v)
@@ -132,6 +133,7 @@ T["five queued speed steps during connect give 115 percent"] = function()
   wait_until(function()
     return session.state == "connected"
   end, "connected after delay", 10000)
+  helpers.wait_ready(player, session)
   MiniTest.expect.equality(
     wait_property(session, "speed", function(v)
       return math.floor(v * 100 + 0.5) == 115
@@ -185,8 +187,9 @@ T["speed preset before start does not mutate local state"] = function()
   MiniTest.expect.equality(session.speed_target_touched, before_touched)
   MiniTest.expect.equality(hljod.start(bufnr), true)
   wait_until(function()
-    return session.state == "connected" and session.last_time_pos ~= nil
+    return session.state == "connected"
   end, "connected")
+  helpers.wait_ready(player, session)
   MiniTest.expect.equality(
     wait_property(session, "speed", function(v)
       return math.floor(v * 100 + 0.5) == 100

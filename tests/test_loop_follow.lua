@@ -119,16 +119,7 @@ local T = MiniTest.new_set({
       if not connected then
         error("mpv session did not connect: " .. tostring(session and session.connect_error))
       end
-      wait_property(session, "duration", function(data)
-        return type(data) == "number"
-      end)
-      wait_until(function()
-        return type(session.last_time_pos) == "number"
-      end, "initial time-pos observed")
-      player.set_pause(session, true)
-      wait_property(session, "pause", function(v)
-        return v == true
-      end, "paused")
+      helpers.wait_ready(player, session, { pause = true })
     end,
     post_case = function()
       if session then

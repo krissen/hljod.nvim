@@ -96,16 +96,10 @@ local T = MiniTest.new_set({
       if not connected then
         error("mpv session did not connect")
       end
+      helpers.wait_ready(player, session, { pause = true })
       wait_until(function()
-        return session.sub_ids ~= nil and session.sub_ids.revised ~= nil and session.sub_ids.original ~= nil
-      end, "both subtitle tracks selected")
-      wait_until(function()
-        return type(session.duration) == "number" and type(session.last_time_pos) == "number"
-      end, "duration and initial time-pos known")
-      player.set_pause(session, true)
-      wait_property(session, "pause", function(v)
-        return v == true
-      end, "paused")
+        return session.sub_ids ~= nil and session.sub_ids.original ~= nil
+      end, "original subtitle track selected")
     end,
     post_case = function()
       if session then

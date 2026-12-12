@@ -397,6 +397,7 @@ T["connected: every action succeeds via callback"] = function()
     end),
     true
   )
+  helpers.wait_ready(player, session)
   for _, action in ipairs(actions()) do
     if action[1] ~= "shift_loop" then
       local result = run_action(action[2])
@@ -421,6 +422,7 @@ T["after mpv death: every action fails via callback, never raises"] = function()
     end),
     true
   )
+  helpers.wait_ready(player, session)
   local pid = vim.fn.jobpid(session.job)
   MiniTest.expect.equality(pid > 0, true)
   local notify_messages = {}
@@ -463,6 +465,7 @@ T["after stop: every action fails via callback, never raises"] = function()
     end),
     true
   )
+  helpers.wait_ready(player, session)
   player.stop(session)
   MiniTest.expect.equality(
     wait_until(function()
@@ -632,6 +635,7 @@ T["stop followed by start restarts after the old mpv exits"] = function()
     end, "connected before stop"),
     true
   )
+  helpers.wait_ready(player, session)
   local old = session
   local old_job = old.job
   local messages = {}
@@ -647,6 +651,8 @@ T["stop followed by start restarts after the old mpv exits"] = function()
   end, "restarted after stop")
   vim.notify = original_notify
   MiniTest.expect.equality(reconnected, true)
+  session = hljod.get_session(bufnr)
+  helpers.wait_ready(player, session)
   MiniTest.expect.equality(
     wait_until(function()
       return old.job == nil
