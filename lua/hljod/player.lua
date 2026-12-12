@@ -202,14 +202,21 @@ end
 
 --- Attach a buffer to the session for its derived audio file.
 --- Returns the session, or nil (with a notification) when no audio exists.
+--- An explicit audio override is stored on the buffer and survives
+--- stop/restart; only detach or a new explicit override replaces it.
 function M.attach_buffer(bufnr, audio_override)
   local name = vim.api.nvim_buf_get_name(bufnr)
   if name == "" then
     return nil
   end
   local paths = config.derive_paths(name)
-  if audio_override then
-    paths.audio = audio_override
+  local explicit = audio_override
+  if explicit and explicit ~= "" then
+    vim.b[bufnr].hljod_audio_override = explicit
+  end
+  local override = vim.b[bufnr].hljod_audio_override
+  if override and override ~= "" then
+    paths.audio = override
   end
   if not paths.audio then
     notify("no audio file found for " .. vim.fn.fnamemodify(name, ":t"), vim.log.levels.ERROR)
@@ -231,6 +238,10 @@ function M.attach_buffer(bufnr, audio_override)
 
   if old_key and old_key ~= key then
     M.detach_buffer(bufnr)
+    -- Detach clears the buffer choice; restore it for this attach.
+    if override and override ~= "" then
+      vim.b[bufnr].hljod_audio_override = override
+    end
   end
   local session = M.sessions[key]
   if not session then
@@ -383,10 +394,12 @@ function M.detach_buffer(bufnr)
   if not session or session.bufnr ~= bufnr then
     if vim.api.nvim_buf_is_valid(bufnr) then
       vim.b[bufnr].hljod_audio_key = nil
+      vim.b[bufnr].hljod_audio_override = nil
     end
     return
   end
   session.stop_requested = true
+  vim.b[bufnr].hljod_audio_override = nil
   cleanup_session(session)
 end
 

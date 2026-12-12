@@ -321,4 +321,81 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   MiniTest.expect.equality(ok, true)
 end
 
+T["explicit audio attachment survives stop/start and pending restart"] = function()
+  local other = fixture_dir .. "/other.mp3"
+  if vim.fn.filereadable(other) ~= 1 then
+    local cmd = "ffmpeg -y -v error -f lavfi -i 'sine=frequency=660:duration=30' -c:a libmp3lame -b:a 128k "
+      .. vim.fn.shellescape(other)
+    vim.fn.system(cmd)
+  end
+  MiniTest.expect.equality(vim.fn.filereadable(other), 1)
+
+  -- Attach explicit other audio and start it.
+  local attached = hljod.attach(bufnr, other)
+  MiniTest.expect.equality(attached ~= nil, true)
+  MiniTest.expect.equality(attached.audio, other)
+  local started0 = hljod.start(bufnr)
+  MiniTest.expect.equality(started0, true)
+  local s1 = nil
+  wait_until(function()
+    s1 = hljod.get_session(bufnr)
+    return s1 ~= nil and s1.ipc ~= nil and s1.ipc.connected
+  end, "connected on other", 10000)
+  helpers.wait_ready(player, s1, { pause = true })
+  MiniTest.expect.equality(s1.audio, other)
+  local ok1 = wait_property(s1, "path", function(v)
+    return v == other
+  end, "mpv path is other")
+  MiniTest.expect.equality(ok1, true)
+  session = s1
+
+  -- Stop then start: should keep other.mp3.
+  player.stop(s1)
+  wait_until(function()
+    return s1.job == nil
+  end, "stopped", 10000)
+  local started = hljod.start(bufnr)
+  MiniTest.expect.equality(started, true)
+  local s2 = nil
+  wait_until(function()
+    s2 = hljod.get_session(bufnr)
+    return s2 ~= nil and s2 ~= s1 and s2.ipc ~= nil and s2.ipc.connected
+  end, "restarted on other", 10000)
+  helpers.wait_ready(player, s2, { pause = true })
+  MiniTest.expect.equality(s2.audio, other)
+  local ok2 = wait_property(s2, "path", function(v)
+    return v == other
+  end, "mpv path is other after restart")
+  MiniTest.expect.equality(ok2, true)
+  session = s2
+
+  -- Pending restart (process death while exiting): should keep other.mp3.
+  local old = s2
+  player.stop(old)
+  local started2 = hljod.start(bufnr)
+  MiniTest.expect.equality(started2, true)
+  local s3 = nil
+  wait_until(function()
+    s3 = hljod.get_session(bufnr)
+    return s3 ~= nil and s3 ~= old and s3.ipc ~= nil and s3.ipc.connected
+  end, "pending restart on other", 10000)
+  wait_until(function()
+    return old.job == nil
+  end, "old exited", 10000)
+  helpers.wait_ready(player, s3)
+  MiniTest.expect.equality(s3.audio, other)
+  local ok3 = wait_property(s3, "path", function(v)
+    return v == other
+  end, "mpv path is other after pending restart")
+  MiniTest.expect.equality(ok3, true)
+  session = s3
+
+  -- Detach clears the explicit choice.
+  player.detach_buffer(bufnr)
+  wait_until(function()
+    return s3.job == nil
+  end, "detached", 10000)
+  MiniTest.expect.equality(vim.b[bufnr].hljod_audio_override, nil)
+end
+
 return T
