@@ -498,6 +498,11 @@ function M.ensure_peaks(session)
   end
   session.peaks_started = true
   M.compute_peaks(session.audio, function(peaks, peak_max, err)
+    if session.state == "stopped" or session.state == "dead" then
+      if not next(session.buffers) then
+        return
+      end
+    end
     if err then
       session.peaks = nil
       session.peak_max = nil
