@@ -494,18 +494,25 @@ function M.open(session)
 end
 
 --- Start peak computation for a session exactly once (async).
+--- Peaks are derived from the audio file, so they belong to the
+--- session identity, not to the buffer that started the
+--- computation: accept them while this session object is still the
+--- registered session for its audio, whatever buffer is attached
+--- now. A rejected or failed computation clears peaks_started so a
+--- later ensure_peaks can recompute.
 function M.ensure_peaks(session)
   if session.peaks_started then
     return
   end
   session.peaks_started = true
   local player = require("hljod.player")
-  local bufnr = session.bufnr
   M.compute_peaks(session.audio, function(peaks, peak_max, err)
-    if not player.callback_live(session, nil, bufnr) then
+    if player.sessions[session.key] ~= session then
+      session.peaks_started = false
       return
     end
     if err then
+      session.peaks_started = false
       session.peaks = nil
       session.peak_max = nil
       if not session.peaks_warned then
