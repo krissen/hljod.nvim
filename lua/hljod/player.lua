@@ -382,6 +382,7 @@ local function cleanup_process(proc)
   if session.command_queue and #session.command_queue > 0 then
     fail_queue(session, NOT_RUNNING_ERR)
   end
+  status.update(session)
   return true
 end
 
@@ -881,6 +882,7 @@ function M.stop(session_or_bufnr)
     if session.state == "idle" or session.state == "connecting" or session.state == "connected" then
       set_state(session, "stopped")
     end
+    status.update(session)
     return
   end
   session.restart_pending = false
@@ -892,6 +894,7 @@ function M.stop(session_or_bufnr)
   if session.command_queue and #session.command_queue > 0 then
     fail_queue(session, NOT_RUNNING_ERR)
   end
+  status.update(session)
   local was_connected = proc.ipc and proc.ipc.connected
   if was_connected then
     proc.ipc:send({ "quit" })
@@ -924,10 +927,22 @@ local function require_session(session_or_bufnr)
 end
 
 function M.toggle_pause(session_or_bufnr, cb)
+  local bufnr = type(session_or_bufnr) == "number" and session_or_bufnr or nil
   local session = require_session(session_or_bufnr)
-  if session then
-    dispatch(session, { "cycle", "pause" }, cb)
+  if not session then
+    return
   end
+  if session.state == "stopped" or session.state == "dead" then
+    local target = bufnr or session.bufnr
+    if target and vim.api.nvim_buf_is_valid(target) then
+      M.start(target)
+    end
+    if cb then
+      cb(nil)
+    end
+    return
+  end
+  dispatch(session, { "cycle", "pause" }, cb)
 end
 
 function M.set_pause(session_or_bufnr, paused, cb)

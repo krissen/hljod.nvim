@@ -14,7 +14,9 @@ M.mmss = mmss
 function M.format(session)
   local prefix = config.current.keys_prefix
   local mode
-  if session.loop_on and session.loop_a ~= nil and session.loop_b ~= nil then
+  if session.state == "stopped" then
+    mode = "STOPPED"
+  elseif session.loop_on and session.loop_a ~= nil and session.loop_b ~= nil then
     mode = "LOOP " .. mmss(session.loop_a) .. "–" .. mmss(session.loop_b)
   else
     mode = "LISTEN"
