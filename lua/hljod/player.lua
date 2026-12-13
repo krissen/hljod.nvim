@@ -279,6 +279,8 @@ function M.attach_buffer(bufnr, audio_override)
     M.sessions[key] = session
   end
   session.proof_path = name
+  session.original_srt = derived.original_srt
+  session.revised_srt = derived.revised_srt
   session.bufnr = bufnr
   vim.b[bufnr].hljod_audio_key = key
   M.rebuild_table(session, bufnr)
@@ -333,6 +335,8 @@ local function on_detach(session)
   status.clear(session)
   session.bufnr = nil
   session.proof_path = nil
+  session.original_srt = nil
+  session.revised_srt = nil
   session.segments = {}
   session.time_table = {}
   session.lines = {}

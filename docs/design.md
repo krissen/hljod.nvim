@@ -29,8 +29,8 @@ Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transi
 
 | Field | Owner | Created/applied | Cleared |
 |---|---|---|---|
-| `key`, `audio`, `original_srt`, `revised_srt`, `socket_path` | session identity / derived | `new_session` / `attach_buffer` | session removed |
-| `bufnr`, `proof_path`, `segments`, `time_table`, `lines`, `ref_lines` | binding | `attach_buffer` / rebuild | `on_detach` |
+| `key`, `audio`, `socket_path` | session identity (derived from audio) | `new_session` | session removed |
+| `bufnr`, `proof_path`, `original_srt`, `revised_srt`, `segments`, `time_table`, `lines`, `ref_lines` | binding (derived from attached buffer) | `attach_buffer` / rebuild | `on_detach` |
 | `vim.b[buf].hljod_audio_key` | binding | `attach_buffer` | `on_detach` |
 | `vim.b[buf].hljod_audio_override` | buffer choice | explicit `attach_buffer` | `on_detach` (explicit detach/wipe) |
 | `vim.b[buf].hljod_keymaps` | binding | `keys.apply` | `keys.restore` in `on_detach` |
