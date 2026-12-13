@@ -9,7 +9,7 @@
 
 ## Potato
 
-- To be tested next.
+- Tried in the interface: an annotation tool, not a tool for revising transcripts. Speakers left- and right-aligned; otherwise little to learn for the interface. See `docs/research.md` section 1.
 
 ## Decision (maintainer, 2026-12-12)
 
