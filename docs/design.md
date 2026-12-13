@@ -62,9 +62,9 @@ Sending: each command is sent as a JSON line `{"command": [...], "request_id": <
 
 Receiving: the libuv read callback buffers raw bytes in a string, splits on `\n`, keeps an incomplete tail and decodes each complete line, and everything that touches buffers, the cursor or messages runs in `vim.schedule` wrapped from the reader. Bytes arrive in arbitrary chunks and Neovim's API must not be touched in a libuv callback.
 
-Connection at start: `player.lua` starts the mpv process and `ipc.lua` tries to connect with backoff (for example 0, 50, 100, 200, 400, 800 ms, about 5 s in total) while commands issued in the meantime are queued FIFO and flushed on connect.
+Connection at start: `player.lua` starts the mpv process and `ipc.lua` tries to connect with backoff (delays 0, 50, 100, 200, 400, 800, 800, 800, 1000, 1000, 1500, 1500 ms, about 8 s in total) while commands issued in the meantime are queued FIFO and flushed on connect.
 
-Errors and a dead connection: an mpv reply with `error != "success"` goes to the callback's error branch (for example `get_property time-pos` before file start is `nil`, not fatal); on EOF/error on the pipe the session is marked dead, the pipe is closed, the socket file is cleaned up and the user gets one message, with no automatic reconnect. Restart happens with `:HljodStart`.
+Errors and a dead connection: an mpv reply with `error != "success"` goes to the callback's error branch (for example `get_property time-pos` before file start is `nil`, not fatal); on EOF/error on the pipe, queued and pending commands fail with "connection closed", the pipe is closed and the session is marked dead — the close handler only sets the state (no message, no socket removal). The socket file is removed in process cleanup (`cleanup_process`, once the owning process has exited and is still current) or as a leftover at the next start probe; the "mpv exited" message comes from the process exit handler. No automatic reconnect; restart happens with `:HljodStart`.
 
 Socket path: `/tmp/hljod-<8 hex of sha256 of canonical audio path>.sock`, short enough that macOS `sun_path` (104 bytes) is never a problem.
 
@@ -74,7 +74,7 @@ Socket cleanup: before mpv start, if the socket path exists, a short connect is 
 
 The default is the editor waveform band inside Neovim (`config.waveform_editor = true`) with mpv running without a window (`--no-video`). mpv's own window with `showwaves` is opt-in via `config.window = true`; both can be enabled at the same time.
 
-Window arguments are `mpv --idle=yes --pause --keep-open=yes --force-window=yes --input-ipc-server=<sock> --lavfi-complex="[aid1] asplit [t1] [ao] ; [t1] showwaves=s=900x120:mode=cline [vo]" --audio-pitch-correction=yes <audio>`. `asplit` lets the same audio be heard and drawn, `--pause` gives a controlled start, `--idle`/`--keep-open` keep the process alive for IPC between plays, and pitch correction keeps speech tone at higher speeds.
+Window arguments are `mpv --idle=yes --pause --keep-open=yes --force-window=yes --input-ipc-server=<sock> --lavfi-complex="[aid1] asplit [t1] [ao] ; [t1] showwaves=s=900x160:mode=cline [vo]" --audio-pitch-correction=yes <audio>`. `asplit` lets the same audio be heard and drawn, `--pause` gives a controlled start, `--idle`/`--keep-open` keep the process alive for IPC between plays, and pitch correction keeps speech tone at higher speeds.
 
 Without a window (`config.window = false`) mpv is started with `--no-video --force-window=no` plus the other flags. Consequence: the secondary subtitle is not rendered by mpv without video, but it is still readable as the `secondary-sub-text` property; the editor shows the original in loop mode via the mini.diff overlay.
 
