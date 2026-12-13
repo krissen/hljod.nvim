@@ -1,6 +1,6 @@
 # hljod.nvim
 
-Proofread transcripts in Neovim (or Neovide) while listening: mpv plays the recording, the editor controls playback, the current segment is highlighted, and the revised subtitle is regenerated from your buffer every time you save.
+Proofread transcripts in Neovim while listening: mpv plays the recording, the editor controls playback, the current segment is highlighted, and the revised subtitle is regenerated from your buffer every time you save.
 
 The expected input is a [WhisperX](https://github.com/m-bain/whisperX) diarized subtitle (`<clip>.srt`), the matching audio file, and a proofreading file in the format `[mm:ss.cc] SPEAKER_00: text` (one line per segment). You can create the proofreading file yourself from the transcript. Automatic generation is planned ([#2](https://github.com/krissen/hljod.nvim/issues/2)).
 
@@ -63,7 +63,7 @@ Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `
 
 ## Keys
 
-One scheme everywhere (Neovide and terminal alike): a common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). Normal mode only in v1 (press Esc first, then the chord; an insert-mode chord may come later). The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard, or `'` as an alternative). Only a prefix of `'` shadows these mark jumps inside proofreading buffers: `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change), `'0`, `'7` and `'8` (jump-list positions from shada/history). The backtick variants (`` `b ``, `` `. ``, `` `0 ``, …) keep working, and `''` (jump back) is not shadowed.
+A common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). The chords work in normal mode (press Esc first). The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard).
 
 | Action | Keys |
 |---|---|
@@ -138,13 +138,13 @@ One persistent `vim.uv` pipe per audio file carries mpv JSON IPC commands, match
 
 ## Prior art
 
-No existing tool does this workflow (segment-per-line proofreading files, mpv steered from Neovim, percent speeds, loop-and-correct with an original overlay); the full survey is in `docs/prior-art.md`. Closest neighbours are `subed` (Emacs: design model: persistent mpv connection with `observe_property`, separate sync directions, socket per buffer with connection retries), `tsv_edl.vim` (Vim, GPL: play-from-line territory), `transcribe.nvim` (abandoned), and `transcript-audio-controller` (unlicensed). oTranscribe contributed the rewind-at-resume thought (not built in v1) and Transcribe! contributed the key scheme as data.
+Closest neighbours are `subed` (Emacs: design model: persistent mpv connection with `observe_property`, separate sync directions, socket per buffer with connection retries), `tsv_edl.vim` (Vim, GPL: play-from-line territory), `transcribe.nvim` (abandoned), and `transcript-audio-controller` (unlicensed). oTranscribe contributed the rewind-at-resume thought and Transcribe! contributed the key scheme as data. The full survey is in `docs/prior-art.md`.
 
 Ideas borrowed (no code copied; subed, tsv_edl.vim and transcribe.nvim are GPL and transcript-audio-controller has no license): the persistent connection with a single `time-pos` observation, loop margins before/after (back N, loop M), a socket per audio file with connect retries and stale-socket cleanup, percent-based speed keys with ±3 steps as a data table, and play-from-line as the manual sync primitive. Everything mpv already does (ab-loop, speed with pitch correction, showwaves, two subtitle tracks, `sub-reload`) is left to mpv; the plugin writes only what mpv does not do.
 
-## Limitations (v1)
+## Limitations
 
-Exact seeking is verified for CBR mp3. Auto-pause while typing and rewind-on-resume are not built. The machine original is visible in the editor only in loop mode (mini.diff overlay); in continuous listening it appears as mpv's secondary subtitle only when `window = true`. There is no right-hand diff panel and no waveform inside Neovim's tiling beyond the top band. Waveform peaks are computed once per attach (about 0.7 s per 10 minutes of audio, async).
+Exact seeking is verified for CBR mp3. Typing does not pause playback automatically, and resuming does not rewind. The machine original is visible in the editor in loop mode (mini.diff overlay); with `window = true` mpv also shows it as a secondary subtitle during continuous listening. The waveform in Neovim is the top band; mpv's own window shows the full showwaves display when `window = true`. Waveform peaks are computed once per attach (about 0.7 s per 10 minutes of audio, async).
 
 ## License
 
