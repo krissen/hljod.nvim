@@ -140,4 +140,18 @@ T["HljodDetach after stop clears everything"] = function()
   MiniTest.expect.equality(vim.b[bufnr].hljod_audio_key, nil)
 end
 
+T["explicit detach is sticky; :HljodAttach re-attaches"] = function()
+  vim.cmd("HljodDetach")
+  MiniTest.expect.equality(vim.b[bufnr].hljod_detached, true)
+  MiniTest.expect.equality(hljod.get_session(bufnr), nil)
+  -- Re-enter the buffer: auto-attach must skip while the flag is set.
+  vim.cmd("enew")
+  vim.cmd("buffer " .. bufnr)
+  MiniTest.expect.equality(hljod.get_session(bufnr), nil)
+  -- :HljodAttach re-attaches (clears the flag).
+  vim.cmd("HljodAttach")
+  MiniTest.expect.equality(hljod.get_session(bufnr) ~= nil, true)
+  MiniTest.expect.equality(vim.b[bufnr].hljod_detached, nil)
+end
+
 return T

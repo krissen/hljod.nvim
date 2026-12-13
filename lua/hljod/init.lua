@@ -61,12 +61,14 @@ local function actions_for(bufnr)
       player.stop(bufnr)
     end,
     detach = function()
-      player.detach_buffer(bufnr)
+      player.detach_buffer(bufnr, true)
     end,
   }
 end
 
 local function attach_buffer(bufnr, audio_override)
+  -- An explicit attach (e.g. :HljodAttach) clears the detach flag.
+  vim.b[bufnr].hljod_detached = nil
   local session = player.attach_buffer(bufnr, audio_override)
   if not session then
     return nil
@@ -168,7 +170,7 @@ function M.stop(bufnr)
 end
 
 function M.detach(bufnr)
-  player.detach_buffer(bufnr or vim.api.nvim_get_current_buf())
+  player.detach_buffer(bufnr or vim.api.nvim_get_current_buf(), true)
 end
 
 function M.toggle_pause(bufnr, cb)
@@ -293,7 +295,8 @@ function M.setup(user_config)
       pattern = patterns,
       callback = function(args)
         -- BufEnter fires for every re-entry; attach is idempotent.
-        if not vim.b[args.buf].hljod_audio_key then
+        -- An explicit detach (vim.b.hljod_detached) is durable.
+        if not vim.b[args.buf].hljod_audio_key and not vim.b[args.buf].hljod_detached then
           attach_buffer(args.buf)
         end
       end,

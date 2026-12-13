@@ -621,7 +621,12 @@ local function cleanup_session(session)
   end
 end
 
-function M.detach_buffer(bufnr)
+--- Detach the buffer from its session.
+--- `explicit` marks an explicit user detach (command or key): it
+--- sets the buffer-local vim.b.hljod_detached flag so auto-attach
+--- does not re-attach the buffer; BufWipeout and internal re-attach
+--- detaches do not.
+function M.detach_buffer(bufnr, explicit)
   local session = M.get_session_for_buffer(bufnr)
   if not session or session.bufnr ~= bufnr then
     if vim.api.nvim_buf_is_valid(bufnr) then
@@ -629,6 +634,9 @@ function M.detach_buffer(bufnr)
       vim.b[bufnr].hljod_audio_override = nil
     end
     return
+  end
+  if explicit then
+    vim.b[bufnr].hljod_detached = true
   end
   session.stop_requested = true
   vim.b[bufnr].hljod_audio_override = nil
