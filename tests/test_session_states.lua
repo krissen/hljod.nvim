@@ -184,13 +184,13 @@ local function expect_failure_any(name, fn, allowed)
 end
 
 local function dead_or_stopped_expectation(action_name, default_err)
-  -- Buffer-resolved actions can legitimately see either the session
-  -- object (state dead/stopped) or no session at all (registry cleaned).
+  -- After death or stop the session object still exists (state
+  -- dead/stopped); actions must fail via callback.
   if action_name == "play_from_line" or action_name == "toggle_loop" then
-    return { NOT_RUNNING, "no session" }
+    return { NOT_RUNNING }
   end
   if action_name == "shift_loop" then
-    return { "loop off", NOT_RUNNING, "no session" }
+    return { "loop off", NOT_RUNNING }
   end
   return { default_err }
 end
@@ -449,6 +449,30 @@ T["after mpv death: every action fails via callback, never raises"] = function()
   end, 3000)
   vim.notify = original_notify
   MiniTest.expect.equality(death_notified, true)
+  -- The binding (session, augroup, keymaps) must survive the crash.
+  MiniTest.expect.equality(hljod.get_session(bufnr) ~= nil, true)
+  MiniTest.expect.equality(session.bufnr, bufnr)
+  MiniTest.expect.equality(vim.b[bufnr].hljod_audio_key ~= nil, true)
+  local maps = vim.api.nvim_buf_get_keymap(bufnr, "n")
+  MiniTest.expect.equality(#maps > 0, true)
+  local augroups = vim.api.nvim_get_autocmds({ group = "HljodBuffer" .. bufnr })
+  MiniTest.expect.equality(#augroups > 0, true)
+  -- A save after the crash rewrites the revised srt.
+  local revised_path = fixture_dir .. "/tone_proof.srt"
+  local function read_file(path)
+    local handle = io.open(path, "r")
+    if not handle then
+      return nil
+    end
+    local content = handle:read("*a")
+    handle:close()
+    return content
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "[00:00.00] SPEAKER_00: revised EDITED word" })
+  vim.cmd.write()
+  local after_save = read_file(revised_path)
+  MiniTest.expect.equality(after_save ~= nil, true)
+  MiniTest.expect.equality(after_save:find("revised EDITED word", 1, true) ~= nil, true)
   for _, action in ipairs(actions()) do
     if action[1] ~= "toggle_pause" then
       expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
@@ -457,6 +481,15 @@ T["after mpv death: every action fails via callback, never raises"] = function()
   local follow_ok, follow_result = pcall(player.toggle_follow, bufnr)
   MiniTest.expect.equality(follow_ok, true)
   MiniTest.expect.equality(type(follow_result), "boolean")
+  -- :HljodStart restarts after the crash.
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected"
+    end),
+    true
+  )
 end
 
 T["after stop: every action fails via callback, never raises"] = function()
@@ -525,6 +558,22 @@ T["failed connect: queued actions fail via callback, state dead"] = function()
   end, "mpv exited notification after failed connect")
   vim.notify = original_notify
   MiniTest.expect.equality(exited_notified, true)
+  -- A failed connect/load keeps the binding too, and :HljodStart
+  -- (with the real mpv back on PATH) restarts.
+  MiniTest.expect.equality(hljod.get_session(bufnr) ~= nil, true)
+  MiniTest.expect.equality(session.bufnr, bufnr)
+  MiniTest.expect.equality(vim.b[bufnr].hljod_audio_key ~= nil, true)
+  local maps = vim.api.nvim_buf_get_keymap(bufnr, "n")
+  MiniTest.expect.equality(#maps > 0, true)
+  set_path_mode("real")
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected"
+    end),
+    true
+  )
 end
 
 T["stop of a never-started session leaves a foreign socket alone"] = function()
@@ -601,6 +650,11 @@ T["broken audio file: end-file error notifies once, queue fails, no tracks"] = f
   MiniTest.expect.equality(queued.err, NOT_RUNNING)
   MiniTest.expect.equality(broken_session.state, "dead")
   MiniTest.expect.equality(broken_session.sub_ids, nil)
+  -- The load-failure exit keeps the binding, like a crash.
+  MiniTest.expect.equality(hljod.get_session(broken_buf) ~= nil, true)
+  MiniTest.expect.equality(broken_session.bufnr, broken_buf)
+  MiniTest.expect.equality(vim.b[broken_buf].hljod_audio_key ~= nil, true)
+  MiniTest.expect.equality(#vim.api.nvim_buf_get_keymap(broken_buf, "n") > 0, true)
   vim.cmd("bwipeout! " .. broken_buf)
 end
 

@@ -217,13 +217,17 @@ T["stop keeps binding; detach cleans up resources"] = function()
   assert_resources_clean()
 end
 
-T["mpv death cleans up resources"] = function()
+T["mpv death keeps binding; detach cleans up resources"] = function()
   assert_resources_attached()
   local job = session.job
   vim.fn.jobstop(job)
   wait_until(function()
     return session.job == nil
   end, "mpv died", 10000)
+  -- Unexpected death keeps the binding (like stop with an error).
+  MiniTest.expect.equality(session.bufnr, bufnr)
+  MiniTest.expect.equality(has_autocommands(), true)
+  player.detach_buffer(bufnr)
   assert_resources_clean()
 end
 

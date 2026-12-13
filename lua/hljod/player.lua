@@ -533,12 +533,16 @@ local function finalize_dead_current_process(proc)
     end
     return
   end
-  -- Unexpected death of the current process with no restart/new binding.
-  on_detach(session)
-  session.cleaned = true
-  session.generation = (session.generation or 0) + 1
-  if M.sessions[session.key] == session then
-    M.sessions[session.key] = nil
+  -- Unexpected death of the current process: like a stop with an
+  -- error. A live binding (keymaps, augroup, winbar) and the
+  -- session stay; only a binding-less session is removed from
+  -- the registry.
+  if session.bufnr == nil and not session.cleaned then
+    session.cleaned = true
+    session.generation = (session.generation or 0) + 1
+    if M.sessions[session.key] == session then
+      M.sessions[session.key] = nil
+    end
   end
 end
 
