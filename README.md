@@ -6,6 +6,8 @@ The expected input is a [WhisperX](https://github.com/m-bain/whisperX) diarized 
 
 Design notes: `docs/design.md`. Prior art survey: `docs/prior-art.md`. Requirements: `docs/requirements.md`.
 
+Research survey on proofreading ASR transcripts by listening (tools, interface research, method, data formats): `docs/research.md`.
+
 ## Requirements
 
 - Neovim 0.12 or newer.
