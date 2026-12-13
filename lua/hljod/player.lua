@@ -386,11 +386,9 @@ local function on_process_connect(session)
   session.speed_target_touched = false
   status.update(session)
   M.set_property(session, "speed", choice, function(err)
-    if err then
-      return
+    if err and err ~= NOT_RUNNING_ERR then
+      notify("hljod: could not apply speed: " .. tostring(err), vim.log.levels.WARN)
     end
-    session.speed_cache = choice
-    status.update(session)
   end)
 end
 

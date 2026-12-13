@@ -166,6 +166,61 @@ T["local speed target survives initial mpv speed read"] = function()
   )
 end
 
+T["connect speed confirmation does not overwrite a newer user choice"] = function()
+  set_path_mode("delay")
+  local pending_speed_cb = nil
+  local orig_set = player.set_property
+  player.set_property = function(s, name, value, cb)
+    if name == "speed" and pending_speed_cb == nil and value == 1.0 then
+      pending_speed_cb = cb
+      return true
+    end
+    return orig_set(s, name, value, cb)
+  end
+
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  wait_until(function()
+    return session.state == "connected"
+  end, "connected after delay", 10000)
+  wait_until(function()
+    return pending_speed_cb ~= nil
+  end, "connect speed confirmation captured", 5000)
+
+  -- User chooses 70% while the connect-time confirmation is still pending.
+  local err = "pending"
+  player.set_speed_percent(bufnr, 70, function(e)
+    err = e
+  end)
+  wait_until(function()
+    return err ~= "pending"
+  end, "user speed 70 set", 5000)
+  MiniTest.expect.equality(err, nil)
+
+  -- Late confirmation for the old default must not overwrite the choice.
+  pending_speed_cb(nil, 1.0)
+  player.set_property = orig_set
+
+  MiniTest.expect.equality(session.speed_choice, 0.7)
+  MiniTest.expect.equality(session.speed_cache, 0.7)
+  local win = nil
+  for _, w in ipairs(vim.fn.win_findbuf(bufnr)) do
+    if vim.api.nvim_win_is_valid(w) then
+      win = w
+      break
+    end
+  end
+  if win then
+    local bar = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
+    MiniTest.expect.equality(bar:find("70%%", 1, false) ~= nil, true)
+  end
+  MiniTest.expect.equality(
+    wait_property(session, "speed", function(v)
+      return math.floor(v * 100 + 0.5) == 70
+    end, "mpv speed 70"),
+    true
+  )
+end
+
 T["speed preset before start does not mutate local state"] = function()
   MiniTest.expect.equality(session.state, "idle")
   local before_cache = session.speed_cache
