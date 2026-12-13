@@ -1,6 +1,6 @@
 # Prior art: transcript proofreading with sound in mpv
 
-There is no existing tool for the described workflow (segment-per-line proofreading files, mpv steered from Neovim, percent speeds, auto-pause, a marker that follows playback). The nearest are `tsv_edl.vim` (Vim, active, mpv-IPC via socat) and `subed` (Emacs, mature, best designed). The Neovim plugins that are explicitly built for transcription are either abandoned (`transcribe.nvim`) or new, unlicensed and of limited use (`transcript-audio-controller`). Recommendation: build a thin Lua plugin over mpv's JSON IPC, with `subed` as design forerunner, and keep the IPC core general enough that a TUI and a web UI can reuse the protocol and the key table. No TUI equivalent exists to reuse.
+There is no existing tool for the described workflow (segment-per-line proofreading files, mpv steered from Neovim, percent speeds, auto-pause, a marker that follows playback in that combination). The nearest are `tsv_edl.vim` (Vim, active, mpv-IPC via socat) and `subed` (Emacs, mature, best designed). The Neovim plugins that are explicitly built for transcription are either abandoned (`transcribe.nvim`) or new, unlicensed and of limited use (`transcript-audio-controller`; cueline follows and edits an SRT against IINA, with no status and no loop). Recommendation: build a thin Lua plugin over mpv's JSON IPC, with `subed` as design forerunner, and keep the IPC core general enough that a TUI and a web UI can reuse the protocol and the key table. No TUI equivalent exists to reuse.
 
 ## 1. Neovim and Vim plugins that steer mpv
 
@@ -20,6 +20,8 @@ There is no existing tool for the described workflow (segment-per-line proofread
 `transcribe.nvim` (README read, and the author's motivation). Can: load a file or URL, pause, speed in steps, seek ±15 s, insert current time, jump to a timestamp on a line or under the marker, and a "sync mode" that keeps playback in step with the marker's line via timestamps. Cannot: percent, auto-pause, a marker that follows playback (sync goes the other way). Technique: Neovim Python-remote-plugin plus python-mpv; requires `:UpdateRemotePlugins`.
 
 `transcript-audio-controller` (README read). Can: a `:Audio` command (load, play, pause, toggle, speed 0–200 %, seek absolute, forward/back in exact 5/10/30 s, time), normal-mode keys under `<leader>a`, notation shortcuts for analysis in insert mode, socket path via `TRANSCRIPT_MPV_SOCKET`. Cannot (explicitly according to README): start mpv, timestamps, marker status updated while playing. Technique: one-shot commands over a Unix socket with `vim.uv`. No license, so the code may not be reused directly; the ideas (one command, socket path via environment variable, notation) are fine to borrow.
+
+cueline (https://github.com/Bajortski/cueline, no license line in the API): Neovim plugin that follows and edits an SRT against IINA and pauses following for 2.5 s on edit; no status and no loop (`docs/research.md` section 2).
 
 GitHub searches on combinations of mpv, vim, neovim, transcribe and subtitle gave no more relevant hits. `AndrewRadev/subtitles.vim`, which `transcribe.nvim` links to, no longer exists (404). Awesome-neovim and dotfyle were not searched in a structured way; the hits above come from GitHub search and web search, so a plugin listed there without GitHub hits on these words can have been missed.
 
@@ -44,7 +46,7 @@ Nothing. GitHub searches on combinations of mpv, vim, neovim, transcribe and sub
 
 ## 4. Web and desktop tools
 
-oTranscribe (https://github.com/oTranscribe/oTranscribe, MIT, 1230 stars, push 2026-08-10). README: Esc = pause, F1 = back, F2 = forward, F3/F4 = speed, Ctrl+J (Cmd on Mac) = insert timestamp. In `player.js`: `skipTime = 1.5`, `speedIncrement = 0.125`, speed limited to 0.5–2. `play()` calls `skip('backwards')` before playback, so oTranscribe also backs up 1.5 s at every restart. That is the only open tool I found with documented rewind-on-resume. The player is HTML5 audio, so no mpv.
+oTranscribe (https://github.com/oTranscribe/oTranscribe, MIT, 1230 stars, push 2026-08-10). README: Esc = pause, F1 = back, F2 = forward, F3/F4 = speed, Ctrl+J (Cmd on Mac) = insert timestamp. In `player.js`: `skipTime = 1.5`, `speedIncrement = 0.125`, speed limited to 0.5–2. `play()` calls `skip('backwards')` before playback, so oTranscribe also backs up 1.5 s at every restart. That is the only open tool I found with documented rewind-on-resume. MAXQDA rewinds 2 s on restart (0–10, settable) and Express Scribe has "Auto Backstep on Stop" in ms; both are proprietary (`docs/research.md` section 2). The player is HTML5 audio, so no mpv.
 
 Transcribe! (Seventh String), the user's previous tool. FAQ read: shortcuts configurable via "press"/"release"-shortcuts; global shortcuts while another program is in focus; fixed restart from a position via LoopRecall; Enter resumes pause (since version 9.20). The FAQ mentions no automatic rewind. What the user lacks in a Neovim version is "global" shortcuts: in Neovim they exist only in normal/insert mode in a terminal, so mappings with Ctrl/Alt in insert mode correspond best.
 
@@ -53,6 +55,13 @@ noScribe (https://github.com/kaixxx/noScribe, GPL-3.0, 2290 stars, push 2026-12-
 Subtitle Edit (https://github.com/SubtitleEdit/subtitleedit, MIT, 15 289 stars, push 2026-12-11). Shortcuts are set in Options → Shortcuts; waveform shortcuts apply only when the waveform has focus. An older shortcut list (4.0.7) contains "Play from just before text", "500 ms back/forward" and "Three seconds back"; "Play next" and "Play selection (repeat)" exist in the grid. These come from search hits, not from the source.
 
 Aegisub (https://github.com/TypesettingTools/Aegisub, fork arch1t3cht/Aegisub). Per the manual one can play 500 ms before the marker's start, 500 ms after its end, first/last 500 ms; older documentation binds them to Q, W, E, D (other lists T instead of D). The waveform can follow the playback marker (auto-scroll). Shortcut bindings are undocumented between sources.
+
+From `docs/research.md` section 2, plus the user tests in section 1:
+- FlowScribe (Apache-2.0, web app): segment-wise confirmation and a low-confidence filter as a to-do list; in the user test 2026-12-12 confirmation is set by hand and the tool moves on to the next segment after an edit.
+- CLAN Walker Controller: walk length, loop number, backspace per loop, pause and speed; almost a finished specification for loop mode.
+- ELAN Transcription Mode: Enter saves and auto-plays the next segment; loop per annotation off by default.
+- OCTRA: validation overview with click-through and a log of user actions.
+- Potato: speakers left- and right-aligned; an annotation tool, not a transcript editor.
 
 ## 5. Recommendation
 
