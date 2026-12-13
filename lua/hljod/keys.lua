@@ -1,0 +1,191 @@
+-- Key table as data: action name -> suffix after the common prefix.
+-- One scheme for Neovide and terminal alike: every action is
+-- `<keys_prefix>` + suffix, normal mode only. The default prefix is
+-- "<localleader>" (Vim's buffer-local mapping prefix); only a prefix
+-- "'" shadows the mark jumps listed in README and design.md in
+-- proofreading buffers.
+local config = require("hljod.config")
+
+local M = {}
+
+-- Buffer-local mapping snapshots live in Lua memory (not vim.b): they may
+-- contain Lua callbacks and are not serializable.
+local snapshots = {}
+
+-- Suffixes after the prefix, all reachable without Shift or Option
+-- on a Swedish Mac keyboard (enforced by test_keys).
+M.suffixes = {
+  play_pause = "<Space>",
+  play_from_line = "<CR>",
+  seek_back_3 = "h",
+  seek_forward_3 = "l",
+  loop_toggle = "b",
+  loop_shift_back = "k",
+  loop_shift_forward = "j",
+  follow_toggle = "f",
+  speed_70 = "7",
+  speed_100 = "0",
+  speed_140 = "8",
+  speed_step_up = "+",
+  speed_step_down = "-",
+  play_from_start = "r",
+  stop = "s",
+  detach = "d",
+  help = ".",
+}
+
+M.descriptions = {
+  play_pause = "play/pause",
+  play_from_line = "play from this line",
+  seek_back_3 = "seek back 3 s",
+  seek_forward_3 = "seek forward 3 s",
+  loop_toggle = "loop on/off",
+  loop_shift_back = "shift loop back",
+  loop_shift_forward = "shift loop forward",
+  follow_toggle = "cursor follow on/off",
+  speed_70 = "speed 70%",
+  speed_100 = "speed 100%",
+  speed_140 = "speed 140%",
+  speed_step_up = "speed +3 percentage points",
+  speed_step_down = "speed -3 percentage points",
+  play_from_start = "play from start",
+  stop = "stop mpv",
+  detach = "detach buffer",
+  help = "show this help",
+}
+
+--- Full lhs table: prefix + suffix, with user overrides from
+--- config.keys (values there are complete lhs strings, or false to
+--- disable an action).
+function M.effective()
+  local prefix = config.current.keys_prefix
+  local effective = {}
+  for action, suffix in pairs(M.suffixes) do
+    effective[action] = prefix .. suffix
+  end
+  for action, lhs in pairs(config.current.keys) do
+    effective[action] = lhs
+  end
+  return effective
+end
+
+local function register_which_key_group(bufnr)
+  local ok, which_key = pcall(require, "which-key")
+  if not ok then
+    return
+  end
+  local spec = { mode = "n", group = "+hljod" }
+  spec[1] = config.current.keys_prefix
+  spec.buffer = bufnr
+  pcall(which_key.add, { spec })
+end
+
+local function key_lhs(lhs)
+  return vim.api.nvim_replace_termcodes(lhs, true, true, true)
+end
+
+local function find_buf_map(bufnr, mode, lhs)
+  local wanted = key_lhs(lhs)
+  for _, m in ipairs(vim.api.nvim_buf_get_keymap(bufnr, mode)) do
+    local mlhs = m.lhsraw or m.lhs or ""
+    if key_lhs(mlhs) == wanted or key_lhs(m.lhs or "") == wanted then
+      return m
+    end
+  end
+  return nil
+end
+
+local function restore_prev(bufnr, item)
+  local prev = item.prev
+  if type(prev) ~= "table" then
+    return
+  end
+  local is_buflocal = prev.buffer == 1 or (type(prev.buffer) == "number" and prev.buffer > 0)
+  if not is_buflocal then
+    return
+  end
+  pcall(vim.api.nvim_buf_set_keymap, bufnr, prev.mode, item.lhs, prev.rhs or "", {
+    noremap = prev.noremap == 1,
+    silent = prev.silent == 1,
+    expr = prev.expr == 1,
+    nowait = prev.nowait == 1,
+    desc = prev.desc,
+    callback = prev.callback,
+    replace_keycodes = prev.replace_keycodes ~= 0,
+  })
+end
+
+--- Apply buffer-local mappings. actions maps action name ->
+--- function(bufnr). Every mapping carries a desc, so which-key (when
+--- the user has it) shows descriptions after the prefix; without
+--- which-key everything works exactly the same.
+--- Saves previous buffer-local mappings so detach can restore them.
+function M.apply(bufnr, actions)
+  if snapshots[bufnr] ~= nil then
+    return true
+  end
+  local effective = M.effective()
+  local plan = {}
+  for action, lhs in pairs(effective) do
+    if type(lhs) == "string" and lhs ~= "" and actions[action] then
+      for _, mode in ipairs(config.current.keys_modes) do
+        plan[#plan + 1] = { action = action, mode = mode, lhs = lhs }
+      end
+    end
+  end
+
+  -- check: snapshot existing mappings before any mutation
+  local saved = {}
+  for _, item in ipairs(plan) do
+    saved[#saved + 1] = {
+      mode = item.mode,
+      lhs = item.lhs,
+      prev = find_buf_map(bufnr, item.mode, item.lhs),
+    }
+  end
+
+  -- do: install mappings; rollback on failure
+  local installed = 0
+  for i, item in ipairs(plan) do
+    local ok, err = pcall(vim.api.nvim_buf_set_keymap, bufnr, item.mode, item.lhs, "", {
+      noremap = true,
+      silent = true,
+      desc = "hljod: " .. (M.descriptions[item.action] or item.action),
+      callback = function()
+        actions[item.action](bufnr)
+      end,
+    })
+    if not ok then
+      for j = installed, 1, -1 do
+        local s = saved[j]
+        pcall(vim.api.nvim_buf_del_keymap, bufnr, s.mode, s.lhs)
+        restore_prev(bufnr, s)
+      end
+      vim.notify("hljod: could not apply keymaps: " .. tostring(err), vim.log.levels.ERROR)
+      return false
+    end
+    installed = i
+  end
+
+  -- write state
+  snapshots[bufnr] = saved
+  register_which_key_group(bufnr)
+  return true
+end
+
+--- Restore buffer-local mappings that existed before apply().
+function M.restore(bufnr)
+  local saved = snapshots[bufnr]
+  if type(saved) ~= "table" then
+    return
+  end
+  snapshots[bufnr] = nil
+  for _, item in ipairs(saved) do
+    pcall(vim.api.nvim_buf_del_keymap, bufnr, item.mode, item.lhs)
+  end
+  for _, item in ipairs(saved) do
+    restore_prev(bufnr, item)
+  end
+end
+
+return M

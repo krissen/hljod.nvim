@@ -1,5 +1,151 @@
 # hljod.nvim
 
-Proofread hljod transcripts in Neovim while listening: mpv plays the recording, the editor controls playback.
+Proofread transcripts in Neovim while listening: mpv plays the recording, the editor controls playback, the current segment is highlighted, and the revised subtitle is regenerated from your buffer every time you save.
 
-Work in progress. Requirements: `docs/krav.sv.md`. Prior art: `docs/prior-art.sv.md`.
+The expected input is a [WhisperX](https://github.com/m-bain/whisperX) diarized subtitle (`<clip>.srt`), the matching audio file, and a proofreading file in the format `[mm:ss.cc] SPEAKER_00: text` (one line per segment). You can create the proofreading file yourself from the transcript. Automatic generation is planned ([#2](https://github.com/krissen/hljod.nvim/issues/2)).
+
+Design notes: `docs/design.md`. Prior art survey: `docs/prior-art.md`. Requirements: `docs/requirements.md`.
+
+## Requirements
+
+- Neovim 0.12 or newer.
+- `mpv` on `PATH` (the plugin is a thin Lua layer over mpv's JSON IPC). mpv is the only required runtime dependency besides Neovim.
+- `ffmpeg` on `PATH` for the editor waveform peaks and for the test suite; without it the waveform band stays empty and everything else keeps working.
+- Optional: `mini.nvim` (only `mini.diff`) for the machine-original overlay in loop mode: see the setup snippet below. Without it, loop mode works without the overlay and you get one notice per session.
+
+The recorded audio is assumed to seek exactly, as measured for CBR mp3 files; variable-bitrate files may seek less precisely.
+
+## Installation
+
+With lazy.nvim:
+
+```lua
+{
+  "krissen/hljod.nvim",
+  config = function()
+    require("hljod").setup({})
+  end,
+}
+```
+
+With Neovim's built-in package manager (`vim.pack`):
+
+```lua
+vim.pack.add({ "https://github.com/krissen/hljod.nvim" })
+require("hljod").setup({})
+```
+
+Optional but recommended for the loop-mode overlay: set up mini.diff with the "do nothing" source, because hljod sets the reference text itself (the machine transcript):
+
+```lua
+{
+  "nvim-mini/mini.nvim",
+  config = function()
+    local diff = require("mini.diff")
+    diff.setup({ source = diff.gen_source.none() })
+  end,
+}
+```
+
+## Usage
+
+Open a proofreading file named `<clip>_proof.txt`. The plugin attaches automatically to buffers matching `*_proof.txt` (configurable via `proof_suffix`), looks for the matching audio file (`.mp3`, `.wav`, `.m4a`, `.flac`) and machine transcript `<clip>.srt` next to it, and writes the revised transcript to `<clip>_proof.srt`. One audio file can be attached to one proofreading buffer at a time. See [Proofreading file format](#proofreading-file-format) for the line format.
+
+### Proofreading file format
+
+Each timestamped line starts a segment: `[mm:ss.cc] SPEAKER_00: text`, with the timestamp as the segment start and the next timestamped line as its end. Two kinds of untimestamped lines belong to the segment above them: a line starting with a recognised speaker label marks a speaker change inside the segment; the text belongs to the new speaker. Recognised means `SPEAKER_00`-style labels, or a label that also appears on a timestamped line in the file, always followed by a space after the colon ("She said: yes" stays plain continuation text). An empty label (`SPEAKER_01:` with no text) is warned about and skipped. A plain line without a label simply continues the segment with the same speaker. Blank lines are ignored. A continuation line before the first timestamped line belongs to no segment: saving warns with its line numbers and leaves it out of the revised subtitle. In the generated srt, a speaker change appears as its own `[SPEAKER_01]: Yes.` line inside the same cue.
+
+Start playback with `:HljodStart`, then proofread by ear: the heard line is highlighted, `play_pause` toggles playback, and pressing the loop key while something sounds wrong seeks back N seconds (default 20), loops M seconds (default 30), puts your cursor on the heard line, and turns on the mini.diff overlay against the machine transcript so corrections compare word by word; press it again to return to continuous listening. Shift the loop span when a passage is checked. Saving the buffer regenerates the revised subtitle and reloads it in mpv. `:HljodStop` stops mpv but keeps the buffer attached (the winbar shows STOPPED and the key bindings remain; `:HljodStart` or play/pause starts playback again). `:HljodDetach` releases the buffer from hljod completely; the release sticks when you re-enter the buffer, and `:HljodAttach` (like `:HljodStart`) re-attaches it.
+
+The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the proofreading buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
+
+Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
+
+## Keys
+
+A common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). The chords work in normal mode (press Esc first). The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard).
+
+| Action | Keys |
+|---|---|
+| Play/pause | `<localleader><Space>` |
+| Play from cursor line | `<localleader><CR>` |
+| Seek -3 s / +3 s (exact) | `<localleader>h` / `<localleader>l` |
+| Speed 70 / 100 / 140 % | `<localleader>7` / `<localleader>0` / `<localleader>8` |
+| Speed ±3 percentage points | `<localleader>+` / `<localleader>-` |
+| Loop on/off | `<localleader>b` |
+| Shift loop span back / forward | `<localleader>k`, `<localleader>j` |
+| Cursor follow on/off | `<localleader>f` |
+| Play from start | `<localleader>r` |
+| Stop mpv | `<localleader>s` |
+| Detach buffer | `<localleader>d` |
+| Help | `<localleader>.` (or `:HljodHelp`) |
+
+Mappings are buffer-local (only on proofreading buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "§" })` selects the section-sign prefix on a Swedish keyboard, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type; without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss` / `STOPPED`), the speed, and a short key reminder.
+
+## Settings
+
+All settings go in `require("hljod").setup({ ... })`; defaults shown:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `proof_suffix` | `"_proof"` | file-name suffix that identifies proofreading files and revised subtitles |
+| `files` | `{ "*_proof.txt" }` | buffer name patterns that auto-attach (derived from `proof_suffix` when not set) |
+| `audio_exts` | `{ ".mp3", ".wav", ".m4a", ".flac" }` | extensions tried for the audio file |
+| `window` | `false` | mpv's own window (showwaves + rendered subtitles) |
+| `waveform_editor` | `true` | editor waveform band above the proofreading buffer |
+| `waveform_rows` | `6` | waveform rows (8 block levels each, 48 by default) |
+| `waveform_span_rows` | `1` | loop-span marker rows (0 hides) |
+| `waveform_time_rows` | `1` | time/position label rows (0 hides) |
+| `waveform_view_seconds` | `120` | visible waveform window length |
+| `waveform_bucket_seconds` | `0.1` | peak bucket size when computing peaks |
+| `waveform_pos_hl` / `waveform_loop_hl` | `"CursorLine"` / `"Visual"` | highlight groups for position and loop span |
+| `hl_group` | `"CursorLine"` | highlight for the currently heard line |
+| `loop_range_hl` | `"HljodLoopLine"` | highlight group for the loop span in the proofreading buffer (defaults to `Visual`) |
+| `loop_mark` | `"sign"` | loop span marking in the proofreading buffer: `"sign"` (gutter only), `"line"`, `"both"` or `"none"`. For `"sign"`, set `signcolumn=yes` (or `yes:2`) so the gutter does not shift text on loop toggle; with `yes:2` the diff sign can also show. |
+| `loop_back_seconds` | `20` | N: seconds back when loop mode engages |
+| `loop_seconds` | `30` | M: loop span length |
+| `loop_shift_seconds` | `nil` (= M) | step for shifting the span |
+| `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime) |
+| `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
+| `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
+| `diff_overlay` | `true` | mini.diff overlay in loop mode (needs mini.diff set up) |
+| `notify` | `true` | short action notifications (speed, loop, seek, follow); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true }`) to disable selectively |
+| `subs_original` | `true` | load the machine srt as mpv's secondary track |
+| `keys_prefix` | `"<localleader>"` | common key prefix for every action |
+| `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
+| `keys_modes` | `{ "n" }` | modes the keys apply in |
+| `mpv_args_extra` | `{}` | extra arguments passed to mpv |
+
+Example: Swedish file naming and key prefix, with a taller waveform band:
+
+```lua
+require("hljod").setup({
+  proof_suffix = "_korr",
+  keys_prefix = "§",
+  waveform_rows = 8,
+  waveform_view_seconds = 180,
+  loop_back_seconds = 15,
+})
+```
+
+## How it works
+
+One persistent `vim.uv` pipe per audio file carries mpv JSON IPC commands, matched by `request_id`; the same connection holds the `time-pos` observation that drives line highlighting, cursor following and waveform redraws. Seeks always use `absolute+exact` / `relative+exact`. The socket lives at a short path under `/tmp` (`/tmp/hljod-<hash>.sock`, required by macOS's 104-byte `sun_path` limit) and is cleaned up on stop. Loop mode is thin logic over mpv's `ab-loop-a`/`ab-loop-b`; speeds are mpv's `speed` property (steps are additive percentage points: 100 → 103 → 106); subtitles are mpv tracks, the revised one regenerated from your buffer on every save and reloaded with `sub-reload`.
+
+## Tests
+
+`make test` runs the mini.test suite (parser units plus real-mpv integration with generated sine fixtures; every case stops its mpv). The suite needs `mpv`, `ffmpeg`, and mini.nvim for mini.test, found via `$HLJOD_MINI_NVIM`, `./deps/mini.nvim` (`make deps/mini.nvim`), or the lazy.nvim path. Lint: `make lint` (stylua, selene, check-public, check-callback-guards, and check-em-dash).
+
+## Prior art
+
+Closest neighbours are `subed` (Emacs; persistent mpv connection with `observe_property`, separate sync directions, and a socket per buffer with connection retries), `tsv_edl.vim` (Vim, GPL; play-from-line territory), `transcribe.nvim` (abandoned), and `transcript-audio-controller` (unlicensed). Transcribe! contributed the key scheme as data. The full survey is in `docs/prior-art.md`.
+
+Ideas borrowed (no code copied; subed, tsv_edl.vim and transcribe.nvim are GPL and transcript-audio-controller has no license): the persistent connection with a single `time-pos` observation, loop margins before/after (back N, loop M), a socket per audio file with connect retries and stale-socket cleanup, percent-based speed keys with ±3 steps as a data table, and play-from-line as the manual sync primitive. Everything mpv already does (ab-loop, speed with pitch correction, showwaves, two subtitle tracks, `sub-reload`) is left to mpv; the plugin writes only what mpv does not do.
+
+## Limitations
+
+Exact seeking is verified for CBR mp3. Typing does not pause playback automatically, and resuming does not rewind. The machine original is visible in the editor in loop mode (mini.diff overlay); with `window = true` mpv also shows it as a secondary subtitle during continuous listening. The waveform in Neovim is the top band; mpv's own window shows the full showwaves display when `window = true`. Waveform peaks are computed once per attach (about 0.7 s per 10 minutes of audio, async).
+
+## License
+
+MIT. See `LICENSE`.

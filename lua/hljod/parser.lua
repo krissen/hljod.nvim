@@ -1,0 +1,341 @@
+-- Pure parsing of proofreading lines: [mm:ss.cc] SPEAKER: text
+local M = {}
+
+--- Normalize external text: strip UTF-8 BOM and normalize CRLF/CR to LF.
+function M.normalize_text(text)
+  text = tostring(text)
+  if text:sub(1, 3) == "\239\187\191" then
+    text = text:sub(4)
+  end
+  text = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+  return text
+end
+
+--- Normalize one line read from external text or a buffer.
+function M.normalize_line(line)
+  line = tostring(line)
+  if line:sub(1, 3) == "\239\187\191" then
+    line = line:sub(4)
+  end
+  -- Strip line-ending CR only; trailing spaces may be syntax (e.g. an
+  -- empty speaker utterance "SPEAKER_00: ") and are trimmed from text
+  -- after parsing.
+  return (line:gsub("\r+$", ""))
+end
+
+--- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
+--- text_col0 is the 0-based byte column where the text part starts.
+function M.parse_line(line)
+  if type(line) ~= "string" then
+    return nil
+  end
+  line = M.normalize_line(line)
+  local minutes, seconds, fraction, rest = line:match("^%[(%d+):(%d+)%.(%d+)%]%s+(.*)$")
+  if not minutes then
+    return nil
+  end
+  local speaker, text = rest:match("^(.-):%s+(.*)$")
+  if not speaker then
+    speaker = ""
+    text = rest
+  end
+  -- Trailing whitespace is not syntax; strip it from the parsed reply.
+  text = text:gsub("[ \t]+$", "")
+  local start = tonumber(minutes) * 60 + tonumber(seconds) + tonumber("0." .. fraction)
+  return {
+    start = start,
+    speaker = speaker,
+    text = text,
+    text_col0 = #line - #text,
+  }
+end
+
+local function known_speakers(lines)
+  local known = {}
+  for _, line in ipairs(lines) do
+    local segment = M.parse_line(line)
+    if segment and segment.speaker ~= "" then
+      known[segment.speaker] = true
+    end
+  end
+  return known
+end
+
+local function speaker_label_of(line, known)
+  local label, text = line:match("^(.-):%s+(.+)$")
+  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
+    return label, text
+  end
+  return nil
+end
+
+local function empty_speaker_label(line, known)
+  local label = line:match("^(.-):%s*$")
+  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
+    return label
+  end
+  return nil
+end
+
+--- Parse buffer lines into segments with 1-based line numbers.
+--- A segment is a timestamped line plus any following continuation
+--- lines: a line starting with a speaker label switches
+--- the speaker inside the segment, a plain line continues it with
+--- the same speaker. Continuations carry parts[] entries
+--- { lnum, speaker, text, text_col0 }; the segment's own speaker/text
+--- fields describe its first line. Blank lines and orphan lines
+--- before the first timestamped line are skipped here (orphans are
+--- reported by unparsed_lines for the D4 warning).
+function M.parse_lines(lines)
+  local known = known_speakers(lines)
+  local segments = {}
+  local current = nil
+  for i, line in ipairs(lines) do
+    local segment = M.parse_line(line)
+    if segment then
+      segment.lnum = i
+      segment.parts = {
+        { lnum = i, speaker = segment.speaker, text = segment.text, text_col0 = segment.text_col0 },
+      }
+      segments[#segments + 1] = segment
+      current = segment
+    elseif current and line:match("%S") then
+      local speaker, text = speaker_label_of(line, known)
+      if speaker then
+        current.parts[#current.parts + 1] = {
+          lnum = i,
+          speaker = speaker,
+          text = text,
+          text_col0 = #line - #text,
+        }
+      elseif not empty_speaker_label(line, known) then
+        -- Empty speaker labels contribute no part (warned via unparsed_lines, H4).
+        current.parts[#current.parts + 1] = {
+          lnum = i,
+          speaker = current.parts[#current.parts].speaker,
+          text = line,
+          text_col0 = 0,
+        }
+      end
+    end
+  end
+  return segments
+end
+
+--- Line numbers worth warning about at save time, with a category
+--- for each: "orphan" (before the first timestamped segment),
+--- "malformed" (timestamp-like but does not parse), "empty"
+--- (empty speaker label). Each entry is { lnum = n, category = c }.
+function M.unparsed_lines(lines)
+  local known = known_speakers(lines)
+  local bad = {}
+  local seen_segment = false
+  for i, line in ipairs(lines) do
+    if M.parse_line(line) then
+      seen_segment = true
+    elseif line:match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known)) then
+      local category = "orphan"
+      if line:match("^%[%d") then
+        category = "malformed"
+      elseif empty_speaker_label(line, known) then
+        category = "empty"
+      end
+      bad[#bad + 1] = { lnum = i, category = category }
+    end
+  end
+  return bad
+end
+
+--- Wording for the unparsed_lines entries, for the save warning.
+--- Each bad line gets a clause that says what actually happened to it:
+--- orphans and empty labels are skipped, malformed timestamps are
+--- kept as continuation text of the previous segment.
+function M.unparsed_warning(bad)
+  local lnums = {}
+  local clauses = {}
+  for _, entry in ipairs(bad) do
+    lnums[#lnums + 1] = entry.lnum
+    if entry.category == "malformed" then
+      clauses[#clauses + 1] = "line "
+        .. entry.lnum
+        .. " looks like a timestamp but does not parse; kept as text of the previous segment, fix the timestamp"
+    elseif entry.category == "empty" then
+      clauses[#clauses + 1] = "line " .. entry.lnum .. " has an empty speaker label; skipped in revised srt"
+    else
+      clauses[#clauses + 1] = "line "
+        .. entry.lnum
+        .. " is an orphan before the first timestamped segment; skipped in revised srt"
+    end
+  end
+  return tostring(#bad)
+    .. " line(s) not parsed as segments (lines "
+    .. table.concat(lnums, ", ")
+    .. "): "
+    .. table.concat(clauses, "; ")
+end
+
+--- Time table sorted by start time; entries keep their buffer line number.
+function M.build_time_table(segments)
+  local entries = {}
+  for _, segment in ipairs(segments) do
+    entries[#entries + 1] = { start = segment.start, lnum = segment.lnum }
+  end
+  table.sort(entries, function(a, b)
+    if a.start ~= b.start then
+      return a.start < b.start
+    end
+    return a.lnum < b.lnum
+  end)
+  return entries
+end
+
+--- Binary search: last entry with start <= time, or nil before the first.
+function M.line_for_time(time_table, time)
+  local lo, hi, found = 1, #time_table, nil
+  while lo <= hi do
+    local mid = math.floor((lo + hi) / 2)
+    local entry = time_table[mid]
+    if entry.start <= time then
+      found = entry
+      lo = mid + 1
+    else
+      hi = mid - 1
+    end
+  end
+  return found
+end
+
+-- SRT generation lives here too (used from step 5 on); keep it pure.
+
+local function format_srt_time(seconds)
+  local total_ms = math.floor(seconds * 1000 + 0.5)
+  local ms = total_ms % 1000
+  local total_s = math.floor(total_ms / 1000)
+  local s = total_s % 60
+  local total_m = math.floor(total_s / 60)
+  local m = total_m % 60
+  local h = math.floor(total_m / 60)
+  return string.format("%02d:%02d:%02d,%03d", h, m, s, ms)
+end
+
+--- Cue text for one segment: speaker runs joined in order, each
+--- rendered as "[SPEAKER_xx]: text" (the hljod srt convention), a
+--- speaker change inside the segment starting a new line in the cue.
+function M.cue_text(segment)
+  local parts = segment.parts or { { speaker = segment.speaker, text = segment.text } }
+  local runs = {}
+  for _, part in ipairs(parts) do
+    local last = runs[#runs]
+    if last and last.speaker == part.speaker then
+      last.text = last.text .. " " .. part.text
+    else
+      runs[#runs + 1] = { speaker = part.speaker, text = part.text }
+    end
+  end
+  local lines = {}
+  for _, run in ipairs(runs) do
+    if run.text ~= "" then
+      if run.speaker ~= "" then
+        lines[#lines + 1] = "[" .. run.speaker .. "]: " .. run.text
+      else
+        lines[#lines + 1] = run.text
+      end
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
+--- Build SRT text from proofreading lines.
+--- Each segment ends where the next segment starts; the last segment ends
+--- at last_end. Returns (text, ok). ok is false when the parseable segment
+--- times are not monotonic, in which case text is nil.
+function M.to_srt(lines, last_end)
+  local segments = M.parse_lines(lines)
+  for i = 2, #segments do
+    if segments[i].start < segments[i - 1].start then
+      return nil, false
+    end
+  end
+  local blocks = {}
+  for i, segment in ipairs(segments) do
+    local end_time = last_end
+    if segments[i + 1] then
+      end_time = segments[i + 1].start
+    end
+    if end_time == nil then
+      end_time = segment.start + 10
+    end
+    local text = M.cue_text(segment)
+    blocks[#blocks + 1] = table.concat({
+      tostring(i),
+      format_srt_time(segment.start) .. " --> " .. format_srt_time(end_time),
+      text,
+      "",
+    }, "\n")
+  end
+  return table.concat(blocks, "\n"), true
+end
+
+--- Rebuild proof-format lines ("[mm:ss.cc] SPEAKER: text") from SRT cues,
+--- for use as the mini.diff reference text. Returns a list of lines.
+function M.srt_to_proof_lines(srt_text)
+  local normalized = M.normalize_text(srt_text)
+  local blocks = {}
+  local current = {}
+  for line in (normalized .. "\n"):gmatch("([^\n]*)\n") do
+    line = M.normalize_line(line)
+    if line == "" then
+      if #current > 0 then
+        blocks[#blocks + 1] = current
+        current = {}
+      end
+    else
+      current[#current + 1] = line
+    end
+  end
+  if #current > 0 then
+    blocks[#blocks + 1] = current
+  end
+
+  local lines = {}
+  for _, block in ipairs(blocks) do
+    local time_idx = nil
+    for i, line in ipairs(block) do
+      if line:find("-->", 1, true) then
+        time_idx = i
+        break
+      end
+    end
+    if time_idx then
+      local h, m, s, ms = block[time_idx]:match("^(%d+):(%d+):(%d+),(%d+)")
+      if h then
+        local total_ms = ((tonumber(h) * 60 + tonumber(m)) * 60 + tonumber(s)) * 1000 + tonumber(ms)
+        local block_start_cs = math.floor((total_ms + 5) / 10)
+        local block_text = {}
+        for i = time_idx + 1, #block do
+          block_text[#block_text + 1] = block[i]
+        end
+        if #block_text > 0 then
+          local text = table.concat(block_text, " ")
+          -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; proofreading lines
+          -- use "SPEAKER_01:". Normalize so overlay reference lines align.
+          local speaker, rest = text:match("^%[(SPEAKER_%d+)%]:(.*)$")
+          if speaker then
+            text = speaker .. ":" .. rest
+          end
+          -- Round to centiseconds with integer arithmetic: a 59.996 s cue
+          -- becomes 6000 cs and lands at [01:00.00], not [00:60.00].
+          -- (The proofreading files stamp the raw float times rounded to cs, so
+          -- this aligns overlay reference lines with the buffer.)
+          local minutes = math.floor(block_start_cs / 6000)
+          local sec_cs = block_start_cs % 6000
+          lines[#lines + 1] =
+            string.format("[%02d:%02d.%02d] %s", minutes, math.floor(sec_cs / 100), sec_cs % 100, text)
+        end
+      end
+    end
+  end
+  return lines
+end
+
+return M

@@ -1,0 +1,17 @@
+clip: "samtal"
+extracted: "2026-12-11"
+script: "manus.tsv"
+audio: "samtal.mp3"
+transcript: "samtal_raw.json"
+srt: "samtal.srt"
+proof: "samtal_proof.txt"
+speech: "Swedish; the fixture speech itself stays Swedish"
+provenance:
+  script: "manus.tsv (what was actually said, speaker<TAB>line; the columns are Klara and Oskar)"
+  synthetic_speech: "macOS say with the voices Klara and Oskar, one file per line, joined with ffmpeg into CBR mp3 (see ../make_samtal.sh)"
+  transcription: "transcribed with KBLab/kb-whisper-large on 2026-12-11, two speakers (samtal_raw.json is committed as-is)"
+  srt_and_proof: "derived from the transcription (samtal.srt is the machine transcript, samtal_proof.txt its segment-per-line form)"
+start_s: 0.091
+end_s: 63.068
+segments: 19
+machine_words: 148

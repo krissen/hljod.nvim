@@ -1,0 +1,1569 @@
+-- mpv process lifecycle and playback commands, one session per audio file.
+local config = require("hljod.config")
+local diff = require("hljod.diff")
+local follow = require("hljod.follow")
+local ipc_module = require("hljod.ipc")
+local parser = require("hljod.parser")
+local paths = require("hljod.paths")
+local status = require("hljod.status")
+local subs = require("hljod.subs")
+local waveform = require("hljod.waveform")
+
+local M = {}
+M.sessions = {}
+
+local OBSERVE_TIME_POS_ID = 1
+
+local function notify(message, level)
+  vim.notify(message, level or vim.log.levels.INFO, { title = "hljod" })
+end
+
+--- Short action notification. The stable opts.id lets
+--- snacks.nvim replace the previous message of the same kind instead
+--- of stacking; plain vim.notify simply ignores the id.
+local function action_notify(kind, message)
+  local setting = config.current.notify
+  if setting == false then
+    return
+  end
+  if type(setting) == "table" and setting[kind] == false then
+    return
+  end
+  vim.notify(message, vim.log.levels.INFO, { title = "hljod", id = "hljod-" .. kind })
+end
+
+local function audio_key(audio_path)
+  return paths.normalize(audio_path) or vim.fn.fnamemodify(audio_path, ":p")
+end
+
+function M.socket_path_for(audio_path)
+  local hash = vim.fn.sha256(audio_key(audio_path)):sub(1, 8)
+  return "/tmp/hljod-" .. hash .. ".sock"
+end
+
+function M.get_session_for_buffer(bufnr)
+  local key = vim.b[bufnr].hljod_audio_key
+  if key then
+    return M.sessions[key]
+  end
+  return nil
+end
+
+local function session_buffer(session)
+  if session and session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
+    return session.bufnr
+  end
+  return nil
+end
+
+local function session_buffers(session)
+  local bufnr = session_buffer(session)
+  if bufnr then
+    return { bufnr }
+  end
+  return {}
+end
+M.session_buffers = session_buffers
+
+--- Guard for async callbacks. Returns false when the callback should stop.
+function M.callback_live(session, proc, bufnr, err)
+  if err ~= nil then
+    return false
+  end
+  if type(session) ~= "table" then
+    return false
+  end
+  if proc ~= nil and session.process ~= proc then
+    return false
+  end
+  if bufnr ~= nil then
+    if not vim.api.nvim_buf_is_valid(bufnr) or session.bufnr ~= bufnr then
+      return false
+    end
+  end
+  if bufnr == nil and proc == nil and session.bufnr == nil then
+    return false
+  end
+  return true
+end
+
+--- Property generations: several kinds of user action write the
+--- same mpv property (play_from_line's unpause and the pause key
+--- both write pause; a play seek and a seek keypress both write
+--- position), so supersession follows the property, not the action
+--- name: the latest user action per property wins. begin_writes
+--- bumps the generation of every property the action will write
+--- and returns a token; each chain step checks writes_live for the
+--- property it is about to write and aborts silently when a newer
+--- user action wrote that property in the meantime. Generations
+--- live on the session, not the process: actions are issued while
+--- connecting (socket probe running, no process yet) and queue;
+--- belonging to the current process is callback_live's job. They
+--- are monotonic per session and never reset (survives process
+--- changes and detach; a stale token can never collide).
+function M.writes_live(session, token, property)
+  return session ~= nil
+    and token ~= nil
+    and token[property] ~= nil
+    and session.property_generation ~= nil
+    and session.property_generation[property] == token[property]
+end
+
+local function begin_writes(session, properties)
+  if session == nil then
+    return nil
+  end
+  session.property_generation = session.property_generation or {}
+  local token = {}
+  for _, property in ipairs(properties) do
+    session.property_generation[property] = (session.property_generation[property] or 0) + 1
+    token[property] = session.property_generation[property]
+  end
+  return token
+end
+
+local function buffer_speed_choice(bufnr)
+  local value = vim.b[bufnr].hljod_speed
+  if type(value) == "number" then
+    return value
+  end
+  return 1.0
+end
+
+local function buffer_follow_choice(bufnr)
+  local value = vim.b[bufnr].hljod_follow
+  if type(value) == "boolean" then
+    return value
+  end
+  return config.current.follow_cursor
+end
+
+function M.buf_state(session, bufnr)
+  if not session then
+    return nil
+  end
+  bufnr = bufnr or session.bufnr
+  if bufnr and session.bufnr == bufnr then
+    return session
+  end
+  return nil
+end
+
+--- Rebuild segments and the time table from a buffer's current lines.
+function M.rebuild_table(session, bufnr)
+  bufnr = bufnr or session.bufnr
+  if not session or session.bufnr ~= bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    return session and session.segments or {}
+  end
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  session.segments = parser.parse_lines(lines)
+  session.time_table = parser.build_time_table(session.segments)
+  session.lines = lines
+  session.ref_lines = nil
+  if session.loop_on then
+    follow.apply_loop_range(session)
+  end
+  -- Rebuilt segments may have gained/lost continuation lines: force
+  -- the current-line marking to be recomputed on the next event (and
+  -- immediately, when a position is already known).
+  session.current_lnum = nil
+  session.marks_dirty = true
+  if session.last_time_pos ~= nil then
+    follow.on_time_pos(session, { move_cursor = false })
+  end
+  return session.segments
+end
+
+-- Central command dispatch: the ONE place that touches session.ipc.
+-- States: "idle" (attached, never started), "connecting" (start/probe/
+-- connect in flight; commands queue FIFO and flush on connect),
+-- "connected", "dead" (mpv died or connect failed), "stopped".
+-- In idle/dead/stopped commands fail via cb with NOT_RUNNING_ERR and a
+-- single notification per state entry, never a Lua error. Every public
+-- playback action in every module goes through dispatch (directly or
+-- via session.send_command), so there are no per-call-site nil checks.
+local NOT_RUNNING_ERR = "mpv is not running"
+
+local function fail_queue(session, err)
+  local queue = session.command_queue
+  session.command_queue = {}
+  for _, item in ipairs(queue) do
+    if item.cb then
+      local cb = item.cb
+      vim.schedule(function()
+        cb(err)
+      end)
+    end
+  end
+end
+
+local function dispatch(session, command, cb)
+  if session.state == "connected" then
+    session.ipc:send(command, cb)
+    return true
+  end
+  if session.state == "connecting" then
+    session.command_queue[#session.command_queue + 1] = { command = command, cb = cb }
+    return true
+  end
+  if not session.not_running_warned and not session.stop_requested then
+    session.not_running_warned = true
+    notify("hljod: mpv is not running (start it with :HljodStart)", vim.log.levels.WARN)
+  end
+  if cb then
+    vim.schedule(function()
+      cb(NOT_RUNNING_ERR)
+    end)
+  end
+  return false
+end
+M.dispatch = dispatch
+M.NOT_RUNNING_ERR = NOT_RUNNING_ERR
+
+local function flush_queue(session)
+  local queue = session.command_queue
+  session.command_queue = {}
+  for _, item in ipairs(queue) do
+    dispatch(session, item.command, item.cb)
+  end
+end
+
+local function set_state(session, state)
+  session.state = state
+  if state == "connected" then
+    session.not_running_warned = false
+    flush_queue(session)
+  elseif state == "dead" or state == "stopped" then
+    fail_queue(session, NOT_RUNNING_ERR)
+  end
+end
+
+local function new_session(layout)
+  local session = {
+    key = audio_key(layout.audio),
+    audio = layout.audio,
+    proof_path = nil,
+    original_srt = layout.original_srt,
+    revised_srt = layout.revised_srt,
+    socket_path = M.socket_path_for(layout.audio),
+    bufnr = nil,
+    segments = {},
+    time_table = {},
+    lines = {},
+    current_lnum = nil,
+    ref_lines = nil,
+    process = nil,
+    job = nil,
+    proc_dead = true,
+    ipc = ipc_module.new(),
+    state = "idle",
+    command_queue = {},
+    property_generation = {},
+    not_running_warned = false,
+    generation = 0,
+    start_generation = 0,
+    duration = nil,
+    last_time_pos = nil,
+    loop_on = false,
+    loop_a = nil,
+    loop_b = nil,
+    follow_cursor = config.current.follow_cursor,
+    speed_cache = 1.0,
+    speed_choice = 1.0,
+    sub_ids = nil,
+    subs_ready = nil,
+    pending_sub_reload = nil,
+  }
+  session.send_command = function(command, cb)
+    return dispatch(session, command, cb)
+  end
+  return session
+end
+
+local function new_process(session, generation, start_generation)
+  return {
+    session = session,
+    generation = generation,
+    start_generation = start_generation,
+    job = nil,
+    ipc = ipc_module.new(),
+    owns_socket = false,
+    stop_requested = false,
+    load_failed = false,
+    load_error_notified = false,
+    connect_error = nil,
+    log_tail = {},
+    speed_target_touched = false,
+    subs_generation = 0,
+    cleaned = false,
+  }
+end
+
+--- Attach a buffer to the session for its derived audio file.
+--- Returns the session, or nil (with a notification) when no audio exists.
+--- An explicit audio override is stored on the buffer and survives
+--- stop/restart; only detach or a new explicit override replaces it.
+function M.attach_buffer(bufnr, audio_override)
+  -- plan (no side effects)
+  local raw_name = vim.api.nvim_buf_get_name(bufnr)
+  local name = paths.normalize(raw_name) or raw_name
+  local explicit = paths.normalize(audio_override)
+  local chosen = explicit or paths.normalize(vim.b[bufnr].hljod_audio_override)
+  local derived = name ~= "" and config.derive_paths(name) or nil
+  if derived and chosen and chosen ~= "" then
+    derived.audio = chosen
+  end
+  local key = (derived and derived.audio) and audio_key(derived.audio) or nil
+  local old_key = vim.b[bufnr].hljod_audio_key
+  local existing = key and M.sessions[key] or nil
+
+  -- validate (no state writes)
+  if name == "" then
+    return nil
+  end
+  if not derived or not derived.audio then
+    notify("no audio file found for " .. vim.fn.fnamemodify(name, ":t"), vim.log.levels.ERROR)
+    return nil
+  end
+  if existing and existing.bufnr and existing.bufnr ~= bufnr and vim.api.nvim_buf_is_valid(existing.bufnr) then
+    local owner = vim.api.nvim_buf_get_name(existing.bufnr)
+    notify(
+      "hljod: audio is already attached to " .. vim.fn.fnamemodify(owner, ":t") .. "; one buffer per audio file",
+      vim.log.levels.WARN
+    )
+    return nil
+  end
+
+  -- commit
+  if old_key and old_key ~= key then
+    M.detach_buffer(bufnr)
+    -- Detach clears the buffer choice; restore the chosen value.
+    if chosen and chosen ~= "" then
+      vim.b[bufnr].hljod_audio_override = chosen
+    end
+  end
+  if explicit then
+    vim.b[bufnr].hljod_audio_override = explicit
+  end
+  local session = M.sessions[key]
+  if not session then
+    session = new_session(derived)
+    M.sessions[key] = session
+  end
+  session.proof_path = name
+  session.original_srt = derived.original_srt
+  session.revised_srt = derived.revised_srt
+  session.bufnr = bufnr
+  vim.b[bufnr].hljod_audio_key = key
+  session.speed_choice = buffer_speed_choice(bufnr)
+  session.speed_cache = session.speed_choice
+  session.follow_cursor = buffer_follow_choice(bufnr)
+  M.rebuild_table(session, bufnr)
+  if config.current.waveform_editor then
+    waveform.ensure_peaks(session)
+  end
+  return session
+end
+
+local function mpv_args(session)
+  local cfg = config.current
+  local args = {
+    "mpv",
+    "--idle=yes",
+    "--pause",
+    "--keep-open=yes",
+    "--input-ipc-server=" .. session.socket_path,
+    "--audio-pitch-correction=yes",
+  }
+  if cfg.window then
+    args[#args + 1] = "--force-window=yes"
+    args[#args + 1] = "--lavfi-complex=[aid1] asplit [t1] [ao] ; [t1] showwaves=s=900x160:mode=cline [vo]"
+  else
+    args[#args + 1] = "--force-window=no"
+    args[#args + 1] = "--no-video"
+  end
+  for _, extra in ipairs(cfg.mpv_args_extra) do
+    args[#args + 1] = extra
+  end
+  args[#args + 1] = session.audio
+  return args
+end
+
+local function on_detach(session)
+  local bufnr = session.bufnr
+  if bufnr then
+    if session.loop_on then
+      diff.set_overlay(session, bufnr, false)
+    end
+    follow.clear_session(session)
+    follow.clear_loop_range(session)
+    pcall(vim.api.nvim_del_augroup_by_name, "HljodBuffer" .. bufnr)
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      pcall(require("hljod.keys").restore, bufnr)
+      if vim.b[bufnr].hljod_audio_key == session.key then
+        vim.b[bufnr].hljod_audio_key = nil
+        vim.b[bufnr].hljod_audio_override = nil
+      end
+    end
+  end
+  waveform.close(session)
+  status.clear(session)
+  session.bufnr = nil
+  session.proof_path = nil
+  session.original_srt = nil
+  session.revised_srt = nil
+  session.segments = {}
+  session.time_table = {}
+  session.lines = {}
+  session.current_lnum = nil
+  session.ref_lines = nil
+  session.duration = nil
+  session.last_time_pos = nil
+  session.loop_on = false
+  session.loop_a = nil
+  session.loop_b = nil
+  session.speed_choice = nil
+  session.speed_cache = nil
+  session.follow_cursor = nil
+  session.sub_ids = nil
+  session.subs_ready = nil
+  session.pending_sub_reload = nil
+end
+
+local function on_process_exit(session)
+  -- Process state: dies with the process and is cleared with its display.
+  session.loop_on = false
+  session.loop_a = nil
+  session.loop_b = nil
+  session.last_time_pos = nil
+  session.duration = nil
+  session.sub_ids = nil
+  session.subs_ready = nil
+  session.pending_sub_reload = nil
+  session.finish_connect = nil
+  session.wave_dirty = true
+  session.speed_cache = session.speed_choice or 1.0
+
+  -- Display tied to process state.
+  local bufnr = session_buffer(session)
+  if bufnr then
+    diff.set_overlay(session, bufnr, false)
+  end
+  follow.clear_session(session)
+  if bufnr then
+    follow.clear_loop_range(session)
+  end
+  waveform.update(session)
+end
+
+local function on_process_connect(session)
+  -- Buffer choice applied on every new process at connect.
+  local proc = session.process
+  local bufnr = session_buffer(session)
+  local choice = bufnr and buffer_speed_choice(bufnr) or (session.speed_choice or 1.0)
+  session.speed_choice = choice
+  session.speed_cache = choice
+  if proc then
+    proc.speed_target_touched = false
+  end
+  status.update(session)
+  M.set_property(session, "speed", choice, function(err)
+    if not M.callback_live(session, proc, bufnr, err) then
+      return
+    end
+  end)
+end
+
+--- The one process-ending transition, used by every teardown path
+--- (process exit, session cleanup, stop): mark the stop request,
+--- move to the terminal state ("stopped" when a stop was requested,
+--- else "dead") from the states that can end, and fail queued
+--- commands. With `clear_fields` the process is gone, so the
+--- session's process fields are cleared too; without it (stop
+--- requested while mpv still exits) the process reference stays
+--- until the exit path finalizes it.
+local function end_process(session, proc, stop_requested, clear_fields)
+  if proc then
+    proc.stop_requested = stop_requested
+  end
+  session.stop_requested = stop_requested
+  if clear_fields then
+    session.process = nil
+    session.job = nil
+    session.ipc = ipc_module.new()
+    session.proc_dead = true
+  end
+  if stop_requested then
+    if session.state == "connecting" or session.state == "connected" or session.state == "idle" then
+      set_state(session, "stopped")
+    end
+  else
+    if session.state == "connecting" or session.state == "connected" then
+      set_state(session, "dead")
+    end
+  end
+  if session.command_queue and #session.command_queue > 0 then
+    fail_queue(session, NOT_RUNNING_ERR)
+  end
+end
+
+local function cleanup_process(proc)
+  if proc.cleaned then
+    return false
+  end
+  proc.cleaned = true
+  local session = proc.session
+  local is_current = session.process == proc
+
+  -- Process resources are owned by proc; close only proc resources.
+  if proc.ipc then
+    proc.ipc:close()
+  end
+  if proc.owns_socket then
+    local owned_by_current = session.process == proc
+    proc.owns_socket = false
+    if owned_by_current then
+      if vim.fn.filereadable(session.socket_path) == 1 or vim.fn.getftype(session.socket_path) ~= "" then
+        pcall(vim.uv.fs_unlink, session.socket_path)
+      end
+    end
+    -- A non-current process must not unlink a socket another process owns.
+  end
+
+  if not is_current then
+    return false
+  end
+
+  -- Current process: clear session process state only.
+  on_process_exit(session)
+  end_process(session, proc, proc.stop_requested, true)
+  status.update(session)
+  return true
+end
+
+local function maybe_restart_after_process(session)
+  if not session.restart_pending then
+    return false
+  end
+  local restart_buf = session.restart_pending and session.bufnr or nil
+  local restart_fn = session.lifecycle_start
+  session.restart_pending = false
+  if restart_buf and vim.api.nvim_buf_is_valid(restart_buf) then
+    if restart_fn then
+      restart_fn(restart_buf)
+    else
+      M.start(restart_buf)
+    end
+    return true
+  end
+  return false
+end
+
+local function finalize_dead_current_process(proc)
+  local session = proc.session
+  local was_current = cleanup_process(proc)
+  if not was_current then
+    return
+  end
+  if maybe_restart_after_process(session) then
+    return
+  end
+  if proc.stop_requested then
+    -- Stopped process exit must never tear down binding (may have been rebound).
+    if session.bufnr == nil and not session.cleaned then
+      session.cleaned = true
+      session.generation = (session.generation or 0) + 1
+      if M.sessions[session.key] == session then
+        M.sessions[session.key] = nil
+      end
+    end
+    return
+  end
+  -- Unexpected death of the current process: like a stop with an
+  -- error. A live binding (keymaps, augroup, winbar) and the
+  -- session stay; only a binding-less session is removed from
+  -- the registry.
+  if session.bufnr == nil and not session.cleaned then
+    session.cleaned = true
+    session.generation = (session.generation or 0) + 1
+    if M.sessions[session.key] == session then
+      M.sessions[session.key] = nil
+    end
+  end
+end
+
+local function cleanup_session(session)
+  local proc = session.process
+  local restart_buf = session.restart_pending and session.bufnr or nil
+  local was_connected = session.state == "connected"
+  local had_process = proc ~= nil and not proc.cleaned
+
+  -- Explicit stop/detach: tear down binding now.
+  on_detach(session)
+
+  if had_process then
+    end_process(session, proc, true, false)
+    if was_connected then
+      proc.ipc:send({ "quit" })
+    end
+    if proc.job then
+      local job = proc.job
+      local ipc = proc.ipc
+      vim.defer_fn(function()
+        if not proc.cleaned then
+          ipc:close()
+        end
+        if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
+          vim.fn.jobstop(job)
+        end
+      end, 100)
+      -- on_exit will finalize process state/removal.
+      return
+    end
+    cleanup_process(proc)
+  end
+
+  if session.cleaned then
+    return
+  end
+  session.cleaned = true
+  session.generation = (session.generation or 0) + 1
+  end_process(session, proc, session.stop_requested, true)
+  local restart_fn = session.lifecycle_start
+  if M.sessions[session.key] == session then
+    M.sessions[session.key] = nil
+  end
+  if session.restart_pending then
+    session.restart_pending = false
+    if restart_buf and vim.api.nvim_buf_is_valid(restart_buf) then
+      if restart_fn then
+        restart_fn(restart_buf)
+      else
+        M.start(restart_buf)
+      end
+    end
+  end
+end
+
+--- Detach the buffer from its session.
+--- `explicit` marks an explicit user detach (command or key): it
+--- sets the buffer-local vim.b.hljod_detached flag so auto-attach
+--- does not re-attach the buffer; BufWipeout and internal re-attach
+--- detaches do not.
+function M.detach_buffer(bufnr, explicit)
+  local session = M.get_session_for_buffer(bufnr)
+  if not session or session.bufnr ~= bufnr then
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      vim.b[bufnr].hljod_audio_key = nil
+      vim.b[bufnr].hljod_audio_override = nil
+    end
+    return
+  end
+  if explicit then
+    vim.b[bufnr].hljod_detached = true
+  end
+  session.stop_requested = true
+  vim.b[bufnr].hljod_audio_override = nil
+  cleanup_session(session)
+end
+
+local function on_time_pos(session, data)
+  if type(data) ~= "number" then
+    -- Transient "unavailable" events arrive around seeks; the last
+    -- known position stands until a real value replaces it (cleanup
+    -- on stop/death clears it). Clearing here lost the heard line.
+    return
+  end
+  if session.state ~= "connecting" and session.state ~= "connected" then
+    return
+  end
+  session.last_time_pos = data
+  follow.on_time_pos(session)
+  waveform.update(session)
+  if session.duration ~= nil and session.finish_connect then
+    session.finish_connect()
+  end
+end
+
+function M.get_property(session, name, cb)
+  return dispatch(session, { "get_property", name }, cb)
+end
+
+function M.set_property(session, name, value, cb)
+  return dispatch(session, { "set_property", name, value }, cb)
+end
+
+local function session_current(session, generation)
+  return session ~= nil
+    and M.sessions[session.key] == session
+    and (generation == nil or session.generation == generation)
+end
+
+local function buffer_owns_session(session, bufnr)
+  return vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].hljod_audio_key == session.key and session.bufnr == bufnr
+end
+
+local function launch(session, generation, start_generation)
+  generation = generation or session.generation
+  start_generation = start_generation or session.start_generation
+  local proc = new_process(session, generation, start_generation)
+  session.process = proc
+  session.ipc = proc.ipc
+  session.job = nil
+  session.stop_requested = false
+  session.proc_dead = false
+
+  local function alive()
+    return M.callback_live(session, proc) and session.start_generation == start_generation
+  end
+  local args = mpv_args(session)
+  set_state(session, "connecting")
+  session.restart_pending = false
+  proc.stop_requested = false
+  session.stop_requested = false
+  proc.job = vim.fn.jobstart(args, {
+    on_stdout = function(_, data)
+      if not M.callback_live(session, proc) then
+        return
+      end
+      for _, line in ipairs(data or {}) do
+        if line ~= "" then
+          proc.log_tail[#proc.log_tail + 1] = line
+          if #proc.log_tail > 50 then
+            table.remove(proc.log_tail, 1)
+          end
+        end
+      end
+    end,
+    on_stderr = function(_, data)
+      if not M.callback_live(session, proc) then
+        return
+      end
+      for _, line in ipairs(data or {}) do
+        if line ~= "" then
+          proc.log_tail[#proc.log_tail + 1] = line
+          if #proc.log_tail > 50 then
+            table.remove(proc.log_tail, 1)
+          end
+        end
+      end
+    end,
+    on_exit = function(_, code)
+      vim.schedule(function()
+        if proc.cleaned then
+          return
+        end
+        if not M.callback_live(session, proc) then
+          -- Stale process: clean only this process's own resources.
+          if proc.ipc then
+            proc.ipc:close()
+          end
+          proc.owns_socket = false
+          proc.cleaned = true
+          return
+        end
+        if not proc.stop_requested and not proc.load_error_notified then
+          local tail_lines = {}
+          for i = math.max(1, #proc.log_tail - 2), #proc.log_tail do
+            tail_lines[#tail_lines + 1] = proc.log_tail[i]
+          end
+          local tail = table.concat(tail_lines, " | ")
+          notify(
+            "hljod: mpv exited (code " .. tostring(code) .. ")" .. (tail ~= "" and ": " .. tail or ""),
+            vim.log.levels.ERROR
+          )
+        end
+        finalize_dead_current_process(proc)
+      end)
+    end,
+  })
+  session.job = proc.job
+  if proc.job > 0 then
+    proc.owns_socket = true
+  end
+  if proc.job <= 0 then
+    proc.cleaned = true
+    end_process(session, proc, false, true)
+    notify("could not start mpv", vim.log.levels.ERROR)
+    return false
+  end
+  local client = proc.ipc
+  session.ipc = client
+  local function fail_load(detail)
+    if not alive() or proc.load_failed then
+      return
+    end
+    proc.load_failed = true
+    local tail_lines = {}
+    for i = math.max(1, #proc.log_tail - 2), #proc.log_tail do
+      tail_lines[#tail_lines + 1] = proc.log_tail[i]
+    end
+    local tail = table.concat(tail_lines, " | ")
+    notify(
+      "hljod: mpv could not load the audio file" .. detail .. (tail ~= "" and (": " .. tail) or ""),
+      vim.log.levels.ERROR
+    )
+    proc.load_error_notified = true
+    set_state(session, "dead")
+    if proc.job then
+      vim.fn.jobstop(proc.job)
+    end
+  end
+  client.on_event = function(event_name, event)
+    if not alive() then
+      return
+    end
+    if event_name == "end-file" and event.reason == "error" and session.state == "connecting" then
+      fail_load(event.file_error and (": " .. tostring(event.file_error)) or "")
+    end
+  end
+  client.on_close = function()
+    if not alive() then
+      return
+    end
+    if session.state == "connecting" or session.state == "connected" then
+      set_state(session, "dead")
+    end
+  end
+  client:connect(session.socket_path, {
+    on_connect = function()
+      if not alive() then
+        return
+      end
+      client:observe(OBSERVE_TIME_POS_ID, "time-pos", function(data)
+        if not alive() then
+          return
+        end
+        on_time_pos(session, data)
+      end)
+      -- The socket can come up before the file is loaded. Fetch the
+      -- duration with retries (direct client send: this fetch is part
+      -- of opening the player queue, so it must not queue behind
+      -- itself), and only then -- once a first numeric time-pos has
+      -- also been observed, or after a generous fallback -- flip to
+      -- "connected" and flush the queue. That keeps seeks issued
+      -- while connecting from hitting a still-loading demuxer.
+      local function finish_connect()
+        if not alive() then
+          return
+        end
+        if proc.load_failed then
+          if session.state == "connecting" then
+            set_state(session, "dead")
+          end
+          return
+        end
+        if session.state ~= "connecting" then
+          return
+        end
+        set_state(session, "connected")
+        on_process_connect(session)
+        subs.load_tracks(session)
+      end
+      session.finish_connect = finish_connect
+      vim.defer_fn(function()
+        if not alive() or session.state ~= "connecting" then
+          return
+        end
+        finish_connect()
+      end, 10000)
+      local duration_attempts = 0
+      local function fetch_duration()
+        if not alive() or session.state ~= "connecting" then
+          return
+        end
+        duration_attempts = duration_attempts + 1
+        client:send({ "get_property", "duration" }, function(err, data)
+          if not alive() then
+            return
+          end
+          if (err or type(data) ~= "number") and duration_attempts < 100 and session.state == "connecting" then
+            -- The end-file event can fire before our client connects;
+            -- idle-active + no duration is the reliable fallback signal.
+            if duration_attempts % 5 == 0 then
+              client:send({ "get_property", "idle-active" }, function(_, idle)
+                if not alive() then
+                  return
+                end
+                if idle == true and session.state == "connecting" then
+                  fail_load(": player idle without a loaded file")
+                end
+              end)
+            end
+            vim.defer_fn(function()
+              if not alive() or session.state ~= "connecting" then
+                return
+              end
+              fetch_duration()
+            end, 100)
+            return
+          end
+          if not err and type(data) == "number" then
+            session.duration = data
+            local target = nil
+            for _, buf in ipairs(session_buffers(session)) do
+              if vim.api.nvim_buf_is_valid(buf) then
+                target = buf
+                break
+              end
+            end
+            if target then
+              subs.write_revised(session, target)
+            end
+            if session.last_time_pos ~= nil then
+              finish_connect()
+            end
+            -- Otherwise on_time_pos completes the connection when
+            -- the first numeric time-pos arrives.
+          else
+            finish_connect()
+          end
+        end)
+      end
+      fetch_duration()
+    end,
+    on_error = function(message)
+      if not alive() then
+        return
+      end
+      set_state(session, "dead")
+      proc.connect_error = message
+      notify(message, vim.log.levels.ERROR)
+      if proc.job then
+        vim.fn.jobstop(proc.job)
+      end
+    end,
+  })
+  return true
+end
+
+--- Start mpv for the session attached to bufnr. Returns true when a start
+--- was initiated (connection completes asynchronously), false on refusal.
+function M.start(bufnr)
+  local session = M.get_session_for_buffer(bufnr) or M.attach_buffer(bufnr)
+  if not session then
+    return false
+  end
+  if session.state == "connecting" then
+    return true
+  end
+  if session.job then
+    if session.state == "stopped" then
+      -- Previous mpv still exiting: start again once it has died
+      -- (cleanup_session honours restart_pending).
+      session.restart_pending = true
+    end
+    return true
+  end
+  if vim.fn.exepath("mpv") == "" then
+    notify("mpv not found on PATH", vim.log.levels.ERROR)
+    return false
+  end
+  if vim.fn.filereadable(session.audio) ~= 1 then
+    set_state(session, "dead")
+    notify("hljod: audio file not found: " .. session.audio, vim.log.levels.ERROR)
+    return false
+  end
+  set_state(session, "connecting")
+  session.start_generation = (session.start_generation or 0) + 1
+  local generation = session.generation
+  local start_generation = session.start_generation
+  local socket_path = session.socket_path
+  ipc_module.probe(socket_path, function(connectable)
+    if not session_current(session, generation) then
+      return
+    end
+    if session.state ~= "connecting" or session.start_generation ~= start_generation then
+      return
+    end
+    if not buffer_owns_session(session, bufnr) then
+      return
+    end
+    if connectable then
+      set_state(session, "dead")
+      notify("mpv socket already in use: " .. socket_path, vim.log.levels.ERROR)
+      return
+    end
+    if vim.fn.getftype(socket_path) ~= "" then
+      vim.uv.fs_unlink(socket_path)
+    end
+    subs.write_revised(session, bufnr)
+    launch(session, generation, start_generation)
+  end)
+  return true
+end
+
+--- Stop mpv for a session (or the session of bufnr when given a number).
+function M.stop(session_or_bufnr)
+  local session = session_or_bufnr
+  if type(session_or_bufnr) == "number" then
+    session = M.get_session_for_buffer(session_or_bufnr)
+  end
+  if not session then
+    return
+  end
+  local proc = session.process
+  if not proc or proc.cleaned then
+    end_process(session, proc, true, true)
+    status.update(session)
+    return
+  end
+  session.restart_pending = false
+  end_process(session, proc, true, false)
+  status.update(session)
+  local was_connected = proc.ipc and proc.ipc.connected
+  if was_connected then
+    proc.ipc:send({ "quit" })
+  end
+  if proc.job then
+    local job = proc.job
+    local ipc = proc.ipc
+    vim.defer_fn(function()
+      if not proc.cleaned then
+        ipc:close()
+      end
+      if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
+        vim.fn.jobstop(job)
+      end
+    end, 100)
+  else
+    finalize_dead_current_process(proc)
+  end
+end
+
+local function require_session(session_or_bufnr)
+  local session = session_or_bufnr
+  if type(session_or_bufnr) == "number" then
+    session = M.get_session_for_buffer(session_or_bufnr)
+  end
+  if not session then
+    notify("hljod: no session for this buffer", vim.log.levels.WARN)
+  end
+  return session
+end
+
+function M.toggle_pause(session_or_bufnr, cb)
+  local bufnr = type(session_or_bufnr) == "number" and session_or_bufnr or nil
+  local session = require_session(session_or_bufnr)
+  if not session then
+    return
+  end
+  begin_writes(session, { "pause" })
+  if session.state == "stopped" or session.state == "dead" then
+    local target = bufnr or session.bufnr
+    if target and vim.api.nvim_buf_is_valid(target) then
+      M.start(target)
+    end
+    if cb then
+      cb(nil)
+    end
+    return
+  end
+  dispatch(session, { "cycle", "pause" }, cb)
+end
+
+function M.set_pause(session_or_bufnr, paused, cb)
+  local session = require_session(session_or_bufnr)
+  if session then
+    begin_writes(session, { "pause" })
+    M.set_property(session, "pause", paused, cb)
+  end
+end
+
+function M.seek_absolute(session_or_bufnr, time, cb)
+  local session = require_session(session_or_bufnr)
+  if session then
+    begin_writes(session, { "position" })
+    dispatch(session, { "seek", time, "absolute+exact" }, cb)
+  end
+end
+
+local function format_delta_seconds(delta)
+  local abs = math.abs(delta)
+  local n
+  if abs == math.floor(abs) then
+    n = string.format("%d", abs)
+  else
+    n = string.format("%.1f", abs)
+  end
+  return (delta > 0 and "+" or "-") .. n .. " s"
+end
+
+function M.seek_relative(session_or_bufnr, delta, cb)
+  local session = require_session(session_or_bufnr)
+  if session then
+    begin_writes(session, { "position" })
+    -- no-state: the seek response callback only notifies; it touches no session state
+    dispatch(session, { "seek", delta, "relative+exact" }, function(err)
+      if not err then
+        action_notify("seek", format_delta_seconds(delta))
+      end
+      if cb then
+        cb(err)
+      end
+    end)
+  end
+end
+
+local function clamp_speed(factor)
+  local cfg = config.current
+  return math.max(cfg.speed_min, math.min(cfg.speed_max, factor))
+end
+
+function M.set_speed(session_or_bufnr, factor, cb)
+  local session = require_session(session_or_bufnr)
+  if not session then
+    return false
+  end
+  begin_writes(session, { "speed" })
+  local clamped = clamp_speed(factor)
+  local next_percent = math.floor(clamped * 100 + 0.5)
+  -- no-state: the speed response callback only notifies; it touches no session state
+  local accepted = M.set_property(session, "speed", clamped, function(err)
+    if not err then
+      action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
+    end
+    if cb then
+      cb(err)
+    end
+  end)
+  if accepted then
+    session.speed_cache = clamped
+    session.speed_choice = clamped
+    if session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
+      vim.b[session.bufnr].hljod_speed = clamped
+    end
+    if session.process then
+      session.process.speed_target_touched = true
+    end
+    status.update(session)
+  end
+  return accepted
+end
+
+function M.set_speed_percent(session_or_bufnr, percent, cb)
+  M.set_speed(session_or_bufnr, percent / 100, cb)
+end
+
+--- Additive percentage-point step (100 -> 103 -> 106).
+function M.speed_step(session_or_bufnr, delta_percent, cb)
+  local session = require_session(session_or_bufnr)
+  if not session then
+    return
+  end
+  begin_writes(session, { "speed" })
+  local cfg = config.current
+  local base = session.speed_choice or session.speed_cache or 1.0
+  local current_percent = math.floor((base * 100) + 0.5)
+  local next_percent = current_percent + delta_percent
+  next_percent =
+    math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
+  local next_speed = next_percent / 100
+  local accepted = M.set_property(session, "speed", next_speed, function(set_err)
+    if not set_err then
+      action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
+    end
+    if cb then
+      cb(set_err)
+    end
+  end)
+  if accepted then
+    session.speed_cache = next_speed
+    session.speed_choice = next_speed
+    if session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
+      vim.b[session.bufnr].hljod_speed = next_speed
+    end
+    if session.process then
+      session.process.speed_target_touched = true
+    end
+    status.update(session)
+  end
+  return accepted
+end
+
+function M.segment_for_line(session, bufnr, lnum)
+  local bstate = M.buf_state(session, bufnr)
+  if not bstate then
+    return nil
+  end
+  for _, segment in ipairs(bstate.segments) do
+    if segment.lnum == lnum then
+      return segment
+    end
+  end
+  return nil
+end
+
+--- Seek to the start of the segment on the cursor line and play.
+function M.play_from_line(bufnr, cb)
+  local session = require_session(bufnr)
+  if not session then
+    if cb then
+      vim.schedule(function()
+        cb("no session")
+      end)
+    end
+    return
+  end
+  -- plan: compute target segment without writing session state
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local segments = parser.parse_lines(lines)
+  local lnum = vim.api.nvim_win_get_cursor(0)[1]
+  local segment = nil
+  for _, seg in ipairs(segments) do
+    if seg.lnum == lnum then
+      segment = seg
+      break
+    end
+  end
+  if not segment then
+    for i = #segments, 1, -1 do
+      if segments[i].lnum <= lnum then
+        segment = segments[i]
+        break
+      end
+    end
+  end
+  -- validate
+  if not segment then
+    notify("hljod: no segment on this line", vim.log.levels.WARN)
+    return
+  end
+  -- commit
+  M.rebuild_table(session, bufnr)
+  local proc = session.process
+  local bound = session.bufnr
+  local token = begin_writes(session, { "position", "pause" })
+  dispatch(session, { "seek", segment.start, "absolute+exact" }, function(err)
+    if not M.callback_live(session, proc, bound, err) or not M.writes_live(session, token, "pause") then
+      if cb then
+        cb(err)
+      end
+      return
+    end
+    M.set_property(session, "pause", false, function(err2)
+      if not M.callback_live(session, proc, bound, err2) or not M.writes_live(session, token, "pause") then
+        if cb then
+          cb(err2)
+        end
+        return
+      end
+      if cb then
+        cb(nil)
+      end
+    end)
+  end)
+end
+
+--- Seek to zero and play.
+function M.play_from_start(session_or_bufnr, cb)
+  local session = require_session(session_or_bufnr)
+  if not session then
+    return
+  end
+  local proc = session.process
+  local bufnr = session_buffer(session)
+  local token = begin_writes(session, { "position", "pause" })
+  dispatch(session, { "seek", 0, "absolute+exact" }, function(err)
+    if not M.callback_live(session, proc, bufnr, err) or not M.writes_live(session, token, "pause") then
+      if cb then
+        cb(err)
+      end
+      return
+    end
+    M.set_property(session, "pause", false, function(err2)
+      if not M.callback_live(session, proc, bufnr, err2) or not M.writes_live(session, token, "pause") then
+        if cb then
+          cb(err2)
+        end
+        return
+      end
+      if cb then
+        cb(nil)
+      end
+    end)
+  end)
+end
+
+local function move_cursor_to_entry(bufnr, session, entry, keep_column)
+  if not entry then
+    return
+  end
+  local segment = M.segment_for_line(session, bufnr, entry.lnum)
+  local col = segment and segment.text_col0 or 0
+  follow.set_cursor(bufnr, entry.lnum, col, keep_column)
+end
+
+local function set_loop_bounds(session, start_t, end_t, cb, token)
+  local proc = session.process
+  local bufnr = session.bufnr
+  local accepted = dispatch(session, { "set_property", "ab-loop-a", start_t }, function(err1)
+    if not M.callback_live(session, proc, bufnr, err1) or not M.writes_live(session, token, "abloop") then
+      if cb then
+        cb(err1)
+      end
+      return
+    end
+    dispatch(session, { "set_property", "ab-loop-b", end_t }, function(err2)
+      if not M.callback_live(session, proc, bufnr, err2) or not M.writes_live(session, token, "abloop") then
+        if cb then
+          cb(err2)
+        end
+        return
+      end
+      if cb then
+        cb(nil)
+      end
+    end)
+  end)
+  return accepted
+end
+
+--- Toggle loop mode (design point c). Entering seeks back N seconds,
+--- loops M seconds, puts the cursor on the heard line and turns the
+--- mini.diff overlay on. Leaving clears the bounds in place and resumes
+--- cursor following if it is enabled. cb(err) optional.
+function M.toggle_loop(bufnr, cb)
+  local session = require_session(bufnr)
+  if not session then
+    if cb then
+      cb("no session")
+    end
+    return
+  end
+  local proc = session.process
+  local bound = session.bufnr
+  local token = begin_writes(session, { "abloop", "position", "pause" })
+  local cfg = config.current
+  M.get_property(session, "time-pos", function(err, data)
+    if not M.callback_live(session, proc, bound, err) or not M.writes_live(session, token, "abloop") then
+      if cb then
+        cb(err)
+      end
+      return
+    end
+    if err or type(data) ~= "number" then
+      notify("hljod: no playback position; loop not engaged", vim.log.levels.WARN)
+      if cb then
+        cb(err or "no position")
+      end
+      return
+    end
+    local pos = data
+
+    local bstate = M.buf_state(session, bufnr)
+    local time_table = bstate and bstate.time_table or {}
+
+    if session.loop_on then
+      local accepted = dispatch(session, { "set_property", "ab-loop-a", "no" })
+      if not accepted then
+        if cb then
+          cb(NOT_RUNNING_ERR)
+        end
+        return
+      end
+      session.loop_on = false
+      session.loop_a = nil
+      session.loop_b = nil
+      dispatch(session, { "set_property", "ab-loop-b", "no" }, function(err2)
+        if not M.callback_live(session, proc, bound, err2) or not M.writes_live(session, token, "abloop") then
+          if cb then
+            cb(err2)
+          end
+          return
+        end
+        diff.set_overlay(session, bufnr, false)
+        follow.clear_loop_range(session)
+        status.update(session)
+        waveform.update(session)
+        if session.follow_cursor and pos ~= nil then
+          local entry = parser.line_for_time(time_table, pos)
+          move_cursor_to_entry(bufnr, session, entry, true)
+        end
+        if not err2 then
+          action_notify("loop", "Loop off")
+        end
+        if cb then
+          cb(err2)
+        end
+      end)
+      return
+    end
+
+    local function proceed(duration)
+      local entry = parser.line_for_time(time_table, pos) or time_table[1]
+      local start_t = math.max(0, pos - cfg.loop_back_seconds)
+      local end_t = start_t + cfg.loop_seconds
+      if duration then
+        end_t = math.min(end_t, duration)
+      end
+      if end_t <= start_t then
+        end_t = start_t + cfg.loop_seconds
+      end
+      local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
+        if not M.callback_live(session, proc, bound, err_bounds) or not M.writes_live(session, token, "position") then
+          if cb then
+            cb(err_bounds)
+          end
+          return
+        end
+        dispatch(session, { "seek", start_t, "absolute+exact" }, function(err_seek)
+          if not M.callback_live(session, proc, bound, err_seek) or not M.writes_live(session, token, "pause") then
+            if cb then
+              cb(err_seek)
+            end
+            return
+          end
+          M.set_property(session, "pause", false, function(err3)
+            if not M.callback_live(session, proc, bound, err3) or not M.writes_live(session, token, "abloop") then
+              if cb then
+                cb(err3)
+              end
+              return
+            end
+            waveform.update(session)
+            if not err3 then
+              action_notify("loop", "Loop " .. status.mmss(start_t) .. "–" .. status.mmss(end_t))
+            end
+            if cb then
+              cb(err3)
+            end
+          end)
+        end)
+      end, token)
+      if not accepted then
+        if cb then
+          cb(NOT_RUNNING_ERR)
+        end
+        return
+      end
+      session.loop_on = true
+      session.loop_a = start_t
+      session.loop_b = end_t
+      follow.apply_loop_range(session)
+      status.update(session)
+      move_cursor_to_entry(bufnr, session, entry, false)
+      diff.set_overlay(session, bufnr, true)
+    end
+
+    if session.duration then
+      proceed(session.duration)
+    else
+      M.get_property(session, "duration", function(err2, duration)
+        if not M.callback_live(session, proc, bound, err2) or not M.writes_live(session, token, "abloop") then
+          if cb then
+            cb(err2)
+          end
+          return
+        end
+        if not err2 and type(duration) == "number" then
+          session.duration = duration
+        end
+        proceed(session.duration)
+      end)
+    end
+  end)
+end
+
+--- Shift the loop span by the configured step (default: loop_seconds).
+--- Only meaningful in loop mode; otherwise a notification and no-op.
+function M.shift_loop(bufnr, direction, cb)
+  local session = require_session(bufnr)
+  if not session then
+    if cb then
+      cb("no session")
+    end
+    return
+  end
+  if not session.loop_on or session.loop_a == nil or session.loop_b == nil then
+    notify("hljod: loop is off (shift ignored)", vim.log.levels.WARN)
+    if cb then
+      cb("loop off")
+    end
+    return
+  end
+  local cfg = config.current
+  local proc = session.process
+  local bound = session.bufnr
+  local token = begin_writes(session, { "abloop", "position", "pause" })
+  local length = session.loop_b - session.loop_a
+  local step = cfg.loop_shift_seconds or cfg.loop_seconds
+  local new_a = session.loop_a + direction * step
+  local max_a = nil
+  if session.duration then
+    max_a = math.max(0, session.duration - length)
+  end
+  new_a = math.max(0, new_a)
+  if max_a then
+    new_a = math.min(new_a, max_a)
+  end
+  local new_b = new_a + length
+  if session.duration then
+    new_b = math.min(new_b, session.duration)
+  end
+  local accepted = set_loop_bounds(session, new_a, new_b, function(err_bounds)
+    if not M.callback_live(session, proc, bound, err_bounds) or not M.writes_live(session, token, "position") then
+      if cb then
+        cb(err_bounds)
+      end
+      return
+    end
+    dispatch(session, { "seek", new_a, "absolute+exact" }, function(err_seek)
+      if not M.callback_live(session, proc, bound, err_seek) or not M.writes_live(session, token, "pause") then
+        if cb then
+          cb(err_seek)
+        end
+        return
+      end
+      M.set_property(session, "pause", false, function(err)
+        if not M.callback_live(session, proc, bound, err) or not M.writes_live(session, token, "abloop") then
+          if cb then
+            cb(err)
+          end
+          return
+        end
+        waveform.update(session)
+        if not err then
+          action_notify("loop", "Loop " .. status.mmss(new_a) .. "–" .. status.mmss(new_b))
+        end
+        if cb then
+          cb(err)
+        end
+      end)
+    end)
+  end, token)
+  if not accepted then
+    return
+  end
+  session.loop_a, session.loop_b = new_a, new_b
+  follow.apply_loop_range(session)
+  status.update(session)
+  local bstate = M.buf_state(session, bufnr)
+  local time_table = bstate and bstate.time_table or {}
+  local entry = parser.line_for_time(time_table, new_a)
+  move_cursor_to_entry(bufnr, session, entry, false)
+end
+
+--- Flip cursor following for a buffer's session. Returns the new state.
+--- Enabling syncs the cursor to the currently heard line immediately.
+function M.toggle_follow(bufnr)
+  local session = require_session(bufnr)
+  if not session then
+    return false
+  end
+  local target = session.bufnr or bufnr
+  session.follow_cursor = not session.follow_cursor
+  if target and vim.api.nvim_buf_is_valid(target) then
+    vim.b[target].hljod_follow = session.follow_cursor
+  end
+  if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
+    local bstate = M.buf_state(session, bufnr)
+    local time_table = bstate and bstate.time_table or {}
+    local entry = parser.line_for_time(time_table, session.last_time_pos)
+    move_cursor_to_entry(bufnr, session, entry, true)
+  end
+  action_notify("follow", session.follow_cursor and "Follow on" or "Follow off")
+  return session.follow_cursor
+end
+
+return M

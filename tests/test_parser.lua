@@ -1,0 +1,451 @@
+local parser = require("hljod.parser")
+
+local T = MiniTest.new_set()
+
+T["parse_line parses timestamp, speaker and text"] = function()
+  local segment = parser.parse_line("[01:23.45] SPEAKER_00: hello: world")
+  MiniTest.expect.equality(segment.start, 83.45)
+  MiniTest.expect.equality(segment.speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segment.text, "hello: world")
+  MiniTest.expect.equality(segment.text_col0, #"[01:23.45] SPEAKER_00: ")
+end
+
+T["parse_line accepts minutes over 59 and three fraction digits"] = function()
+  local segment = parser.parse_line("[75:10.500] SPEAKER_01: late")
+  MiniTest.expect.equality(segment.start, 4510.5)
+  MiniTest.expect.equality(segment.speaker, "SPEAKER_01")
+end
+
+T["parse_line without speaker keeps the whole rest as text"] = function()
+  local segment = parser.parse_line("[00:05.00] just text here")
+  MiniTest.expect.equality(segment.speaker, "")
+  MiniTest.expect.equality(segment.text, "just text here")
+end
+
+T["parse_line rejects non-segment lines"] = function()
+  MiniTest.expect.equality(parser.parse_line(""), nil)
+  MiniTest.expect.equality(parser.parse_line("plain text"), nil)
+  MiniTest.expect.equality(parser.parse_line("[00:05] no fraction"), nil)
+end
+
+T["parse_lines keeps line numbers and skips blanks"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] A: one",
+    "",
+    "not a segment",
+    "[00:10.00] B: two",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(segments[1].lnum, 1)
+  MiniTest.expect.equality(segments[2].lnum, 4)
+end
+
+T["line_for_time covers first, last, between and before-first"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] A: one",
+    "[00:10.00] B: two",
+    "[00:20.00] A: three",
+  })
+  local table_ = parser.build_time_table(segments)
+  MiniTest.expect.equality(parser.line_for_time(table_, 0).lnum, 1)
+  MiniTest.expect.equality(parser.line_for_time(table_, 9.99).lnum, 1)
+  MiniTest.expect.equality(parser.line_for_time(table_, 10).lnum, 2)
+  MiniTest.expect.equality(parser.line_for_time(table_, 19.5).lnum, 2)
+  MiniTest.expect.equality(parser.line_for_time(table_, 999).lnum, 3)
+  MiniTest.expect.equality(parser.line_for_time(table_, -1), nil)
+end
+
+T["build_time_table sorts by start but keeps buffer line numbers"] = function()
+  local segments = parser.parse_lines({
+    "[00:20.00] A: three",
+    "[00:00.00] A: one",
+    "[00:10.00] B: two",
+  })
+  local table_ = parser.build_time_table(segments)
+  MiniTest.expect.equality(parser.line_for_time(table_, 5).lnum, 2)
+  MiniTest.expect.equality(parser.line_for_time(table_, 15).lnum, 3)
+  MiniTest.expect.equality(parser.line_for_time(table_, 25).lnum, 1)
+end
+
+T["srt_to_proof_lines rounds centiseconds without minute overflow"] = function()
+  local lines = parser.srt_to_proof_lines(table.concat({
+    "1",
+    "00:00:59,996 --> 00:01:01,500",
+    "[SPEAKER_00]: hello",
+    "",
+  }, "\n"))
+  MiniTest.expect.equality(lines, { "[01:00.00] SPEAKER_00: hello" })
+end
+
+T["committed speech fixture parses and aligns with its srt"] = function()
+  local proof = vim.fn.readfile("tests/fixtures/samtal/samtal_proof.txt")
+  local segments = parser.parse_lines(proof)
+  MiniTest.expect.equality(#segments, 19)
+  local speakers = {}
+  for _, segment in ipairs(segments) do
+    speakers[segment.speaker] = true
+  end
+  MiniTest.expect.equality(speakers["SPEAKER_00"], true)
+  MiniTest.expect.equality(speakers["SPEAKER_01"], true)
+
+  local srt_file = io.open("tests/fixtures/samtal/samtal.srt", "r")
+  MiniTest.expect.equality(srt_file ~= nil, true)
+  local srt_text = srt_file:read("*a")
+  srt_file:close()
+  local ref_lines = parser.srt_to_proof_lines(srt_text)
+  MiniTest.expect.equality(#ref_lines, 19)
+  local same = 0
+  for i = 1, #proof do
+    if ref_lines[i] == proof[i] then
+      same = same + 1
+    end
+  end
+  -- 18 of 19 lines align exactly; the remaining one differs by a
+  -- single centisecond of rounding in the source timestamps.
+  MiniTest.expect.equality(same, 18)
+end
+
+T["diff reference lines carry proof timestamps (no false changes)"] = function()
+  local diff = require("hljod.diff")
+  local proof = vim.fn.readfile("tests/fixtures/samtal/samtal_proof.txt")
+  local bufnr = 1
+  local session = {
+    original_srt = "tests/fixtures/samtal/samtal.srt",
+    bufnr = bufnr,
+    lines = proof,
+  }
+  local ref_lines = diff.ref_lines(session, bufnr)
+  MiniTest.expect.equality(ref_lines, proof)
+end
+
+T["diff reference pairs close cues in time order"] = function()
+  local diff = require("hljod.diff")
+  local proof = { "[00:10.00] SPEAKER_00: ja", "[00:10.01] SPEAKER_01: nej" }
+  local pristine = vim.deepcopy(proof)
+  local srt_lines = {
+    "1",
+    "00:00:10,005 --> 00:00:10,500",
+    "SPEAKER_00: ja",
+    "",
+    "2",
+    "00:00:10,015 --> 00:00:10,900",
+    "SPEAKER_01: nej",
+    "",
+  }
+  local srt_path = vim.fn.getcwd() .. "/.tmp/n1_pair_close.srt"
+  vim.fn.mkdir(vim.fn.fnamemodify(srt_path, ":h"), "p")
+  vim.fn.writefile(srt_lines, srt_path)
+  local bufnr = 1
+  local session = { original_srt = srt_path, bufnr = bufnr, lines = proof }
+  local ref = diff.ref_lines(session, bufnr)
+  local hunks =
+    vim.diff(table.concat(ref, "\n") .. "\n", table.concat(pristine, "\n") .. "\n", { result_type = "indices" })
+  local changed = 0
+  for _, h in ipairs(hunks) do
+    changed = changed + math.max(h[2], h[4])
+  end
+  MiniTest.expect.equality(changed, 0)
+  os.remove(srt_path)
+end
+
+T["speaker change line continues the segment with a new speaker"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] SPEAKER_00: first part",
+    "SPEAKER_01: Ja.",
+    "[00:05.00] SPEAKER_01: next segment",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(#segments[1].parts, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_01")
+  MiniTest.expect.equality(segments[1].parts[2].text, "Ja.")
+  MiniTest.expect.equality(segments[1].parts[2].lnum, 2)
+end
+
+T["plain continuation lines keep the segment speaker"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] SPEAKER_00: first part",
+    "continues here",
+    "and here too",
+    "[00:05.00] SPEAKER_01: next",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(#segments[1].parts, 3)
+  MiniTest.expect.equality(segments[1].parts[3].speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segments[1].parts[2].text, "continues here")
+end
+
+T["continuation before the first segment is unparsed, blanks are fine"] = function()
+  local lines = {
+    "SPEAKER_01: Ja.",
+    "",
+    "orphan continuation",
+    "[00:00.00] SPEAKER_00: first real segment",
+  }
+  local unparsed = parser.unparsed_lines(lines)
+  MiniTest.expect.equality(#unparsed, 2)
+  MiniTest.expect.equality(unparsed[1].lnum, 1)
+  MiniTest.expect.equality(unparsed[1].category, "orphan")
+  MiniTest.expect.equality(unparsed[2].lnum, 3)
+  MiniTest.expect.equality(unparsed[2].category, "orphan")
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments, 1)
+  MiniTest.expect.equality(#segments[1].parts, 1)
+end
+
+T["unparsed_lines reports each category with its line number"] = function()
+  local lines = {
+    "orphan line",
+    "[00:00.00] SPEAKER_00: first",
+    "[00:01.00] SPEAKER_01: intro",
+    "SPEAKER_01: ",
+    "[00:05,10] SPEAKER_01: typo",
+  }
+  local unparsed = parser.unparsed_lines(lines)
+  MiniTest.expect.equality(#unparsed, 3)
+  MiniTest.expect.equality(unparsed[1].lnum, 1)
+  MiniTest.expect.equality(unparsed[1].category, "orphan")
+  MiniTest.expect.equality(unparsed[2].lnum, 4)
+  MiniTest.expect.equality(unparsed[2].category, "empty")
+  MiniTest.expect.equality(unparsed[3].lnum, 5)
+  MiniTest.expect.equality(unparsed[3].category, "malformed")
+  local warning = parser.unparsed_warning(unparsed)
+  MiniTest.expect.equality(warning:find("line 5 looks like a timestamp but does not parse", 1, true) ~= nil, true)
+  MiniTest.expect.equality(warning:find("kept as text of the previous segment", 1, true) ~= nil, true)
+end
+
+T["overlay reference pairs cues to proofreading lines by time (A1 matrix)"] = function()
+  local diff = require("hljod.diff")
+  local proof = vim.fn.readfile("tests/fixtures/samtal/samtal_proof.txt")
+  local function count_changed(lines)
+    local bufnr = 1
+    local session = { original_srt = "tests/fixtures/samtal/samtal.srt", bufnr = bufnr, lines = lines }
+    local ref = diff.ref_lines(session, bufnr)
+    local hunks =
+      vim.diff(table.concat(ref, "\n") .. "\n", table.concat(lines, "\n") .. "\n", { result_type = "indices" })
+    local changed = 0
+    for _, h in ipairs(hunks) do
+      changed = changed + math.max(h[2], h[4])
+    end
+    return #hunks, changed
+  end
+
+  local nh, nc = count_changed(proof)
+  MiniTest.expect.equality(nh, 0)
+  MiniTest.expect.equality(nc, 0)
+
+  local merged = vim.deepcopy(proof)
+  merged[4] = merged[4] .. " " .. merged[5]:gsub("^%[[^%]]+%]%s+SPEAKER_%d+:%s+", "")
+  table.remove(merged, 5)
+  nh, nc = count_changed(merged)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 2)
+
+  local split = vim.deepcopy(proof)
+  table.insert(split, 3, "[00:02.00] SPEAKER_01: inskjuten rad")
+  nh, nc = count_changed(split)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 1)
+
+  local deleted = vim.deepcopy(proof)
+  table.remove(deleted, 5)
+  nh, nc = count_changed(deleted)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 1)
+
+  local changed_text = vim.deepcopy(proof)
+  changed_text[5] = changed_text[5]:gsub("vikarie", "ersättare")
+  nh, nc = count_changed(changed_text)
+  MiniTest.expect.equality(nh, 1)
+  MiniTest.expect.equality(nc, 1)
+end
+
+T["known speaker labels switch speakers, other colon text does not"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] Klara: hej",
+    "Oskar: Ja.",
+    "Hon sa: ja",
+    "[00:05.00] Oskar: next segment",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "Oskar")
+  MiniTest.expect.equality(segments[1].parts[3].speaker, "Oskar")
+  MiniTest.expect.equality(segments[1].parts[3].text, "Hon sa: ja")
+end
+
+T["speaker label needs a space after the colon and text after it"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_00: first",
+    "SPEAKER_01:Ja.",
+    "SPEAKER_01: ",
+    "[00:05.00] SPEAKER_01: second",
+  }
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments[1].parts, 2)
+  MiniTest.expect.equality(segments[1].parts[2].text, "SPEAKER_01:Ja.")
+  local unparsed = parser.unparsed_lines(lines)
+  MiniTest.expect.equality(#unparsed, 1)
+  MiniTest.expect.equality(unparsed[1].lnum, 3)
+  MiniTest.expect.equality(unparsed[1].category, "empty")
+end
+
+T["speaker labels with å/ä/ö and spaces are recognised when known"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] Åsa: hej",
+    "Örjan: Ja.",
+    "[00:05.00] Örjan: sen",
+  })
+  MiniTest.expect.equality(#segments, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "Örjan")
+  MiniTest.expect.equality(segments[1].parts[2].text, "Ja.")
+
+  local segments2 = parser.parse_lines({
+    "[00:00.00] Klara Berg: hej",
+    "Oskar Lind: Ja.",
+    "[00:05.00] Oskar Lind: sen",
+  })
+  MiniTest.expect.equality(#segments2, 2)
+  MiniTest.expect.equality(segments2[1].parts[2].speaker, "Oskar Lind")
+  MiniTest.expect.equality(segments2[1].parts[2].text, "Ja.")
+end
+
+T["SPEAKER_nn label is recognised even if not seen on a timestamped line"] = function()
+  local segments = parser.parse_lines({
+    "[00:00.00] Klara: hej",
+    "SPEAKER_99: nytt",
+    "[00:05.00] Klara: sen",
+  })
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_99")
+  MiniTest.expect.equality(segments[1].parts[2].text, "nytt")
+end
+
+T["cue_text skips an empty first run instead of breaking the cue"] = function()
+  local text, ok = parser.to_srt({
+    "[00:00.00] SPEAKER_00: ",
+    "SPEAKER_01: Ja.",
+    "[00:05.00] SPEAKER_01: next",
+  }, 10)
+  MiniTest.expect.equality(ok, true)
+  MiniTest.expect.equality(text:find("[SPEAKER_00]:", 1, true), nil)
+  MiniTest.expect.equality(text:find("[SPEAKER_01]: Ja.", 1, true) ~= nil, true)
+end
+
+T["srt_to_proof_lines normalizes line endings and BOM"] = function()
+  local lf = table.concat({
+    "1",
+    "00:00:01,000 --> 00:00:02,000",
+    "[SPEAKER_00]: Hej",
+    "",
+    "2",
+    "00:00:03,500 --> 00:00:04,000",
+    "[SPEAKER_01]: Två",
+    "",
+  }, "\n")
+  local expected = parser.srt_to_proof_lines(lf)
+
+  local variants = {
+    CRLF = lf:gsub("\n", "\r\n"),
+    CR = lf:gsub("\n", "\r"),
+    ["BOM+LF"] = "\239\187\191" .. lf,
+    ["BOM+CRLF"] = "\239\187\191" .. lf:gsub("\n", "\r\n"),
+    trailing_blank_lines = lf .. "\n\n\n",
+    trailing_space_after_cue_number = table.concat({
+      "1 ",
+      "00:00:01,000 --> 00:00:02,000 ",
+      "[SPEAKER_00]: Hej",
+      "",
+      "2\t",
+      "00:00:03,500 --> 00:00:04,000",
+      "[SPEAKER_01]: Två",
+      "",
+    }, "\n"),
+  }
+
+  for name, text in pairs(variants) do
+    local got = parser.srt_to_proof_lines(text)
+    MiniTest.expect.equality(got, expected, { fail_reason = "srt variant " .. name })
+  end
+end
+
+T["parse_line/parse_lines normalizes line endings and BOM for proofreading lines"] = function()
+  local lines_lf = {
+    "[00:00.00] SPEAKER_00: first",
+    "[00:05.00] SPEAKER_01: second",
+  }
+  local expected = parser.parse_lines(lines_lf)
+  MiniTest.expect.equality(#expected, 2)
+
+  local variants = {
+    CRLF = { "[00:00.00] SPEAKER_00: first\r", "[00:05.00] SPEAKER_01: second\r" },
+    CR = { "[00:00.00] SPEAKER_00: first\r", "[00:05.00] SPEAKER_01: second\r" },
+    ["BOM+LF"] = { "\239\187\191[00:00.00] SPEAKER_00: first", "[00:05.00] SPEAKER_01: second" },
+    ["BOM+CRLF"] = { "\239\187\191[00:00.00] SPEAKER_00: first\r", "[00:05.00] SPEAKER_01: second\r" },
+    trailing_blank_lines = { "[00:00.00] SPEAKER_00: first", "[00:05.00] SPEAKER_01: second", "", "" },
+    trailing_space_after_timestamp = { "[00:00.00] SPEAKER_00: first ", "[00:05.00] SPEAKER_01: second\t" },
+  }
+
+  for name, lines in pairs(variants) do
+    local got = parser.parse_lines(lines)
+    MiniTest.expect.equality(#got, #expected, { fail_reason = "proof variant count " .. name })
+    for i, seg in ipairs(expected) do
+      MiniTest.expect.equality(got[i].start, seg.start, { fail_reason = "proof variant start " .. name })
+      MiniTest.expect.equality(got[i].speaker, seg.speaker, { fail_reason = "proof variant speaker " .. name })
+      MiniTest.expect.equality(got[i].text, seg.text, { fail_reason = "proof variant text " .. name })
+    end
+  end
+end
+
+T["srt_to_proof_lines parses blocks without guessing from text content"] = function()
+  local srt = table.concat({
+    "1",
+    "00:00:01,000 --> 00:00:02,000",
+    "2026",
+    "",
+    "00:00:03,000 --> 00:00:04,000",
+    "00:00:05,000",
+    "",
+    "3",
+    "00:00:05,000 --> 00:00:06,000",
+    "line one",
+    "line two",
+    "",
+    "4",
+    "00:00:07,000 --> 00:00:08,000",
+    "",
+    "",
+  }, "\n")
+  local got = parser.srt_to_proof_lines(srt)
+  MiniTest.expect.equality(got, {
+    "[00:01.00] 2026",
+    "[00:03.00] 00:00:05,000",
+    "[00:05.00] line one line two",
+  })
+end
+
+T["parse_line preserves empty speaker utterance (syntax space after colon)"] = function()
+  local cases = {
+    { name = "empty with trailing space", line = "[00:00.00] SPEAKER_00: ", speaker = "SPEAKER_00", text = "" },
+    { name = "empty with CRLF", line = "[00:00.00] SPEAKER_00: \r", speaker = "SPEAKER_00", text = "" },
+    { name = "speaker with text", line = "[00:00.00] SPEAKER_00: hello", speaker = "SPEAKER_00", text = "hello" },
+    { name = "text without speaker", line = "[00:00.00] hello", speaker = "", text = "hello" },
+  }
+  for _, case in ipairs(cases) do
+    local seg = parser.parse_line(case.line)
+    MiniTest.expect.equality(seg ~= nil, true, { fail_reason = case.name })
+    MiniTest.expect.equality(seg.speaker, case.speaker, { fail_reason = case.name })
+    MiniTest.expect.equality(seg.text, case.text, { fail_reason = case.name })
+  end
+
+  -- continuation line after an empty speaker utterance keeps speaker context
+  local lines = {
+    "[00:00.00] SPEAKER_00: ",
+    "fortsatt rad",
+  }
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments, 1)
+  MiniTest.expect.equality(segments[1].speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segments[1].text, "")
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segments[1].parts[2].text, "fortsatt rad")
+end
+
+return T

@@ -1,0 +1,12 @@
+# Patterns that must not appear in tracked files (public repo).
+# Lines: "i:<regex>" = case-insensitive, "s:<regex>" = case-sensitive.
+# Finding codes in parentheses are matched exactly as written.
+i:Kristian
+i:kedar
+i:arbetsledare
+i:Nagelfar
+i:grunt
+i:ORDER[[:space:]#]*[0-9]
+s:\([ADHKN][0-9]+\)
+i:/Users/[^/]+
+i:/home/[^/]+
