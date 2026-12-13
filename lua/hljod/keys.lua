@@ -75,15 +75,36 @@ local function register_which_key_group(bufnr)
   pcall(which_key.add, { spec })
 end
 
+local function key_lhs(lhs)
+  return vim.api.nvim_replace_termcodes(lhs, true, true, true)
+end
+
+local function find_buf_map(bufnr, mode, lhs)
+  local wanted = key_lhs(lhs)
+  for _, m in ipairs(vim.api.nvim_buf_get_keymap(bufnr, mode)) do
+    local mlhs = m.lhsraw or m.lhs or ""
+    if key_lhs(mlhs) == wanted or key_lhs(m.lhs or "") == wanted then
+      return m
+    end
+  end
+  return nil
+end
+
 --- Apply buffer-local mappings. actions maps action name ->
 --- function(bufnr). Every mapping carries a desc, so which-key (when
 --- the user has it) shows descriptions after the prefix; without
 --- which-key everything works exactly the same.
+--- Saves previous buffer-local mappings so detach can restore them.
 function M.apply(bufnr, actions)
+  if type(vim.b[bufnr].hljod_keymaps) == "table" then
+    return
+  end
+  local saved = {}
   local effective = M.effective()
   for action, lhs in pairs(effective) do
     if type(lhs) == "string" and lhs ~= "" and actions[action] then
       for _, mode in ipairs(config.current.keys_modes) do
+        saved[#saved + 1] = { mode = mode, lhs = lhs, prev = find_buf_map(bufnr, mode, lhs) }
         vim.api.nvim_buf_set_keymap(bufnr, mode, lhs, "", {
           noremap = true,
           silent = true,
@@ -95,7 +116,41 @@ function M.apply(bufnr, actions)
       end
     end
   end
+  vim.b[bufnr].hljod_keymaps = saved
   register_which_key_group(bufnr)
+end
+
+--- Restore buffer-local mappings that existed before apply().
+function M.restore(bufnr)
+  local saved = vim.b[bufnr].hljod_keymaps
+  if type(saved) ~= "table" then
+    return
+  end
+  for _, item in ipairs(saved) do
+    pcall(vim.api.nvim_buf_del_keymap, bufnr, item.mode, item.lhs)
+  end
+  for _, item in ipairs(saved) do
+    local prev = item.prev
+    if type(prev) == "table" then
+      local rhs = prev.rhs or ""
+      local opts = {
+        noremap = prev.noremap == 1,
+        silent = prev.silent == 1,
+        expr = prev.expr == 1,
+        nowait = prev.nowait == 1,
+        desc = prev.desc,
+        callback = prev.callback,
+        replace_keycodes = prev.replace_keycodes ~= 0,
+      }
+      -- Only restore buffer-local mappings; a global mapping is already
+      -- visible again after deleting our buffer-local one.
+      local is_buflocal = prev.buffer == 1 or (type(prev.buffer) == "number" and prev.buffer > 0)
+      if is_buflocal then
+        pcall(vim.api.nvim_buf_set_keymap, bufnr, prev.mode, item.lhs, rhs, opts)
+      end
+    end
+  end
+  vim.b[bufnr].hljod_keymaps = nil
 end
 
 return M
