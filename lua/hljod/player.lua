@@ -195,6 +195,13 @@ local function new_session(layout)
     loop_a = nil,
     loop_b = nil,
     follow_cursor = config.current.follow_cursor,
+    speed_cache = 1.0,
+    speed_choice = 1.0,
+    speed_target_touched = false,
+    sub_ids = nil,
+    subs_ready = nil,
+    pending_sub_reload = nil,
+    subs_generation = nil,
     log_tail = {},
   }
   session.send_command = function(command, cb)
@@ -305,16 +312,21 @@ local function mpv_args(session)
   return args
 end
 
-local function cleanup_binding(session)
+local function on_detach(session)
   local bufnr = session.bufnr
   if bufnr then
     if session.loop_on then
       diff.set_overlay(session, bufnr, false)
     end
     follow.clear_session(session)
+    follow.clear_loop_range(session)
     pcall(vim.api.nvim_del_augroup_by_name, "HljodBuffer" .. bufnr)
-    if vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].hljod_audio_key == session.key then
-      vim.b[bufnr].hljod_audio_key = nil
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      pcall(require("hljod.keys").restore, bufnr)
+      if vim.b[bufnr].hljod_audio_key == session.key then
+        vim.b[bufnr].hljod_audio_key = nil
+        vim.b[bufnr].hljod_audio_override = nil
+      end
     end
   end
   waveform.close(session)
@@ -331,6 +343,55 @@ local function cleanup_binding(session)
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
+  session.speed_choice = 1.0
+  session.speed_cache = 1.0
+  session.speed_target_touched = false
+  session.sub_ids = nil
+  session.subs_ready = nil
+  session.pending_sub_reload = nil
+end
+
+local function on_process_exit(session)
+  -- Process state: dies with the process and is cleared with its display.
+  session.loop_on = false
+  session.loop_a = nil
+  session.loop_b = nil
+  session.last_time_pos = nil
+  session.duration = nil
+  session.sub_ids = nil
+  session.subs_ready = nil
+  session.pending_sub_reload = nil
+  session.subs_generation = nil
+  session.speed_target_touched = false
+  session.finish_connect = nil
+  session.wave_dirty = true
+  session.speed_cache = session.speed_choice or 1.0
+
+  -- Display tied to process state.
+  local bufnr = session_buffer(session)
+  if bufnr then
+    diff.set_overlay(session, bufnr, false)
+  end
+  follow.clear_session(session)
+  if bufnr then
+    follow.clear_loop_range(session)
+  end
+  waveform.update(session)
+end
+
+local function on_process_connect(session)
+  -- Buffer choice applied on every new process at connect.
+  local choice = session.speed_choice or session.speed_cache or 1.0
+  session.speed_cache = choice
+  session.speed_target_touched = false
+  status.update(session)
+  M.set_property(session, "speed", choice, function(err)
+    if err then
+      return
+    end
+    session.speed_cache = choice
+    status.update(session)
+  end)
 end
 
 local function cleanup_process(proc)
@@ -370,6 +431,7 @@ local function cleanup_process(proc)
   session.load_error_notified = proc.load_error_notified
   session.log_tail = proc.log_tail
   session.proc_dead = true
+  on_process_exit(session)
   if proc.stop_requested then
     if session.state == "connecting" or session.state == "connected" or session.state == "idle" then
       set_state(session, "stopped")
@@ -425,7 +487,7 @@ local function finalize_dead_current_process(proc)
     return
   end
   -- Unexpected death of the current process with no restart/new binding.
-  cleanup_binding(session)
+  on_detach(session)
   session.cleaned = true
   session.generation = (session.generation or 0) + 1
   if M.sessions[session.key] == session then
@@ -440,7 +502,7 @@ local function cleanup_session(session)
   local had_process = proc ~= nil and not proc.cleaned
 
   -- Explicit stop/detach: tear down binding now.
-  cleanup_binding(session)
+  on_detach(session)
 
   if had_process then
     proc.stop_requested = true
@@ -722,15 +784,7 @@ local function launch(session, generation, start_generation)
           return
         end
         set_state(session, "connected")
-        M.get_property(session, "speed", function(err_speed, data_speed)
-          if not alive() then
-            return
-          end
-          if not err_speed and type(data_speed) == "number" and not session.speed_target_touched then
-            session.speed_cache = data_speed
-          end
-          status.update(session)
-        end)
+        on_process_connect(session)
         subs.load_tracks(session)
       end
       session.finish_connect = finish_connect
@@ -1006,6 +1060,7 @@ function M.set_speed(session_or_bufnr, factor, cb)
   end)
   if accepted then
     session.speed_cache = clamped
+    session.speed_choice = clamped
     session.speed_target_touched = true
     status.update(session)
   end
@@ -1023,7 +1078,8 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
     return
   end
   local cfg = config.current
-  local current_percent = math.floor(((session.speed_cache or 1.0) * 100) + 0.5)
+  local base = session.speed_choice or session.speed_cache or 1.0
+  local current_percent = math.floor((base * 100) + 0.5)
   local next_percent = current_percent + delta_percent
   next_percent =
     math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
@@ -1038,6 +1094,7 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
   end)
   if accepted then
     session.speed_cache = next_speed
+    session.speed_choice = next_speed
     session.speed_target_touched = true
     status.update(session)
   end
