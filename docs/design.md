@@ -23,6 +23,27 @@ Small modules under `lua/hljod/`, each with one testable job outside the Neovim 
 
 Session state (mpv process, IPC connection, time table, loop toggle, follow toggle, duration cache) lives in one table object per audio file, keyed by canonical audio path. Invariant: one session owns exactly one buffer, and one buffer has at most one session (`vim.b.hljod_audio_key` points to the session key). A second korr buffer for the same audio is refused with a notice naming the buffer that already owns that audio; the reason is simple lifecycle (one transcript file per recording, so one owner, one cleanup path). The same korr file shown in two windows is the same buffer and is unaffected. Two different audio clips can still have two mpv instances at the same time.
 
+### Session field ownership
+
+Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transitions reset only their own fields: `on_process_exit` (process ends, binding kept), `on_process_connect` (new process connected), `on_detach` (binding removed).
+
+| Field | Owner | Created/applied | Cleared |
+|---|---|---|---|
+| `key`, `audio`, `original_srt`, `revised_srt`, `socket_path` | session identity / derived | `new_session` / `attach_buffer` | session removed |
+| `bufnr`, `korr_path`, `segments`, `time_table`, `lines`, `ref_lines` | binding | `attach_buffer` / rebuild | `on_detach` |
+| `vim.b[buf].hljod_audio_key` | binding | `attach_buffer` | `on_detach` |
+| `vim.b[buf].hljod_audio_override` | buffer choice | explicit `attach_buffer` | `on_detach` (explicit detach/wipe) |
+| `vim.b[buf].hljod_keymaps` | binding | `keys.apply` | `keys.restore` in `on_detach` |
+| `speed_choice`, `speed_cache` | buffer choice | `new_session` / `set_speed` | `on_detach` (choice persists across stop/restart; applied on connect) |
+| `follow_cursor` | buffer choice | `new_session` / `toggle_follow` | session removed |
+| `loop_on`, `loop_a`, `loop_b` | process state | `toggle_loop` | `on_process_exit` (and loop marks/overlay cleared) |
+| `last_time_pos`, `duration` | process state | mpv events/property | `on_process_exit` |
+| `sub_ids`, `subs_ready`, `pending_sub_reload`, `subs_generation` | process state | `subs.load_tracks/select_tracks` | `on_process_exit` |
+| `speed_target_touched` | process state | `set_speed`/connect | `on_process_exit` / `on_process_connect` |
+| `process`, `job`, `ipc`, `owns_socket`, `proc_dead`, `state`, `command_queue`, `start_generation`, `generation`, `log_tail`, `stop_requested`, `restart_pending`, `load_failed`, `load_error_notified`, `connect_error`, `finish_connect` | process/lifecycle | `launch` / state transitions | process cleanup / `on_process_exit` |
+| winbar, autocommands, waveform band/window, keymaps | binding resources | attach (`init.attach_buffer`, `status.apply_win`, `waveform.open`, `keys.apply`) | `on_detach` |
+| current-line mark, loop range marks, diff overlay, waveform position marker | process-state display | time-pos/loop toggles | `on_process_exit` (and `on_detach`)
+
 Attachment happens in `setup()` via `BufReadPost` (and `BufEnter` as a safety net) for buffers matching `config.files` (default `*_korr.txt`), plus the explicit command `:HljodAttach [audio]` for files that break the pattern. Korr files are plain `.txt` that the plugin must not steal globally.
 
 Filename derivation, in the same directory as the korr file: `<clip>_korr.txt` gives the stem `<clip>`; the audio file is searched in order among `config.audio_exts` (default `{ ".mp3", ".wav", ".m4a", ".flac" }`) and the first existing file wins; the original subtitle is `<clip>.srt` and the revised one is `<clip>_korr.srt` next to the korr file. If no audio file is found the plugin reports it with `vim.notify` and does not start mpv.
