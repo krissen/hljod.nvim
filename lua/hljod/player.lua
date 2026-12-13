@@ -144,7 +144,7 @@ end
 -- connect in flight; commands queue FIFO and flush on connect),
 -- "connected", "dead" (mpv died or connect failed), "stopped".
 -- In idle/dead/stopped commands fail via cb with NOT_RUNNING_ERR and a
--- single notification per state entry — never a Lua error. Every public
+-- single notification per state entry, never a Lua error. Every public
 -- playback action in every module goes through dispatch (directly or
 -- via session.send_command), so there are no per-call-site nil checks.
 local NOT_RUNNING_ERR = "mpv is not running"
@@ -764,7 +764,7 @@ local function launch(session, generation, start_generation)
     end
     local tail = table.concat(tail_lines, " | ")
     notify(
-      "hljod: mpv could not load the audio file" .. detail .. (tail ~= "" and (" — " .. tail) or ""),
+      "hljod: mpv could not load the audio file" .. detail .. (tail ~= "" and (": " .. tail) or ""),
       vim.log.levels.ERROR
     )
     proc.load_error_notified = true

@@ -27,7 +27,7 @@ local ACTIONS = {
 function M.lines()
   local effective = keys.effective()
   local lines = {
-    "hljod — proofread with mpv",
+    "hljod: proofread with mpv",
     "",
     "Prefix: " .. config.current.keys_prefix .. "  (normal mode, proofreading buffers only)",
     "",

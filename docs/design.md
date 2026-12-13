@@ -25,7 +25,7 @@ Session state (mpv process, IPC connection, time table, loop toggle, follow togg
 
 ### Session field ownership
 
-Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transitions reset only their own fields: `on_process_exit` (process ends, binding kept), `on_process_connect` (new process connected), `on_detach` (binding removed). Ending a process — the terminal stopped/dead state, the failed queue and the cleared process fields — goes through the one `end_process` helper in every teardown path (process exit, session cleanup, stop); process-owned fields live on the proc object (`session.process`), not as session mirrors.
+Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transitions reset only their own fields: `on_process_exit` (process ends, binding kept), `on_process_connect` (new process connected), `on_detach` (binding removed). Ending a process (the terminal stopped/dead state, the failed queue and the cleared process fields) goes through the one `end_process` helper in every teardown path (process exit, session cleanup, stop); process-owned fields live on the proc object (`session.process`), not as session mirrors.
 
 | Field | Owner | Created/applied | Cleared |
 |---|---|---|---|
@@ -64,7 +64,7 @@ Receiving: the libuv read callback buffers raw bytes in a string, splits on `\n`
 
 Connection at start: `player.lua` starts the mpv process and `ipc.lua` tries to connect with backoff (delays 0, 50, 100, 200, 400, 800, 800, 800, 1000, 1000, 1500, 1500 ms, about 8 s in total) while commands issued in the meantime are queued FIFO and flushed on connect.
 
-Errors and a dead connection: an mpv reply with `error != "success"` goes to the callback's error branch (for example `get_property time-pos` before file start is `nil`, not fatal); on EOF/error on the pipe, queued and pending commands fail with "connection closed", the pipe is closed and the session is marked dead — the close handler only sets the state (no message, no socket removal). The socket file is removed in process cleanup (`cleanup_process`, once the owning process has exited and is still current) or as a leftover at the next start probe; the "mpv exited" message comes from the process exit handler. No automatic reconnect; restart happens with `:HljodStart`.
+Errors and a dead connection: an mpv reply with `error != "success"` goes to the callback's error branch (for example `get_property time-pos` before file start is `nil`, not fatal); on EOF/error on the pipe, queued and pending commands fail with "connection closed", the pipe is closed and the session is marked dead: the close handler only sets the state (no message, no socket removal). The socket file is removed in process cleanup (`cleanup_process`, once the owning process has exited and is still current) or as a leftover at the next start probe; the "mpv exited" message comes from the process exit handler. No automatic reconnect; restart happens with `:HljodStart`.
 
 Socket path: `/tmp/hljod-<8 hex of sha256 of canonical audio path>.sock`, short enough that macOS `sun_path` (104 bytes) is never a problem.
 
