@@ -65,6 +65,28 @@ local function session_buffers(session)
 end
 M.session_buffers = session_buffers
 
+--- Guard for async callbacks. Returns false when the callback should stop.
+function M.callback_live(session, proc, bufnr, err)
+  if err ~= nil then
+    return false
+  end
+  if type(session) ~= "table" then
+    return false
+  end
+  if proc ~= nil and session.process ~= proc then
+    return false
+  end
+  if bufnr ~= nil then
+    if not vim.api.nvim_buf_is_valid(bufnr) or session.bufnr ~= bufnr then
+      return false
+    end
+  end
+  if bufnr == nil and proc == nil and session.bufnr == nil then
+    return false
+  end
+  return true
+end
+
 local function buffer_speed_choice(bufnr)
   local value = vim.b[bufnr].hljod_speed
   if type(value) == "number" then
@@ -405,6 +427,7 @@ end
 
 local function on_process_connect(session)
   -- Buffer choice applied on every new process at connect.
+  local proc = session.process
   local bufnr = session_buffer(session)
   local choice = bufnr and buffer_speed_choice(bufnr) or (session.speed_choice or 1.0)
   session.speed_choice = choice
@@ -412,8 +435,8 @@ local function on_process_connect(session)
   session.speed_target_touched = false
   status.update(session)
   M.set_property(session, "speed", choice, function(err)
-    if err and err ~= NOT_RUNNING_ERR then
-      notify("hljod: could not apply speed: " .. tostring(err), vim.log.levels.WARN)
+    if not M.callback_live(session, proc, bufnr, err) then
+      return
     end
   end)
 end
@@ -659,7 +682,7 @@ local function launch(session, generation, start_generation)
   session.proc_dead = false
 
   local function alive()
-    return session.process == proc and session.start_generation == start_generation
+    return M.callback_live(session, proc) and session.start_generation == start_generation
   end
   local args = mpv_args(session)
   set_state(session, "connecting")
@@ -668,7 +691,7 @@ local function launch(session, generation, start_generation)
   session.stop_requested = false
   proc.job = vim.fn.jobstart(args, {
     on_stdout = function(_, data)
-      if session.process ~= proc then
+      if not M.callback_live(session, proc) then
         return
       end
       for _, line in ipairs(data or {}) do
@@ -681,7 +704,7 @@ local function launch(session, generation, start_generation)
       end
     end,
     on_stderr = function(_, data)
-      if session.process ~= proc then
+      if not M.callback_live(session, proc) then
         return
       end
       for _, line in ipairs(data or {}) do
@@ -698,7 +721,7 @@ local function launch(session, generation, start_generation)
         if proc.cleaned then
           return
         end
-        if session.process ~= proc then
+        if not M.callback_live(session, proc) then
           -- Stale process: clean only this process's own resources.
           if proc.ipc then
             proc.ipc:close()
@@ -1181,12 +1204,26 @@ function M.play_from_line(bufnr, cb)
   end
   -- commit
   M.rebuild_table(session, bufnr)
+  local proc = session.process
+  local bound = session.bufnr
   dispatch(session, { "seek", segment.start, "absolute+exact" }, function(err)
-    if not err then
-      M.set_property(session, "pause", false, cb)
-    elseif cb then
-      cb(err)
+    if not M.callback_live(session, proc, bound, err) then
+      if cb then
+        cb(err)
+      end
+      return
     end
+    M.set_property(session, "pause", false, function(err2)
+      if not M.callback_live(session, proc, bound, err2) then
+        if cb then
+          cb(err2)
+        end
+        return
+      end
+      if cb then
+        cb(nil)
+      end
+    end)
   end)
 end
 
@@ -1196,12 +1233,26 @@ function M.play_from_start(session_or_bufnr, cb)
   if not session then
     return
   end
+  local proc = session.process
+  local bufnr = session_buffer(session)
   dispatch(session, { "seek", 0, "absolute+exact" }, function(err)
-    if not err then
-      M.set_property(session, "pause", false, cb)
-    elseif cb then
-      cb(err)
+    if not M.callback_live(session, proc, bufnr, err) then
+      if cb then
+        cb(err)
+      end
+      return
     end
+    M.set_property(session, "pause", false, function(err2)
+      if not M.callback_live(session, proc, bufnr, err2) then
+        if cb then
+          cb(err2)
+        end
+        return
+      end
+      if cb then
+        cb(nil)
+      end
+    end)
   end)
 end
 
@@ -1215,10 +1266,24 @@ local function move_cursor_to_entry(bufnr, session, entry, keep_column)
 end
 
 local function set_loop_bounds(session, start_t, end_t, cb)
+  local proc = session.process
+  local bufnr = session.bufnr
   local accepted = dispatch(session, { "set_property", "ab-loop-a", start_t }, function(err1)
-    dispatch(session, { "set_property", "ab-loop-b", end_t }, function(err2)
+    if not M.callback_live(session, proc, bufnr, err1) then
       if cb then
-        cb(err2 or err1)
+        cb(err1)
+      end
+      return
+    end
+    dispatch(session, { "set_property", "ab-loop-b", end_t }, function(err2)
+      if not M.callback_live(session, proc, bufnr, err2) then
+        if cb then
+          cb(err2)
+        end
+        return
+      end
+      if cb then
+        cb(nil)
       end
     end)
   end)

@@ -499,8 +499,10 @@ function M.ensure_peaks(session)
     return
   end
   session.peaks_started = true
+  local player = require("hljod.player")
+  local bufnr = session.bufnr
   M.compute_peaks(session.audio, function(peaks, peak_max, err)
-    if (session.state == "stopped" or session.state == "dead") and not session.bufnr then
+    if not player.callback_live(session, nil, bufnr) then
       return
     end
     if err then

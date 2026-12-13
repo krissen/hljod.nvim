@@ -91,6 +91,9 @@ function M.on_buf_write(session, bufnr)
   if not session then
     return
   end
+  local player = require("hljod.player")
+  local proc = session.process
+  local bound = session.bufnr
   if not M.write_revised(session, bufnr) then
     return
   end
@@ -101,12 +104,11 @@ function M.on_buf_write(session, bufnr)
   end
   session.pending_sub_reload = nil
   session.send_command({ "sub-reload" }, function(err)
-    if err and err ~= "mpv is not running" then
-      notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
+    if not player.callback_live(session, proc, bound, err) then
       return
     end
     -- sub-reload can re-add the track with a new id; reselect by filename.
-    M.select_tracks(session)
+    M.select_tracks(session, nil, proc, bound)
   end)
 end
 
@@ -116,22 +118,31 @@ end
 
 --- Select the revised and original subtitle tracks by track-list id.
 --- (sub-add with "auto" alone selects nothing in mpv 0.42 headless.)
-function M.select_tracks(session, done)
+function M.select_tracks(session, done, proc, bufnr)
+  local player = require("hljod.player")
+  proc = proc or session.process
+  bufnr = bufnr or session.bufnr
+  local function live(err)
+    return player.callback_live(session, proc, bufnr, err)
+  end
   local send = function(command, cb)
     session.send_command(command, cb)
   end
   local attempts = 0
   local function drain_pending_reload(finish)
+    if not live() then
+      return
+    end
     session.subs_ready = session.sub_ids and session.sub_ids.revised ~= nil
     local pending = session.pending_sub_reload
     session.pending_sub_reload = nil
     if pending and session.subs_ready and (session.state == "connecting" or session.state == "connected") then
       session.send_command({ "sub-reload" }, function(err)
-        if err and err ~= "mpv is not running" then
-          notify("hljod: sub-reload failed: " .. tostring(err), vim.log.levels.WARN)
+        if not live(err) then
+          return
         end
         -- sub-reload can re-add the track with a new id; reselect by filename.
-        M.select_tracks(session, finish)
+        M.select_tracks(session, finish, proc, bufnr)
       end)
     else
       if session.subs_ready then
@@ -141,28 +152,33 @@ function M.select_tracks(session, done)
     end
   end
   local function try_select()
+    if not live() then
+      return
+    end
     if session.state ~= "connecting" and session.state ~= "connected" then
-      if done then
-        done()
-      end
       return
     end
     attempts = attempts + 1
     send({ "get_property", "track-list" }, function(err, tracks)
+      if not live() then
+        return
+      end
       if session.state ~= "connecting" and session.state ~= "connected" then
-        if done then
-          done()
-        end
+        return
+      end
+      local revised_srt = session.revised_srt
+      local original_srt = session.original_srt
+      if not revised_srt then
         return
       end
       local revised_id, original_id = nil, nil
-      if not err and type(tracks) == "table" then
+      if err == nil and type(tracks) == "table" then
         for _, track in ipairs(tracks) do
           if track.type == "sub" and track["external-filename"] then
             local path = canonical(track["external-filename"])
-            if path == canonical(session.revised_srt) then
+            if path == canonical(revised_srt) then
               revised_id = track.id
-            elseif path == canonical(session.original_srt) then
+            elseif original_srt and path == canonical(original_srt) then
               original_id = track.id
             end
           end
@@ -170,22 +186,24 @@ function M.select_tracks(session, done)
       end
       if err == "connection closed" or err == "mpv is not running" then
         session.sub_ids = { revised = revised_id, original = original_id }
-        if done then
-          done()
-        end
         return
       end
-      local want_original = config.current.subs_original and vim.fn.filereadable(session.original_srt) == 1
+      local want_original = config.current.subs_original and original_srt and vim.fn.filereadable(original_srt) == 1
       if (not revised_id or (want_original and not original_id)) and attempts < 30 then
         -- Re-issue sub-add for the missing track(s): a sub-add that
         -- raced the file load can be dropped by mpv without a trace.
         if not revised_id then
-          send({ "sub-add", session.revised_srt, "auto" })
+          send({ "sub-add", revised_srt, "auto" })
         end
-        if want_original and not original_id then
-          send({ "sub-add", session.original_srt, "auto" })
+        if want_original and not original_id and original_srt then
+          send({ "sub-add", original_srt, "auto" })
         end
-        vim.defer_fn(try_select, 100)
+        vim.defer_fn(function()
+          if not live() then
+            return
+          end
+          try_select()
+        end, 100)
         return
       end
       session.sub_ids = { revised = revised_id, original = original_id }
@@ -204,13 +222,21 @@ function M.select_tracks(session, done)
         end
         return
       end
-      send({ "set_property", "sid", revised_id }, function()
+      send({ "set_property", "sid", revised_id }, function(err_set_sid)
+        if not live(err_set_sid) then
+          return
+        end
         if session.state ~= "connecting" and session.state ~= "connected" then
           finish()
           return
         end
         if original_id then
-          send({ "set_property", "secondary-sid", original_id }, finish)
+          send({ "set_property", "secondary-sid", original_id }, function(err2)
+            if not live(err2) then
+              return
+            end
+            finish()
+          end)
         else
           finish()
         end
@@ -222,16 +248,26 @@ end
 
 --- Load revised (and optionally original) subtitles and select them.
 function M.load_tracks(session, done)
+  local player = require("hljod.player")
+  local proc = session.process
+  local bufnr = session.bufnr
   local send = function(command, cb)
     session.send_command(command, cb)
   end
-  send({ "sub-add", session.revised_srt, "auto" }, function()
-    if config.current.subs_original and vim.fn.filereadable(session.original_srt) == 1 then
-      send({ "sub-add", session.original_srt, "auto" }, function()
-        M.select_tracks(session, done)
+  send({ "sub-add", session.revised_srt, "auto" }, function(err)
+    if not player.callback_live(session, proc, bufnr, err) then
+      return
+    end
+    local original = session.original_srt
+    if config.current.subs_original and original and vim.fn.filereadable(original) == 1 then
+      send({ "sub-add", original, "auto" }, function(err2)
+        if not player.callback_live(session, proc, bufnr, err2) then
+          return
+        end
+        M.select_tracks(session, done, proc, bufnr)
       end)
     else
-      M.select_tracks(session, done)
+      M.select_tracks(session, done, proc, bufnr)
     end
   end)
 end
