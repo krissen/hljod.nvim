@@ -89,7 +89,7 @@ local help = {
   "Then try the keys: pause/play, seek ±3 s, loop toggle, shift loop, follow toggle.",
   string.format("Keys: prefix %s then <Space> pause, h/l ±3 s, b loop, j/k shift, f follow, . help.", prefix),
   string.format("The winbar shows mode, speed and a short reminder; %s. opens the full key help.", prefix),
-  "Exit with :HljodStop then :qa!",
+  "Exit with :HljodDetach (or :HljodStop) then :qa!",
 }
 
 local function notify_help()
@@ -166,7 +166,7 @@ if check_mode then
       wave_first:sub(1, 40)
     )
   )
-  hljod.stop(bufnr)
+  hljod.detach(bufnr)
   vim.wait(5000, function()
     return session.proc_dead
   end, 50)

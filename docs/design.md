@@ -45,7 +45,7 @@ Errors and a dead connection: an mpv reply with `error != "success"` goes to the
 
 Socket path: `/tmp/hljod-<8 hex of sha256 of canonical audio path>.sock`, short enough that macOS `sun_path` (104 bytes) is never a problem.
 
-Socket cleanup: before mpv start, if the socket path exists, a short connect is attempted — if it succeeds the socket belongs to a live mpv and start is aborted with a message (never kill someone else's session); if it fails (ECONNREFUSED/ENOENT) the file is removed as leftover after a crash. On stop `quit` is sent, the pipe is closed, process exit is awaited and the socket file is removed if it is still ours.
+Socket cleanup: before mpv start, if the socket path exists, a short connect is attempted — if it succeeds the socket belongs to a live mpv and start is aborted with a message (never kill someone else's session); if it fails (ECONNREFUSED/ENOENT) the file is removed as leftover after a crash. On stop or detach `quit` is sent, the pipe is closed, process exit is awaited and the socket file is removed if it is still ours. Stop keeps the buffer attached (stopped state, bindings remain); detach releases the buffer completely.
 
 ## Player and window
 
@@ -95,7 +95,7 @@ The cursor is moved by follow only when `follow_cursor` is on (default off, own 
 
 Explicit cursor moves that are not follow: entering loop mode places the cursor on the heard line regardless of follow state, and shifting the loop span places it on the new span's first line. While the loop is on follow movement is fully suspended (the extmark keeps showing what is heard). On exit back to continuous mode follow resumes per the loop rules above.
 
-Rebuilding the table on `TextChanged` does not move the cursor; the next `time-pos` event recomputes line-for-time against the new table. Session wipe/stop removes the observation and the extmark.
+Rebuilding the table on `TextChanged` does not move the cursor; the next `time-pos` event recomputes line-for-time against the new table. Detach or buffer wipe removes the observation and the extmark; stop keeps the binding but stops playback.
 
 ## Subtitles from the buffer
 
@@ -113,7 +113,7 @@ The secondary subtitle is rendered in mpv's window above the primary one (only w
 
 One common prefix for everything, default `§` (section sign, unshifted on a Swedish Mac keyboard, no function in Vim), as its own setting `config.keys_prefix`, and the keys after the prefix as data — same scheme in Neovide and terminal, normal mode only in v1. Apostrophe `'` remains a documented alternative.
 
-Suffixes after the prefix: `play_pause` `<Space>`, `play_from_line` `<CR>`, `seek_back_3` `h`, `seek_forward_3` `l`, `loop_toggle` `b`, `loop_shift_back` `k`, `loop_shift_forward` `j`, `follow_toggle` `f`, `speed_70` `7`, `speed_100` `0`, `speed_140` `8`, `speed_step_up` `+`, `speed_step_down` `-`, `play_from_start` `r`, `stop` `s`, `help` `.`. Every suffix is reachable without Shift and without Option on a Swedish Mac keyboard (enforced by `test_keys.lua`). The allowed suffixes are lowercase a–z, digits, `<Space>`, `<CR>` and the characters `.`, `,`, `-`, `+`, `'`. Speed steps are additive percentage points (100 → 103 → 106). All actions are also exposed as user commands (`:HljodPlayPause`, `:HljodLoopToggle`, `:HljodHelp` and more), so key bindings are never the only way in. A user's `config.keys` contains complete lhs strings (or `false` to disable an action) and replaces prefix+suffix per action.
+Suffixes after the prefix: `play_pause` `<Space>`, `play_from_line` `<CR>`, `seek_back_3` `h`, `seek_forward_3` `l`, `loop_toggle` `b`, `loop_shift_back` `k`, `loop_shift_forward` `j`, `follow_toggle` `f`, `speed_70` `7`, `speed_100` `0`, `speed_140` `8`, `speed_step_up` `+`, `speed_step_down` `-`, `play_from_start` `r`, `stop` `s`, `detach` `d`, `help` `.`. Every suffix is reachable without Shift and without Option on a Swedish Mac keyboard (enforced by `test_keys.lua`). The allowed suffixes are lowercase a–z, digits, `<Space>`, `<CR>` and the characters `.`, `,`, `-`, `+`, `'`. Speed steps are additive percentage points (100 → 103 → 106). All actions are also exposed as user commands (`:HljodPlayPause`, `:HljodLoopToggle`, `:HljodDetach`, `:HljodHelp` and more), so key bindings are never the only way in. A user's `config.keys` contains complete lhs strings (or `false` to disable an action) and replaces prefix+suffix per action.
 
 Each mapping is set buffer-locally with a `desc`, and if which-key.nvim is present the plugin registers a `+hljod` group under the prefix. No dependency is forced.
 
