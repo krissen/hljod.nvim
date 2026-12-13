@@ -41,7 +41,7 @@ local T = MiniTest.new_set({
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile(lines, fixture_dir .. "/tone_proof.txt")
       vim.fn.writefile(
         { "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: segment 1", "" },
         fixture_dir .. "/tone.srt"
@@ -49,14 +49,14 @@ local T = MiniTest.new_set({
     end,
     pre_case = function()
       hljod.setup({ window = false, waveform_editor = false, mpv_args_extra = { "--ao=null", "--vo=null" } })
-      local korr = fixture_dir .. "/tone_korr.txt"
+      local proof = fixture_dir .. "/tone_proof.txt"
       local lines = {}
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, korr)
+      vim.fn.writefile(lines, proof)
       vim.cmd("silent! %bwipeout!")
-      vim.cmd.edit(vim.fn.fnameescape(korr))
+      vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
     end,
     post_case = function()

@@ -72,21 +72,21 @@ local T = MiniTest.new_set({
       fixture_dir = helpers.fixture_dir("buffer-state")
       make_audio("clip.mp3", 30)
       helpers.ensure_socket_free(fixture_dir .. "/clip.mp3")
-      local korr = fixture_dir .. "/clip_korr.txt"
+      local proof = fixture_dir .. "/clip_proof.txt"
       local lines = {
         "[00:00.00] SPEAKER_00: first",
         "[00:05.00] SPEAKER_01: second",
         "[00:10.00] SPEAKER_00: third",
         "[00:20.00] SPEAKER_01: fourth",
       }
-      vim.fn.writefile(lines, korr)
+      vim.fn.writefile(lines, proof)
       hljod.setup({
         window = false,
         waveform_editor = false,
         follow_cursor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
       })
-      vim.cmd("edit " .. vim.fn.fnameescape(korr))
+      vim.cmd("edit " .. vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
@@ -125,12 +125,12 @@ local T = MiniTest.new_set({
 
 T["second buffer on same audio is refused"] = function()
   local audio = session.audio
-  local korr2 = fixture_dir .. "/clip_other.txt"
+  local proof2 = fixture_dir .. "/clip_other.txt"
   vim.fn.writefile({
     "[00:00.00] SPEAKER_00: intro",
     "[00:02.00] SPEAKER_01: moved earlier",
-  }, korr2)
-  vim.cmd("edit " .. vim.fn.fnameescape(korr2))
+  }, proof2)
+  vim.cmd("edit " .. vim.fn.fnameescape(proof2))
   local bufnr2 = vim.api.nvim_get_current_buf()
   local warned = nil
   local orig_notify = vim.notify
@@ -145,7 +145,7 @@ T["second buffer on same audio is refused"] = function()
   MiniTest.expect.equality(vim.b[bufnr2].hljod_audio_key, nil)
   MiniTest.expect.equality(type(warned) == "table", true)
   MiniTest.expect.equality(warned.msg:find("already attached", 1, true) ~= nil, true)
-  MiniTest.expect.equality(warned.msg:find("clip_korr.txt", 1, true) ~= nil, true)
+  MiniTest.expect.equality(warned.msg:find("clip_proof.txt", 1, true) ~= nil, true)
   -- Original session/buffer is unchanged.
   MiniTest.expect.equality(player.get_session_for_buffer(bufnr), session)
   MiniTest.expect.equality(session.bufnr, bufnr)
@@ -298,9 +298,9 @@ end
 
 T["attach to audio owned by another buffer does not tear down current session"] = function()
   local audio_b = make_audio("other_owned.mp3", 30)
-  local korr_b = fixture_dir .. "/other_owned_korr.txt"
-  vim.fn.writefile({ "[00:00.00] SPEAKER_00: other" }, korr_b)
-  vim.cmd("edit " .. vim.fn.fnameescape(korr_b))
+  local proof_b = fixture_dir .. "/other_owned_proof.txt"
+  vim.fn.writefile({ "[00:00.00] SPEAKER_00: other" }, proof_b)
+  vim.cmd("edit " .. vim.fn.fnameescape(proof_b))
   local bufnr_b = vim.api.nvim_get_current_buf()
   local session_b = hljod.attach(bufnr_b, audio_b)
   MiniTest.expect.equality(session_b ~= nil, true)

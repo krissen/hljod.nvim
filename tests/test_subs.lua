@@ -1,5 +1,5 @@
 -- Subtitle generation against a real mpv: the revised srt comes from
--- the korr buffer at save time; a saved correction must become visible
+-- the proofreading buffer at save time; a saved correction must become visible
 -- in mpv's sub-text after sub-reload, with the machine original as the
 -- secondary track.
 
@@ -79,13 +79,13 @@ local T = MiniTest.new_set({
       }, fixture_dir .. "/tone.srt")
     end,
     pre_case = function()
-      vim.fn.writefile(PRISTINE, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile(PRISTINE, fixture_dir .. "/tone_proof.txt")
       hljod.setup({
         window = false,
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
       })
-      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       MiniTest.expect.equality(hljod.start(bufnr), true)
@@ -178,7 +178,7 @@ T["to_srt builds the expected fixture text and rejects non-monotonic times"] = f
 end
 
 T["revised srt is generated from the buffer and both tracks are selected"] = function()
-  local generated = read_file(fixture_dir .. "/tone_korr.srt")
+  local generated = read_file(fixture_dir .. "/tone_proof.srt")
   MiniTest.expect.equality(generated ~= nil, true)
   MiniTest.expect.equality(generated:find("[SPEAKER_00]: revised segment one", 1, true) ~= nil, true)
   MiniTest.expect.equality(generated:find("00:00:25,000 --> 00:00:30,000", 1, true) ~= nil, true)
@@ -217,10 +217,10 @@ T["a saved correction appears in sub-text after sub-reload"] = function()
 end
 
 T["non-monotonic edit at save leaves the previous revised srt untouched"] = function()
-  local before = read_file(fixture_dir .. "/tone_korr.srt")
+  local before = read_file(fixture_dir .. "/tone_proof.srt")
   vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "[00:11.00] SPEAKER_01: revised segment two" })
   vim.cmd.write()
-  local after = read_file(fixture_dir .. "/tone_korr.srt")
+  local after = read_file(fixture_dir .. "/tone_proof.srt")
   MiniTest.expect.equality(after, before)
 end
 
@@ -244,7 +244,7 @@ T["orphan lines before the first segment warn; continuations are kept (D4+12)"] 
     end
   end
   MiniTest.expect.equality(found, true)
-  local generated = read_file(fixture_dir .. "/tone_korr.srt")
+  local generated = read_file(fixture_dir .. "/tone_proof.srt")
   MiniTest.expect.equality(generated:find("orphan continuation", 1, true), nil)
   MiniTest.expect.equality(generated:find("still the first segment", 1, true) ~= nil, true)
 end
@@ -253,13 +253,13 @@ T["overlay marks exactly the speaker-change edit on the speech fixture"] = funct
   local diff = require("hljod.diff")
   local dir = fixture_dir .. "/overlay"
   vim.fn.mkdir(dir, "p")
-  for _, name in ipairs({ "samtal.mp3", "samtal_korr.txt", "samtal.srt" }) do
+  for _, name in ipairs({ "samtal.mp3", "samtal_proof.txt", "samtal.srt" }) do
     local ok = os.execute(
       "cp " .. vim.fn.shellescape("tests/fixtures/samtal/" .. name) .. " " .. vim.fn.shellescape(dir .. "/" .. name)
     )
     MiniTest.expect.equality(ok == 0 or ok == true, true)
   end
-  vim.cmd.edit(vim.fn.fnameescape(dir .. "/samtal_korr.txt"))
+  vim.cmd.edit(vim.fn.fnameescape(dir .. "/samtal_proof.txt"))
   local samtal_buf = vim.api.nvim_get_current_buf()
   local samtal_session = hljod.attach(samtal_buf)
   MiniTest.expect.equality(samtal_session ~= nil, true)
@@ -312,7 +312,7 @@ T["malformed timestamp-like lines warn at save but stay as text"] = function()
     end
   end
   MiniTest.expect.equality(found, true)
-  local generated = read_file(fixture_dir .. "/tone_korr.srt")
+  local generated = read_file(fixture_dir .. "/tone_proof.srt")
   MiniTest.expect.equality(generated:find("[1:02.5]SPEAKER_01: b", 1, true) ~= nil, true)
 end
 

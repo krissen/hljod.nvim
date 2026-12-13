@@ -2,7 +2,7 @@
 # Återskapar tests/fixtures/samtal/samtal.mp3 ur samtal/manus.tsv med
 # macOS say (rösterna Klara och Oskar) och ffmpeg.
 #
-# Transkriptionen (samtal_raw.json, samtal.srt, samtal_korr.txt) är en
+# Transkriptionen (samtal_raw.json, samtal.srt, samtal_proof.txt) är en
 # extern körning på noden med KBLab/kb-whisper-large 2026-12-11 och
 # committas som den är — detta skript återskapar bara ljudet.
 set -eu

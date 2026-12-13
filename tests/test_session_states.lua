@@ -224,17 +224,17 @@ local T = MiniTest.new_set({
       vim.fn.writefile({
         "[00:00.00] SPEAKER_00: segment one",
         "[00:10.00] SPEAKER_00: segment two",
-      }, fixture_dir .. "/broken_korr.txt")
+      }, fixture_dir .. "/broken_proof.txt")
     end,
     pre_case = function()
       set_path_mode("real")
-      vim.fn.writefile(PRISTINE, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile(PRISTINE, fixture_dir .. "/tone_proof.txt")
       hljod.setup({
         window = false,
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
       })
-      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
       session = hljod.attach(bufnr)
       MiniTest.expect.equality(session ~= nil, true)
@@ -569,7 +569,7 @@ T["broken audio file: end-file error notifies once, queue fails, no tracks"] = f
   vim.notify = function(msg)
     messages[#messages + 1] = msg
   end
-  vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/broken_korr.txt"))
+  vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/broken_proof.txt"))
   local broken_buf = vim.api.nvim_get_current_buf()
   local broken_session = hljod.attach(broken_buf)
   MiniTest.expect.equality(broken_session ~= nil, true)

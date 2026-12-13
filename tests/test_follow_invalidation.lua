@@ -46,15 +46,15 @@ local T = MiniTest.new_set({
     end,
     pre_case = function()
       hljod.setup({ window = false, waveform_editor = false, mpv_args_extra = { "--ao=null", "--vo=null" } })
-      local korr = fixture_dir .. "/tone_korr.txt"
+      local proof = fixture_dir .. "/tone_proof.txt"
       local lines = {
         "[00:00.00] SPEAKER_00: segment 1",
         "[00:05.00] SPEAKER_00: segment 2",
         "[00:10.00] SPEAKER_00: segment 3",
       }
-      vim.fn.writefile(lines, korr)
+      vim.fn.writefile(lines, proof)
       vim.cmd("silent! %bwipeout!")
-      vim.cmd.edit(vim.fn.fnameescape(korr))
+      vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       local started = hljod.start(bufnr)

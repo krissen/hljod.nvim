@@ -29,16 +29,16 @@ local dir = vim.fn.getcwd() .. "/.tmp/repro-reload-variants"
 vim.fn.mkdir(dir, "p")
 local mp3 = dir .. "/tone.mp3"
 run("ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k " .. vim.fn.shellescape(mp3))
-local korr = dir .. "/tone_korr.txt"
+local proof = dir .. "/tone_proof.txt"
 local srt_original = dir .. "/tone.srt"
 
-local function write_korr(extra)
+local function write_proof(extra)
   local lines = {}
   for i = 0, 5 do
     lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
   end
   if extra then lines[#lines + 1] = extra end
-  vim.fn.writefile(lines, korr)
+  vim.fn.writefile(lines, proof)
 end
 
 local function atomic_write_srt(path, extra)
@@ -109,11 +109,11 @@ local function send_sync(session, cmd, timeout)
 end
 
 local function setup_session()
-  write_korr(nil)
+  write_proof(nil)
   vim.fn.writefile({ "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: segment 1", "" }, srt_original)
   hljod.setup({ window = false, waveform_editor = false, mpv_args_extra = { "--ao=null", "--vo=null" } })
   vim.cmd("silent! %bwipeout!")
-  vim.cmd.edit(vim.fn.fnameescape(korr))
+  vim.cmd.edit(vim.fn.fnameescape(proof))
   local bufnr = vim.api.nvim_get_current_buf()
   assert(hljod.start(bufnr))
   local session

@@ -1,4 +1,4 @@
--- Window-local UI state must follow the korr buffer, not the window.
+-- Window-local UI state must follow the proofreading buffer, not the window.
 
 local hljod = require("hljod")
 local player = require("hljod.player")
@@ -42,7 +42,7 @@ local T = MiniTest.new_set({
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile(lines, fixture_dir .. "/tone_proof.txt")
       vim.fn.writefile(
         { "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: segment 1", "" },
         fixture_dir .. "/tone.srt"
@@ -50,14 +50,14 @@ local T = MiniTest.new_set({
     end,
     pre_case = function()
       hljod.setup({ window = false, waveform_editor = false, mpv_args_extra = { "--ao=null", "--vo=null" } })
-      local korr = fixture_dir .. "/tone_korr.txt"
+      local proof = fixture_dir .. "/tone_proof.txt"
       local lines = {}
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, korr)
+      vim.fn.writefile(lines, proof)
       vim.cmd("silent! %bwipeout!")
-      vim.cmd.edit(vim.fn.fnameescape(korr))
+      vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       local started = hljod.start(bufnr)
@@ -90,13 +90,13 @@ local T = MiniTest.new_set({
   },
 })
 
-T["winbar is restored when leaving the korr buffer and reapplied on return"] = function()
+T["winbar is restored when leaving the proofreading buffer and reapplied on return"] = function()
   local win = vim.api.nvim_get_current_win()
-  -- Leave korr buffer so the window shows a normal buffer.
+  -- Leave proofreading buffer so the window shows a normal buffer.
   vim.cmd("enew")
-  -- User sets a custom winbar before entering the korr buffer.
+  -- User sets a custom winbar before entering the proofreading buffer.
   vim.api.nvim_set_option_value("winbar", "MYBAR", { win = win, scope = "local" })
-  -- Enter korr buffer: HLJOD saves MYBAR and applies its winbar.
+  -- Enter proofreading buffer: HLJOD saves MYBAR and applies its winbar.
   vim.cmd.buffer(bufnr)
   local bar = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
   MiniTest.expect.equality(bar:find("HLJOD", 1, true) ~= nil, true)
@@ -106,18 +106,18 @@ T["winbar is restored when leaving the korr buffer and reapplied on return"] = f
   local bar_after = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
   MiniTest.expect.equality(bar_after, "MYBAR")
 
-  -- Return to korr buffer: HLJOD winbar again.
+  -- Return to proofreading buffer: HLJOD winbar again.
   vim.cmd.buffer(bufnr)
   local bar_back = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
   MiniTest.expect.equality(bar_back:find("HLJOD", 1, true) ~= nil, true)
 end
 
-T["stop while korr buffer is hidden clears winbar in all windows"] = function()
+T["stop while proofreading buffer is hidden clears winbar in all windows"] = function()
   local win = vim.api.nvim_get_current_win()
   local bar = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
   MiniTest.expect.equality(bar:find("HLJOD", 1, true) ~= nil, true)
 
-  -- Hide korr buffer by switching away.
+  -- Hide proofreading buffer by switching away.
   vim.cmd("enew")
   local after = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
   MiniTest.expect.equality(after:find("HLJOD", 1, true) == nil, true)

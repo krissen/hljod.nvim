@@ -4,12 +4,12 @@ manus: "manus.tsv"
 ljud: "samtal.mp3"
 transkript: "samtal_raw.json"
 srt: "samtal.srt"
-korr: "samtal_korr.txt"
+proof: "samtal_proof.txt"
 proveniens:
   manus: "manus.tsv (det som faktiskt sades, talare<TAB>replik; kolumnerna är Klara och Oskar)"
   syntetiskt_tal: "macOS say med rösterna Klara och Oskar, en fil per replik, sammanfogade med ffmpeg till CBR-mp3 (se ../make_samtal.sh)"
   transkription: "hljods transkription på noden 2026-12-11 med KBLab/kb-whisper-large, två talare (samtal_raw.json committas som den är)"
-  srt_och_korr: "byggda ur transkriptionen av hljod-verktyg (samtal.srt är maskinversionen, samtal_korr.txt dess segment per rad-format)"
+  srt_och_proof: "byggda ur transkriptionen av hljod-verktyg (samtal.srt är maskinversionen, samtal_proof.txt dess segment per rad-format)"
 start_s: 0.091
 slut_s: 63.068
 segment: 19

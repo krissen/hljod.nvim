@@ -27,8 +27,8 @@ run(
   "ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k "
     .. vim.fn.shellescape(mp3)
 )
-local korr = dir .. "/tone_korr.txt"
-local function write_korr(extra)
+local proof = dir .. "/tone_proof.txt"
+local function write_proof(extra)
   local lines = {}
   for i = 0, 5 do
     lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
@@ -36,13 +36,13 @@ local function write_korr(extra)
   if extra then
     lines[#lines + 1] = extra
   end
-  vim.fn.writefile(lines, korr)
+  vim.fn.writefile(lines, proof)
 end
-write_korr(nil)
+write_proof(nil)
 vim.fn.writefile({ "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: segment 1", "" }, dir .. "/tone.srt")
 
 hljod.setup({ window = false, waveform_editor = false, mpv_args_extra = { "--ao=null", "--vo=null" } })
-vim.cmd.edit(vim.fn.fnameescape(korr))
+vim.cmd.edit(vim.fn.fnameescape(proof))
 local bufnr = vim.api.nvim_get_current_buf()
 assert(hljod.start(bufnr))
 local session
@@ -55,8 +55,8 @@ helpers.seek_confirmed(player, session, 29, "seek 29")
 
 local results = { ok_direct = 0, unavailable_direct = 0, ok_after_seek = 0, unavailable_after_seek = 0 }
 for i = 1, 20 do
-  write_korr(string.format("[00:28.00] SPEAKER_00: added-%d", i))
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.fn.readfile(korr))
+  write_proof(string.format("[00:28.00] SPEAKER_00: added-%d", i))
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.fn.readfile(proof))
   -- regenerate and reload like on_buf_write
   subs.write_revised(session, bufnr)
   local gen = session.subs_generation or 0

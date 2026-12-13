@@ -39,7 +39,7 @@ local function snapshot_session(s)
     state = s.state,
     bufnr = s.bufnr,
     audio = s.audio,
-    korr_path = s.korr_path,
+    proof_path = s.proof_path,
     loop_on = s.loop_on,
     loop_a = s.loop_a,
     loop_b = s.loop_b,
@@ -84,7 +84,7 @@ local T = MiniTest.new_set({
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile(lines, fixture_dir .. "/tone_proof.txt")
       vim.fn.writefile(
         { "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: segment 1", "" },
         fixture_dir .. "/tone.srt"
@@ -93,18 +93,18 @@ local T = MiniTest.new_set({
         "[00:00.00] SPEAKER_00: other 1",
         "[00:05.00] SPEAKER_00: other 2",
       }
-      vim.fn.writefile(other_lines, fixture_dir .. "/other_korr.txt")
+      vim.fn.writefile(other_lines, fixture_dir .. "/other_proof.txt")
       vim.fn.writefile({ "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: other 1", "" }, fixture_dir .. "/other.srt")
     end,
     pre_case = function()
       hljod.setup({ window = false, waveform_editor = false, mpv_args_extra = { "--ao=null", "--vo=null" } })
-      local korr = fixture_dir .. "/tone_korr.txt"
+      local proof = fixture_dir .. "/tone_proof.txt"
       local lines = {}
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, korr)
-      vim.cmd.edit(vim.fn.fnameescape(korr))
+      vim.fn.writefile(lines, proof)
+      vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       local started = hljod.start(bufnr)
@@ -143,7 +143,7 @@ T["refused attach (audio owned by other buffer) does not mutate buffer or sessio
   local other_audio = fixture_dir .. "/other.mp3"
 
   -- second buffer attached to other.mp3
-  vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/other_korr.txt"))
+  vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/other_proof.txt"))
   local bufnr_other = vim.api.nvim_get_current_buf()
   local attached = hljod.attach(bufnr_other, other_audio)
   MiniTest.expect.equality(attached ~= nil, true)

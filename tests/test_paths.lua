@@ -21,7 +21,7 @@ end
 local helpers = dofile("tests/helpers.lua")
 local wait_until = helpers.wait_until
 
-local function write_korr(path)
+local function write_proof(path)
   local lines = {}
   for i = 0, 5 do
     lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
@@ -52,7 +52,7 @@ local T = MiniTest.new_set({
       end
       make_mp3("tone.mp3")
       make_mp3("other.mp3")
-      write_korr(fixture_dir .. "/tone_korr.txt")
+      write_proof(fixture_dir .. "/tone_proof.txt")
       vim.fn.writefile(
         { "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: segment 1", "" },
         fixture_dir .. "/tone.srt"
@@ -63,8 +63,8 @@ local T = MiniTest.new_set({
       hljod.setup({ window = false, waveform_editor = false, mpv_args_extra = { "--ao=null", "--vo=null" } })
       vim.cmd.cd(vim.fn.fnameescape(fixture_dir))
       vim.cmd("silent! %bwipeout!")
-      write_korr(fixture_dir .. "/tone_korr.txt")
-      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      write_proof(fixture_dir .. "/tone_proof.txt")
+      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
     end,

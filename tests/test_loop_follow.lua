@@ -88,7 +88,7 @@ local T = MiniTest.new_set({
         lines[#lines + 1] =
           string.format("[%02d:%02d.00] SPEAKER_00: segment %d", math.floor(i * 10 / 60), (i * 10) % 60, i + 1)
       end
-      vim.fn.writefile(lines, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile(lines, fixture_dir .. "/tone_proof.txt")
       vim.fn.writefile({
         "1",
         "00:00:00,000 --> 00:00:10,000",
@@ -108,7 +108,7 @@ local T = MiniTest.new_set({
         loop_back_seconds = 20,
         loop_seconds = 30,
       })
-      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_korr.txt"))
+      vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       MiniTest.expect.equality(hljod.start(bufnr), true)

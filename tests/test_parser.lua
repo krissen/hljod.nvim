@@ -67,8 +67,8 @@ T["build_time_table sorts by start but keeps buffer line numbers"] = function()
   MiniTest.expect.equality(parser.line_for_time(table_, 25).lnum, 1)
 end
 
-T["srt_to_korr_lines rounds centiseconds without minute overflow"] = function()
-  local lines = parser.srt_to_korr_lines(table.concat({
+T["srt_to_proof_lines rounds centiseconds without minute overflow"] = function()
+  local lines = parser.srt_to_proof_lines(table.concat({
     "1",
     "00:00:59,996 --> 00:01:01,500",
     "[SPEAKER_00]: hello",
@@ -78,8 +78,8 @@ T["srt_to_korr_lines rounds centiseconds without minute overflow"] = function()
 end
 
 T["committed speech fixture parses and aligns with its srt"] = function()
-  local korr = vim.fn.readfile("tests/fixtures/samtal/samtal_korr.txt")
-  local segments = parser.parse_lines(korr)
+  local proof = vim.fn.readfile("tests/fixtures/samtal/samtal_proof.txt")
+  local segments = parser.parse_lines(proof)
   MiniTest.expect.equality(#segments, 19)
   local speakers = {}
   for _, segment in ipairs(segments) do
@@ -92,11 +92,11 @@ T["committed speech fixture parses and aligns with its srt"] = function()
   MiniTest.expect.equality(srt_file ~= nil, true)
   local srt_text = srt_file:read("*a")
   srt_file:close()
-  local ref_lines = parser.srt_to_korr_lines(srt_text)
+  local ref_lines = parser.srt_to_proof_lines(srt_text)
   MiniTest.expect.equality(#ref_lines, 19)
   local same = 0
-  for i = 1, #korr do
-    if ref_lines[i] == korr[i] then
+  for i = 1, #proof do
+    if ref_lines[i] == proof[i] then
       same = same + 1
     end
   end
@@ -105,23 +105,23 @@ T["committed speech fixture parses and aligns with its srt"] = function()
   MiniTest.expect.equality(same, 18)
 end
 
-T["diff reference lines carry korr timestamps (no false changes)"] = function()
+T["diff reference lines carry proof timestamps (no false changes)"] = function()
   local diff = require("hljod.diff")
-  local korr = vim.fn.readfile("tests/fixtures/samtal/samtal_korr.txt")
+  local proof = vim.fn.readfile("tests/fixtures/samtal/samtal_proof.txt")
   local bufnr = 1
   local session = {
     original_srt = "tests/fixtures/samtal/samtal.srt",
     bufnr = bufnr,
-    lines = korr,
+    lines = proof,
   }
   local ref_lines = diff.ref_lines(session, bufnr)
-  MiniTest.expect.equality(ref_lines, korr)
+  MiniTest.expect.equality(ref_lines, proof)
 end
 
 T["diff reference pairs close cues in time order"] = function()
   local diff = require("hljod.diff")
-  local korr = { "[00:10.00] SPEAKER_00: ja", "[00:10.01] SPEAKER_01: nej" }
-  local pristine = vim.deepcopy(korr)
+  local proof = { "[00:10.00] SPEAKER_00: ja", "[00:10.01] SPEAKER_01: nej" }
+  local pristine = vim.deepcopy(proof)
   local srt_lines = {
     "1",
     "00:00:10,005 --> 00:00:10,500",
@@ -136,7 +136,7 @@ T["diff reference pairs close cues in time order"] = function()
   vim.fn.mkdir(vim.fn.fnamemodify(srt_path, ":h"), "p")
   vim.fn.writefile(srt_lines, srt_path)
   local bufnr = 1
-  local session = { original_srt = srt_path, bufnr = bufnr, lines = korr }
+  local session = { original_srt = srt_path, bufnr = bufnr, lines = proof }
   local ref = diff.ref_lines(session, bufnr)
   local hunks =
     vim.diff(table.concat(ref, "\n") .. "\n", table.concat(pristine, "\n") .. "\n", { result_type = "indices" })
@@ -187,9 +187,9 @@ T["continuation before the first segment is unparsed, blanks are fine"] = functi
   MiniTest.expect.equality(#segments[1].parts, 1)
 end
 
-T["overlay reference pairs cues to korr lines by time (A1 matrix)"] = function()
+T["overlay reference pairs cues to proofreading lines by time (A1 matrix)"] = function()
   local diff = require("hljod.diff")
-  local korr = vim.fn.readfile("tests/fixtures/samtal/samtal_korr.txt")
+  local proof = vim.fn.readfile("tests/fixtures/samtal/samtal_proof.txt")
   local function count_changed(lines)
     local bufnr = 1
     local session = { original_srt = "tests/fixtures/samtal/samtal.srt", bufnr = bufnr, lines = lines }
@@ -203,30 +203,30 @@ T["overlay reference pairs cues to korr lines by time (A1 matrix)"] = function()
     return #hunks, changed
   end
 
-  local nh, nc = count_changed(korr)
+  local nh, nc = count_changed(proof)
   MiniTest.expect.equality(nh, 0)
   MiniTest.expect.equality(nc, 0)
 
-  local merged = vim.deepcopy(korr)
+  local merged = vim.deepcopy(proof)
   merged[4] = merged[4] .. " " .. merged[5]:gsub("^%[[^%]]+%]%s+SPEAKER_%d+:%s+", "")
   table.remove(merged, 5)
   nh, nc = count_changed(merged)
   MiniTest.expect.equality(nh, 1)
   MiniTest.expect.equality(nc, 2)
 
-  local split = vim.deepcopy(korr)
+  local split = vim.deepcopy(proof)
   table.insert(split, 3, "[00:02.00] SPEAKER_01: inskjuten rad")
   nh, nc = count_changed(split)
   MiniTest.expect.equality(nh, 1)
   MiniTest.expect.equality(nc, 1)
 
-  local deleted = vim.deepcopy(korr)
+  local deleted = vim.deepcopy(proof)
   table.remove(deleted, 5)
   nh, nc = count_changed(deleted)
   MiniTest.expect.equality(nh, 1)
   MiniTest.expect.equality(nc, 1)
 
-  local changed_text = vim.deepcopy(korr)
+  local changed_text = vim.deepcopy(proof)
   changed_text[5] = changed_text[5]:gsub("vikarie", "ersättare")
   nh, nc = count_changed(changed_text)
   MiniTest.expect.equality(nh, 1)
@@ -300,7 +300,7 @@ T["cue_text skips an empty first run instead of breaking the cue"] = function()
   MiniTest.expect.equality(text:find("[SPEAKER_01]: Ja.", 1, true) ~= nil, true)
 end
 
-T["srt_to_korr_lines normalizes line endings and BOM"] = function()
+T["srt_to_proof_lines normalizes line endings and BOM"] = function()
   local lf = table.concat({
     "1",
     "00:00:01,000 --> 00:00:02,000",
@@ -311,7 +311,7 @@ T["srt_to_korr_lines normalizes line endings and BOM"] = function()
     "[SPEAKER_01]: Två",
     "",
   }, "\n")
-  local expected = parser.srt_to_korr_lines(lf)
+  local expected = parser.srt_to_proof_lines(lf)
 
   local variants = {
     CRLF = lf:gsub("\n", "\r\n"),
@@ -332,12 +332,12 @@ T["srt_to_korr_lines normalizes line endings and BOM"] = function()
   }
 
   for name, text in pairs(variants) do
-    local got = parser.srt_to_korr_lines(text)
+    local got = parser.srt_to_proof_lines(text)
     MiniTest.expect.equality(got, expected, { fail_reason = "srt variant " .. name })
   end
 end
 
-T["parse_line/parse_lines normalizes line endings and BOM for korr lines"] = function()
+T["parse_line/parse_lines normalizes line endings and BOM for proofreading lines"] = function()
   local lines_lf = {
     "[00:00.00] SPEAKER_00: first",
     "[00:05.00] SPEAKER_01: second",
@@ -356,16 +356,16 @@ T["parse_line/parse_lines normalizes line endings and BOM for korr lines"] = fun
 
   for name, lines in pairs(variants) do
     local got = parser.parse_lines(lines)
-    MiniTest.expect.equality(#got, #expected, { fail_reason = "korr variant count " .. name })
+    MiniTest.expect.equality(#got, #expected, { fail_reason = "proof variant count " .. name })
     for i, seg in ipairs(expected) do
-      MiniTest.expect.equality(got[i].start, seg.start, { fail_reason = "korr variant start " .. name })
-      MiniTest.expect.equality(got[i].speaker, seg.speaker, { fail_reason = "korr variant speaker " .. name })
-      MiniTest.expect.equality(got[i].text, seg.text, { fail_reason = "korr variant text " .. name })
+      MiniTest.expect.equality(got[i].start, seg.start, { fail_reason = "proof variant start " .. name })
+      MiniTest.expect.equality(got[i].speaker, seg.speaker, { fail_reason = "proof variant speaker " .. name })
+      MiniTest.expect.equality(got[i].text, seg.text, { fail_reason = "proof variant text " .. name })
     end
   end
 end
 
-T["srt_to_korr_lines parses blocks without guessing from text content"] = function()
+T["srt_to_proof_lines parses blocks without guessing from text content"] = function()
   local srt = table.concat({
     "1",
     "00:00:01,000 --> 00:00:02,000",
@@ -384,7 +384,7 @@ T["srt_to_korr_lines parses blocks without guessing from text content"] = functi
     "",
     "",
   }, "\n")
-  local got = parser.srt_to_korr_lines(srt)
+  local got = parser.srt_to_proof_lines(srt)
   MiniTest.expect.equality(got, {
     "[00:01.00] 2026",
     "[00:03.00] 00:00:05,000",

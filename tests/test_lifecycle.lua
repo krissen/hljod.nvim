@@ -123,7 +123,7 @@ local T = MiniTest.new_set({
         lines[#lines + 1] =
           string.format("[%02d:%02d.00] SPEAKER_00: segment %d", math.floor(i * 10 / 60), (i * 10) % 60, i + 1)
       end
-      vim.fn.writefile(lines, fixture_dir .. "/tone_korr.txt")
+      vim.fn.writefile(lines, fixture_dir .. "/tone_proof.txt")
       vim.fn.writefile(
         { "1", "00:00:00,000 --> 00:00:10,000", "SPEAKER_00: segment 1", "" },
         fixture_dir .. "/tone.srt"
@@ -140,7 +140,7 @@ local T = MiniTest.new_set({
       for i = 0, 5 do
         lines2[#lines2 + 1] = string.format("[00:%02d.00] SPEAKER_00: toneb %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines2, fixture_dir .. "/toneb_korr.txt")
+      vim.fn.writefile(lines2, fixture_dir .. "/toneb_proof.txt")
       vim.fn.writefile({ "1", "00:00:00,000 --> 00:00:05,000", "SPEAKER_00: toneb 1", "" }, fixture_dir .. "/toneb.srt")
     end,
     pre_case = function()
@@ -154,15 +154,15 @@ local T = MiniTest.new_set({
         loop_seconds = 20,
         mpv_args_extra = { "--ao=null", "--vo=null" },
       })
-      local korr = fixture_dir .. "/tone_korr.txt"
+      local proof = fixture_dir .. "/tone_proof.txt"
       local lines = {}
       for i = 0, 11 do
         lines[#lines + 1] =
           string.format("[%02d:%02d.00] SPEAKER_00: segment %d", math.floor(i * 10 / 60), (i * 10) % 60, i + 1)
       end
-      vim.fn.writefile(lines, korr)
-      vim.cmd("silent! bwipeout! " .. vim.fn.fnameescape(korr))
-      vim.cmd.edit(vim.fn.fnameescape(korr))
+      vim.fn.writefile(lines, proof)
+      vim.cmd("silent! bwipeout! " .. vim.fn.fnameescape(proof))
+      vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       local started = hljod.start(bufnr)

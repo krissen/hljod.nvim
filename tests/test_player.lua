@@ -46,12 +46,12 @@ local T = MiniTest.new_set({
       if vim.fn.filereadable(mp3) ~= 1 then
         error("ffmpeg fixture generation failed: " .. output)
       end
-      local korr = fixture_dir .. "/tone_korr.txt"
+      local proof = fixture_dir .. "/tone_proof.txt"
       local lines = {}
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, korr)
+      vim.fn.writefile(lines, proof)
       local srt = {
         "1",
         "00:00:00,000 --> 00:00:05,000",
@@ -66,13 +66,13 @@ local T = MiniTest.new_set({
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
       })
-      local korr = fixture_dir .. "/tone_korr.txt"
+      local proof = fixture_dir .. "/tone_proof.txt"
       local lines = {}
       for i = 0, 5 do
         lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: segment %d", i * 5, i + 1)
       end
-      vim.fn.writefile(lines, korr)
-      vim.cmd.edit(vim.fn.fnameescape(korr))
+      vim.fn.writefile(lines, proof)
+      vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
       session = nil
       local started = hljod.start(bufnr)
