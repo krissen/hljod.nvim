@@ -91,24 +91,30 @@ end
 --- supersedes pending command chains of an older action of that
 --- kind, even when process and binding are unchanged (loop toggled
 --- off before its ab-loop-a answer arrives, a second play_from_line
---- before the first seek answers). begin_action bumps the kind's
---- generation on the process object; every callback in a chain
---- checks action_live for the generation captured at chain start
---- and aborts silently when a later action of the kind has begun.
-function M.action_live(proc, kind, generation)
-  return proc ~= nil
+--- before the first seek answers). The generation lives on the
+--- session, not the process: actions are issued while connecting
+--- (socket probe running, no process yet) and queue; belonging to
+--- the current process is callback_live's job, the generation only
+--- says whether this is still the latest action of its kind. It is
+--- monotonic per session and never reset (survives process changes
+--- and detach; a stale token can never collide with a new one).
+--- begin_action bumps the kind's generation; every callback in a
+--- chain checks action_live for the generation captured at chain
+--- start and aborts silently when a later action has begun.
+function M.action_live(session, kind, generation)
+  return session ~= nil
     and generation ~= nil
-    and proc.action_generation ~= nil
-    and proc.action_generation[kind] == generation
+    and session.action_generation ~= nil
+    and session.action_generation[kind] == generation
 end
 
-local function begin_action(proc, kind)
-  if proc == nil then
+local function begin_action(session, kind)
+  if session == nil then
     return nil
   end
-  proc.action_generation = proc.action_generation or {}
-  proc.action_generation[kind] = (proc.action_generation[kind] or 0) + 1
-  return proc.action_generation[kind]
+  session.action_generation = session.action_generation or {}
+  session.action_generation[kind] = (session.action_generation[kind] or 0) + 1
+  return session.action_generation[kind]
 end
 
 local function buffer_speed_choice(bufnr)
@@ -247,6 +253,7 @@ local function new_session(layout)
     ipc = ipc_module.new(),
     state = "idle",
     command_queue = {},
+    action_generation = {},
     not_running_warned = false,
     generation = 0,
     start_generation = 0,
@@ -283,7 +290,6 @@ local function new_process(session, generation, start_generation)
     log_tail = {},
     speed_target_touched = false,
     subs_generation = 0,
-    action_generation = {},
     cleaned = false,
   }
 end
@@ -1060,7 +1066,7 @@ end
 function M.seek_absolute(session_or_bufnr, time, cb)
   local session = require_session(session_or_bufnr)
   if session then
-    begin_action(session.process, "positioning")
+    begin_action(session, "positioning")
     dispatch(session, { "seek", time, "absolute+exact" }, cb)
   end
 end
@@ -1079,7 +1085,7 @@ end
 function M.seek_relative(session_or_bufnr, delta, cb)
   local session = require_session(session_or_bufnr)
   if session then
-    begin_action(session.process, "positioning")
+    begin_action(session, "positioning")
     -- no-state: the seek response callback only notifies; it touches no session state
     dispatch(session, { "seek", delta, "relative+exact" }, function(err)
       if not err then
@@ -1218,16 +1224,16 @@ function M.play_from_line(bufnr, cb)
   M.rebuild_table(session, bufnr)
   local proc = session.process
   local bound = session.bufnr
-  local generation = begin_action(proc, "positioning")
+  local generation = begin_action(session, "positioning")
   dispatch(session, { "seek", segment.start, "absolute+exact" }, function(err)
-    if not M.callback_live(session, proc, bound, err) or not M.action_live(proc, "positioning", generation) then
+    if not M.callback_live(session, proc, bound, err) or not M.action_live(session, "positioning", generation) then
       if cb then
         cb(err)
       end
       return
     end
     M.set_property(session, "pause", false, function(err2)
-      if not M.callback_live(session, proc, bound, err2) or not M.action_live(proc, "positioning", generation) then
+      if not M.callback_live(session, proc, bound, err2) or not M.action_live(session, "positioning", generation) then
         if cb then
           cb(err2)
         end
@@ -1248,16 +1254,16 @@ function M.play_from_start(session_or_bufnr, cb)
   end
   local proc = session.process
   local bufnr = session_buffer(session)
-  local generation = begin_action(proc, "positioning")
+  local generation = begin_action(session, "positioning")
   dispatch(session, { "seek", 0, "absolute+exact" }, function(err)
-    if not M.callback_live(session, proc, bufnr, err) or not M.action_live(proc, "positioning", generation) then
+    if not M.callback_live(session, proc, bufnr, err) or not M.action_live(session, "positioning", generation) then
       if cb then
         cb(err)
       end
       return
     end
     M.set_property(session, "pause", false, function(err2)
-      if not M.callback_live(session, proc, bufnr, err2) or not M.action_live(proc, "positioning", generation) then
+      if not M.callback_live(session, proc, bufnr, err2) or not M.action_live(session, "positioning", generation) then
         if cb then
           cb(err2)
         end
@@ -1283,14 +1289,14 @@ local function set_loop_bounds(session, start_t, end_t, cb, loop_generation)
   local proc = session.process
   local bufnr = session.bufnr
   local accepted = dispatch(session, { "set_property", "ab-loop-a", start_t }, function(err1)
-    if not M.callback_live(session, proc, bufnr, err1) or not M.action_live(proc, "loop", loop_generation) then
+    if not M.callback_live(session, proc, bufnr, err1) or not M.action_live(session, "loop", loop_generation) then
       if cb then
         cb(err1)
       end
       return
     end
     dispatch(session, { "set_property", "ab-loop-b", end_t }, function(err2)
-      if not M.callback_live(session, proc, bufnr, err2) or not M.action_live(proc, "loop", loop_generation) then
+      if not M.callback_live(session, proc, bufnr, err2) or not M.action_live(session, "loop", loop_generation) then
         if cb then
           cb(err2)
         end
@@ -1318,10 +1324,10 @@ function M.toggle_loop(bufnr, cb)
   end
   local proc = session.process
   local bound = session.bufnr
-  local generation = begin_action(proc, "loop")
+  local generation = begin_action(session, "loop")
   local cfg = config.current
   M.get_property(session, "time-pos", function(err, data)
-    if not M.callback_live(session, proc, bound, err) or not M.action_live(proc, "loop", generation) then
+    if not M.callback_live(session, proc, bound, err) or not M.action_live(session, "loop", generation) then
       if cb then
         cb(err)
       end
@@ -1351,7 +1357,7 @@ function M.toggle_loop(bufnr, cb)
       session.loop_a = nil
       session.loop_b = nil
       dispatch(session, { "set_property", "ab-loop-b", "no" }, function(err2)
-        if not M.callback_live(session, proc, bound, err2) or not M.action_live(proc, "loop", generation) then
+        if not M.callback_live(session, proc, bound, err2) or not M.action_live(session, "loop", generation) then
           if cb then
             cb(err2)
           end
@@ -1386,21 +1392,21 @@ function M.toggle_loop(bufnr, cb)
         end_t = start_t + cfg.loop_seconds
       end
       local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
-        if not M.callback_live(session, proc, bound, err_bounds) or not M.action_live(proc, "loop", generation) then
+        if not M.callback_live(session, proc, bound, err_bounds) or not M.action_live(session, "loop", generation) then
           if cb then
             cb(err_bounds)
           end
           return
         end
         dispatch(session, { "seek", start_t, "absolute+exact" }, function(err_seek)
-          if not M.callback_live(session, proc, bound, err_seek) or not M.action_live(proc, "loop", generation) then
+          if not M.callback_live(session, proc, bound, err_seek) or not M.action_live(session, "loop", generation) then
             if cb then
               cb(err_seek)
             end
             return
           end
           M.set_property(session, "pause", false, function(err3)
-            if not M.callback_live(session, proc, bound, err3) or not M.action_live(proc, "loop", generation) then
+            if not M.callback_live(session, proc, bound, err3) or not M.action_live(session, "loop", generation) then
               if cb then
                 cb(err3)
               end
@@ -1435,7 +1441,7 @@ function M.toggle_loop(bufnr, cb)
       proceed(session.duration)
     else
       M.get_property(session, "duration", function(err2, duration)
-        if not M.callback_live(session, proc, bound, err2) or not M.action_live(proc, "loop", generation) then
+        if not M.callback_live(session, proc, bound, err2) or not M.action_live(session, "loop", generation) then
           if cb then
             cb(err2)
           end
@@ -1470,7 +1476,7 @@ function M.shift_loop(bufnr, direction, cb)
   local cfg = config.current
   local proc = session.process
   local bound = session.bufnr
-  local generation = begin_action(proc, "loop")
+  local generation = begin_action(session, "loop")
   local length = session.loop_b - session.loop_a
   local step = cfg.loop_shift_seconds or cfg.loop_seconds
   local new_a = session.loop_a + direction * step
@@ -1487,21 +1493,21 @@ function M.shift_loop(bufnr, direction, cb)
     new_b = math.min(new_b, session.duration)
   end
   local accepted = set_loop_bounds(session, new_a, new_b, function(err_bounds)
-    if not M.callback_live(session, proc, bound, err_bounds) or not M.action_live(proc, "loop", generation) then
+    if not M.callback_live(session, proc, bound, err_bounds) or not M.action_live(session, "loop", generation) then
       if cb then
         cb(err_bounds)
       end
       return
     end
     dispatch(session, { "seek", new_a, "absolute+exact" }, function(err_seek)
-      if not M.callback_live(session, proc, bound, err_seek) or not M.action_live(proc, "loop", generation) then
+      if not M.callback_live(session, proc, bound, err_seek) or not M.action_live(session, "loop", generation) then
         if cb then
           cb(err_seek)
         end
         return
       end
       M.set_property(session, "pause", false, function(err)
-        if not M.callback_live(session, proc, bound, err) or not M.action_live(proc, "loop", generation) then
+        if not M.callback_live(session, proc, bound, err) or not M.action_live(session, "loop", generation) then
           if cb then
             cb(err)
           end
