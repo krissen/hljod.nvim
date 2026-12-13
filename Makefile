@@ -9,6 +9,7 @@ check-public:
 	./scripts/check-public.sh
 
 lint: check-public
+	./scripts/check-callback-guards.sh
 	stylua --check lua/ tests/
 	selene lua/ tests/
 

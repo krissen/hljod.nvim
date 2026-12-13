@@ -1074,6 +1074,7 @@ end
 function M.seek_relative(session_or_bufnr, delta, cb)
   local session = require_session(session_or_bufnr)
   if session then
+    -- no-state: the seek response callback only notifies; it touches no session state
     dispatch(session, { "seek", delta, "relative+exact" }, function(err)
       if not err then
         action_notify("seek", format_delta_seconds(delta))
@@ -1097,6 +1098,7 @@ function M.set_speed(session_or_bufnr, factor, cb)
   end
   local clamped = clamp_speed(factor)
   local next_percent = math.floor(clamped * 100 + 0.5)
+  -- no-state: the speed response callback only notifies; it touches no session state
   local accepted = M.set_property(session, "speed", clamped, function(err)
     if not err then
       action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
@@ -1302,8 +1304,16 @@ function M.toggle_loop(bufnr, cb)
     end
     return
   end
+  local proc = session.process
+  local bound = session.bufnr
   local cfg = config.current
   M.get_property(session, "time-pos", function(err, data)
+    if not M.callback_live(session, proc, bound, err) then
+      if cb then
+        cb(err)
+      end
+      return
+    end
     if err or type(data) ~= "number" then
       notify("hljod: no playback position; loop not engaged", vim.log.levels.WARN)
       if cb then
@@ -1328,6 +1338,12 @@ function M.toggle_loop(bufnr, cb)
       session.loop_a = nil
       session.loop_b = nil
       dispatch(session, { "set_property", "ab-loop-b", "no" }, function(err2)
+        if not M.callback_live(session, proc, bound, err2) then
+          if cb then
+            cb(err2)
+          end
+          return
+        end
         diff.set_overlay(session, bufnr, false)
         follow.clear_loop_range(session)
         status.update(session)
@@ -1357,14 +1373,26 @@ function M.toggle_loop(bufnr, cb)
         end_t = start_t + cfg.loop_seconds
       end
       local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
-        if err_bounds then
+        if not M.callback_live(session, proc, bound, err_bounds) then
           if cb then
             cb(err_bounds)
           end
           return
         end
-        dispatch(session, { "seek", start_t, "absolute+exact" }, function()
+        dispatch(session, { "seek", start_t, "absolute+exact" }, function(err_seek)
+          if not M.callback_live(session, proc, bound, err_seek) then
+            if cb then
+              cb(err_seek)
+            end
+            return
+          end
           M.set_property(session, "pause", false, function(err3)
+            if not M.callback_live(session, proc, bound, err3) then
+              if cb then
+                cb(err3)
+              end
+              return
+            end
             waveform.update(session)
             if not err3 then
               action_notify("loop", "Loop " .. status.mmss(start_t) .. "–" .. status.mmss(end_t))
@@ -1394,6 +1422,12 @@ function M.toggle_loop(bufnr, cb)
       proceed(session.duration)
     else
       M.get_property(session, "duration", function(err2, duration)
+        if not M.callback_live(session, proc, bound, err2) then
+          if cb then
+            cb(err2)
+          end
+          return
+        end
         if not err2 and type(duration) == "number" then
           session.duration = duration
         end
@@ -1421,6 +1455,8 @@ function M.shift_loop(bufnr, direction, cb)
     return
   end
   local cfg = config.current
+  local proc = session.process
+  local bound = session.bufnr
   local length = session.loop_b - session.loop_a
   local step = cfg.loop_shift_seconds or cfg.loop_seconds
   local new_a = session.loop_a + direction * step
@@ -1437,14 +1473,26 @@ function M.shift_loop(bufnr, direction, cb)
     new_b = math.min(new_b, session.duration)
   end
   local accepted = set_loop_bounds(session, new_a, new_b, function(err_bounds)
-    if err_bounds then
+    if not M.callback_live(session, proc, bound, err_bounds) then
       if cb then
         cb(err_bounds)
       end
       return
     end
-    dispatch(session, { "seek", new_a, "absolute+exact" }, function()
+    dispatch(session, { "seek", new_a, "absolute+exact" }, function(err_seek)
+      if not M.callback_live(session, proc, bound, err_seek) then
+        if cb then
+          cb(err_seek)
+        end
+        return
+      end
       M.set_property(session, "pause", false, function(err)
+        if not M.callback_live(session, proc, bound, err) then
+          if cb then
+            cb(err)
+          end
+          return
+        end
         waveform.update(session)
         if not err then
           action_notify("loop", "Loop " .. status.mmss(new_a) .. "–" .. status.mmss(new_b))
