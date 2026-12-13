@@ -159,4 +159,6 @@ TEI Consortium. (2026b). *TEI P5: Guidelines, chapter 22 Certainty, precision, a
 
 Vesterbacka, L., Rekathati, F., Kurtz, R., Sikora, J., & Toftgård, A. (2025). Swedish Whispers; leveraging a massive speech corpus for Swedish speech recognition. In *Interspeech 2025* (pp. 758–762). ISCA. https://doi.org/10.21437/interspeech.2025-2646
 
+W3C. (2013). *PROV-DM: The PROV data model (W3C Recommendation)*. https://www.w3.org/TR/prov-dm/
+
 Wollin-Giering, S., Hoffmann, M., Höfting, J., & Ventzke, C. (2024). Automatic transcription of English and German qualitative interviews. *Forum Qualitative Sozialforschung / Forum: Qualitative Social Research*, *25*(1). https://doi.org/10.17169/fqs-25.1.4129
