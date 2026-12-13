@@ -145,25 +145,18 @@ T["local speed target survives initial mpv speed read"] = function()
   for _ = 1, 5 do
     player.speed_step(session, 3)
   end
-  -- Hold finish_connect's initial speed read so we can deliver it late.
-  local pending_speed_cb = nil
-  local orig_get = player.get_property
-  player.get_property = function(s, name, cb)
-    if name == "speed" and pending_speed_cb == nil then
-      pending_speed_cb = cb
-      return
-    end
-    return orig_get(s, name, cb)
-  end
   wait_until(function()
     return session.state == "connected"
   end, "connected after delay", 10000)
-  wait_until(function()
-    return pending_speed_cb ~= nil
-  end, "initial speed read captured")
-  player.get_property = orig_get
-  -- Late mpv response reports default 1.0; local target must win.
-  pending_speed_cb(nil, 1.0)
+  helpers.wait_ready(player, session)
+  -- Speed choice is applied on connect (not read from mpv), so the
+  -- queued steps survive connect without a late-read race.
+  MiniTest.expect.equality(
+    wait_property(session, "speed", function(v)
+      return math.floor(v * 100 + 0.5) == 115
+    end, "speed 115 applied on connect"),
+    true
+  )
   player.speed_step(session, 3)
   MiniTest.expect.equality(
     wait_property(session, "speed", function(v)
