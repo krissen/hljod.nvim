@@ -65,6 +65,22 @@ local function session_buffers(session)
 end
 M.session_buffers = session_buffers
 
+local function buffer_speed_choice(bufnr)
+  local value = vim.b[bufnr].hljod_speed
+  if type(value) == "number" then
+    return value
+  end
+  return 1.0
+end
+
+local function buffer_follow_choice(bufnr)
+  local value = vim.b[bufnr].hljod_follow
+  if type(value) == "boolean" then
+    return value
+  end
+  return config.current.follow_cursor
+end
+
 function M.buf_state(session, bufnr)
   if not session then
     return nil
@@ -283,6 +299,9 @@ function M.attach_buffer(bufnr, audio_override)
   session.revised_srt = derived.revised_srt
   session.bufnr = bufnr
   vim.b[bufnr].hljod_audio_key = key
+  session.speed_choice = buffer_speed_choice(bufnr)
+  session.speed_cache = session.speed_choice
+  session.follow_cursor = buffer_follow_choice(bufnr)
   M.rebuild_table(session, bufnr)
   if config.current.waveform_editor then
     waveform.ensure_peaks(session)
@@ -347,9 +366,10 @@ local function on_detach(session)
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
-  session.speed_choice = 1.0
-  session.speed_cache = 1.0
+  session.speed_choice = nil
+  session.speed_cache = nil
   session.speed_target_touched = false
+  session.follow_cursor = nil
   session.sub_ids = nil
   session.subs_ready = nil
   session.pending_sub_reload = nil
@@ -385,7 +405,9 @@ end
 
 local function on_process_connect(session)
   -- Buffer choice applied on every new process at connect.
-  local choice = session.speed_choice or session.speed_cache or 1.0
+  local bufnr = session_buffer(session)
+  local choice = bufnr and buffer_speed_choice(bufnr) or (session.speed_choice or 1.0)
+  session.speed_choice = choice
   session.speed_cache = choice
   session.speed_target_touched = false
   status.update(session)
@@ -1063,6 +1085,9 @@ function M.set_speed(session_or_bufnr, factor, cb)
   if accepted then
     session.speed_cache = clamped
     session.speed_choice = clamped
+    if session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
+      vim.b[session.bufnr].hljod_speed = clamped
+    end
     session.speed_target_touched = true
     status.update(session)
   end
@@ -1097,6 +1122,9 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
   if accepted then
     session.speed_cache = next_speed
     session.speed_choice = next_speed
+    if session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
+      vim.b[session.bufnr].hljod_speed = next_speed
+    end
     session.speed_target_touched = true
     status.update(session)
   end
@@ -1381,7 +1409,11 @@ function M.toggle_follow(bufnr)
   if not session then
     return false
   end
+  local target = session.bufnr or bufnr
   session.follow_cursor = not session.follow_cursor
+  if target and vim.api.nvim_buf_is_valid(target) then
+    vim.b[target].hljod_follow = session.follow_cursor
+  end
   if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
     local bstate = M.buf_state(session, bufnr)
     local time_table = bstate and bstate.time_table or {}

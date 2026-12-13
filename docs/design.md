@@ -33,9 +33,11 @@ Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transi
 | `bufnr`, `proof_path`, `original_srt`, `revised_srt`, `segments`, `time_table`, `lines`, `ref_lines` | binding (derived from attached buffer) | `attach_buffer` / rebuild | `on_detach` |
 | `vim.b[buf].hljod_audio_key` | binding | `attach_buffer` | `on_detach` |
 | `vim.b[buf].hljod_audio_override` | buffer choice | explicit `attach_buffer` | `on_detach` (explicit detach/wipe) |
+| `vim.b[buf].hljod_speed` | buffer choice | `set_speed`/`speed_step` (default 1.0 when unset) | buffer owns it; cleared with buffer |
+| `vim.b[buf].hljod_follow` | buffer choice | `toggle_follow` (default `config.follow_cursor` when unset) | buffer owns it; cleared with buffer |
 | `vim.b[buf].hljod_keymaps` | binding | `keys.apply` | `keys.restore` in `on_detach` |
-| `speed_choice`, `speed_cache` | buffer choice | `new_session` / `set_speed` | `on_detach` (choice persists across stop/restart; applied on connect) |
-| `follow_cursor` | buffer choice | `new_session` / `toggle_follow` | session removed |
+| `speed_choice`, `speed_cache` | session mirror/display of buffer choice | loaded from buffer on attach/connect | `on_detach` clears session mirror; buffer value persists |
+| `follow_cursor` | session mirror of buffer choice | loaded from buffer on attach | `on_detach` clears session mirror; buffer value persists |
 | `loop_on`, `loop_a`, `loop_b` | process state | `toggle_loop` | `on_process_exit` (and loop marks/overlay cleared) |
 | `last_time_pos`, `duration` | process state | mpv events/property | `on_process_exit` |
 | `sub_ids`, `subs_ready`, `pending_sub_reload`, `subs_generation` | process state | `subs.load_tracks/select_tracks` | `on_process_exit` |
