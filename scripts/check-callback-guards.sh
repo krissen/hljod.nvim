@@ -8,6 +8,13 @@
 #     callback_live(, alive( or live(, or
 #   - carry a `-- no-state:` reason comment on the preceding line.
 #
+# Callbacks inside the multi-step action chains (toggle_loop,
+# shift_loop, set_loop_bounds = loop kind; play_from_line,
+# play_from_start = positioning kind) must additionally check the
+# action generation: the guard line must also contain action_live(.
+# A newer user action of the same kind supersedes the chain; the
+# token check is what stops a stale step from acting.
+#
 # Usage: check-callback-guards.sh [file ...]
 # Exits 1 if any listed callback is not guarded.
 set -u
@@ -21,11 +28,22 @@ for f in $files; do
     continue
   fi
   awk '
+    /^function M\.toggle_loop\(/ { chain = "loop"; prev = $0; next }
+    /^function M\.shift_loop\(/ { chain = "loop"; prev = $0; next }
+    /^local function set_loop_bounds\(/ { chain = "loop"; prev = $0; next }
+    /^function M\.play_from_line\(/ { chain = "positioning"; prev = $0; next }
+    /^function M\.play_from_start\(/ { chain = "positioning"; prev = $0; next }
+    /^(local )?function / { chain = "" }
     /function\(err|function\(res/ {
       n = NR
       line = $0
       if ((getline nxt) > 0) {
         if (nxt ~ /callback_live\(/ || nxt ~ /alive\(/ || nxt ~ /live\(/) {
+          if (chain != "" && nxt !~ /action_live\(/) {
+            printf "RED  %s:%d %s (chain %s callback without action_live)\n", FILENAME, n, line, chain
+            bad = 1
+            next
+          }
           printf "OK   %s:%d %s\n", FILENAME, n, line
           next
         }
