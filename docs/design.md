@@ -54,6 +54,8 @@ Filename derivation, in the same directory as the proofreading file: `<clip>_pro
 
 The line parser matches `^%[(%d+):(%d+)%.(%d+)%]%s+(.-):%s+(.*)$` and converts the time as `minutes*60 + seconds + fraction`, where the fraction is read generically (`0.<digits>`) so `cc` with two digits works but three digits do not break parsing. A segment without a `SPEAKER:` part is read with an empty speaker. Lines that belong to no segment (orphans before the first timestamp, malformed timestamp-like lines, empty-label lines) are warned about with line numbers at save instead of being dropped silently.
 
+The proofreading file is the only source of the transcript text; everything else (coverage, tags, bookmarks, comments, status) lives in a sidecar file anchored in the recording time, and the display layer can be switched on and off (`docs/research.md` section 5).
+
 The time table is rebuilt on `TextChanged`, `BufWritePost` and attach, and `line_for_time(t)` is a binary search that returns the index of the last line with start `<= t`, `nil` before the first line and the last line after the last start. `time-pos` events can arrive many times per second and only line changes may cost work.
 
 ## IPC
@@ -92,7 +94,7 @@ The view is a 120 s window (configurable) that pans to keep the position about o
 
 ## Loop mode
 
-`config.loop_back_seconds = 20` (N) and `config.loop_seconds = 30` (M) by default. The loop is always set with explicit `set_property ab-loop-a`/`ab-loop-b` (the value `"no"` turns it off), never with mpv's stateful `ab-loop` command.
+`config.loop_back_seconds = 20` (N) and `config.loop_seconds = 30` (M) by default. The values are working values, not evidence-based; context around a span helps (`docs/research.md` section 3). The loop is always set with explicit `set_property ab-loop-a`/`ab-loop-b` (the value `"no"` turns it off), never with mpv's stateful `ab-loop` command.
 
 Loop mode has two states with the same toggle key: continuous listening and loop-and-correct. Each transition defines what happens to playback, the loop and the cursor.
 
@@ -162,4 +164,4 @@ Test files: `test_parser.lua` (pure parser, time table, srt, speech fixture), `t
 
 Not built: waveform or other audio visualization in Lua beyond the editor text band (mpv does it with showwaves), decoding/buffering/audio output (mpv), the A–B loop mechanism itself (mpv `ab-loop-a`/`ab-loop-b`), speed change or pitch correction (mpv `speed`), subtitle rendering/two-track display/reload (mpv `sid`, `secondary-sid`, `sub-add`, `sub-reload`), mp3 seek accuracy workarounds beyond measured CBR behavior.
 
-Conscious deferrals: the embedded tiling layout from the requirements (waveform band above, right-hand rolling text or other-buffer diff in Neovim's own windows). v1 shows both subtitles in mpv's window, the current line as an extmark in the proofreading file, and the original in loop mode with the mini.diff overlay in the same buffer. Auto-pause on typing and rewind on resume; continuous cursor-to-player sync beyond play-from-line; insert-mode key chords; a key to switch primary/secondary subtitle track; `corrections.json` and the pandoc build; global shortcuts outside the editor (Hammerspoon/skhd); a TUI or web variant; and editing timestamps as a different operation than normal text editing.
+Conscious deferrals: the embedded tiling layout from the requirements (waveform band above, right-hand rolling text or other-buffer diff in Neovim's own windows). v1 shows both subtitles in mpv's window, the current line as an extmark in the proofreading file, and the original in loop mode with the mini.diff overlay in the same buffer. Auto-pause on typing and rewind on resume; continuous cursor-to-player sync beyond play-from-line; insert-mode key chords; a key to switch primary/secondary subtitle track; `corrections.json` and the pandoc build; global shortcuts outside the editor (Hammerspoon/skhd); a TUI or web variant; and editing timestamps as a different operation than normal text editing. In the generated right-hand view the speaker side alternates at a turn change and color carries speaker identity; in the proofreading window only color per speaker is possible (neovim/neovim#35341, `docs/research.md` section 5). A retype segment command (retyping beats post-editing above about 20–30 % word errors per segment; `docs/research.md` section 3).
