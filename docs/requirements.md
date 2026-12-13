@@ -5,7 +5,7 @@ The workflow is a transcript proofreading tool for Neovim (or Neovide) that repl
 ## Layout (tiling)
 
 - Above a band with the audio: waveform with playback position and the active loop span marked.
-- Left: the korr file in Neovim/Neovide (one segment per line, `[mm:ss.cc] SPEAKER: text`).
+- Left: the proofreading file in Neovim/Neovide (one segment per line, `[mm:ss.cc] SPEAKER: text`).
 - Right: scrolling subtitles or a rendered result, with the original and the revised version side by side or as a diff.
 
 ## Playback
@@ -22,8 +22,8 @@ The workflow is a transcript proofreading tool for Neovim (or Neovide) that repl
 - The current line is marked and the subtitles scroll with the sound.
 - The original and the revised version are shown together.
 - When the file is saved the revised subtitle is updated.
-- Later: the korr file is compared with the machine transcript and becomes `corrections.json`, so that `transcript2pandoc --corrections --annotated` builds the proofread document.
+- Later: the proofreading file is compared with the machine transcript and becomes `corrections.json`, so that `transcript2pandoc --corrections --annotated` builds the proofread document.
 
 ## Cheap path (to try against the measured gaps)
 
-mpv already has much of this built in: A–B-loop, speed, waveform via `--lavfi-complex` (showwaves), two subtitle tracks at the same time (`secondary-sid`: original as the secondary track, revised as primary) and `sub-reload` when the file is saved. What needs building is the loop (back N seconds, loop M seconds, move the span), the sync between line and time, and the srt from the korr file when it is saved.
+mpv already has much of this built in: A–B-loop, speed, waveform via `--lavfi-complex` (showwaves), two subtitle tracks at the same time (`secondary-sid`: original as the secondary track, revised as primary) and `sub-reload` when the file is saved. What needs building is the loop (back N seconds, loop M seconds, move the span), the sync between line and time, and the srt from the proofreading file when it is saved.

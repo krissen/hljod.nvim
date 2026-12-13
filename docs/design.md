@@ -1,6 +1,6 @@
 # hljod.nvim: design
 
-hljod.nvim is a thin Lua plugin over mpv's JSON IPC. The plugin owns only what mpv does not: line parsing and a time table for the korr file, one session per audio file, loop mode as its own toggle logic on top of `ab-loop-a`/`ab-loop-b`, cursor/extmark that follows the audio, generation of the revised srt from the buffer on save, and the key table as data.
+hljod.nvim is a thin Lua plugin over mpv's JSON IPC. The plugin owns only what mpv does not: line parsing and a time table for the proofreading file, one session per audio file, loop mode as its own toggle logic on top of `ab-loop-a`/`ab-loop-b`, cursor/extmark that follows the audio, generation of the revised srt from the buffer on save, and the key table as data.
 
 The goal is a transcript proofreading workflow in Neovim (or Neovide) while listening: mpv plays the recording, the editor controls playback, the current segment is marked, and the revised subtitle is regenerated from the buffer on every save.
 
@@ -21,7 +21,7 @@ Small modules under `lua/hljod/`, each with one testable job outside the Neovim 
 - `help.lua` shows the floating key help.
 - `subs.lua` writes the revised srt and reloads it in mpv.
 
-Session state (mpv process, IPC connection, time table, loop toggle, follow toggle, duration cache) lives in one table object per audio file, keyed by canonical audio path. Invariant: one session owns exactly one buffer, and one buffer has at most one session (`vim.b.hljod_audio_key` points to the session key). A second korr buffer for the same audio is refused with a notice naming the buffer that already owns that audio; the reason is simple lifecycle (one transcript file per recording, so one owner, one cleanup path). The same korr file shown in two windows is the same buffer and is unaffected. Two different audio clips can still have two mpv instances at the same time.
+Session state (mpv process, IPC connection, time table, loop toggle, follow toggle, duration cache) lives in one table object per audio file, keyed by canonical audio path. Invariant: one session owns exactly one buffer, and one buffer has at most one session (`vim.b.hljod_audio_key` points to the session key). A second proofreading buffer for the same audio is refused with a notice naming the buffer that already owns that audio; the reason is simple lifecycle (one transcript file per recording, so one owner, one cleanup path). The same proofreading file shown in two windows is the same buffer and is unaffected. Two different audio clips can still have two mpv instances at the same time.
 
 ### Session field ownership
 
@@ -30,7 +30,7 @@ Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transi
 | Field | Owner | Created/applied | Cleared |
 |---|---|---|---|
 | `key`, `audio`, `original_srt`, `revised_srt`, `socket_path` | session identity / derived | `new_session` / `attach_buffer` | session removed |
-| `bufnr`, `korr_path`, `segments`, `time_table`, `lines`, `ref_lines` | binding | `attach_buffer` / rebuild | `on_detach` |
+| `bufnr`, `proof_path`, `segments`, `time_table`, `lines`, `ref_lines` | binding | `attach_buffer` / rebuild | `on_detach` |
 | `vim.b[buf].hljod_audio_key` | binding | `attach_buffer` | `on_detach` |
 | `vim.b[buf].hljod_audio_override` | buffer choice | explicit `attach_buffer` | `on_detach` (explicit detach/wipe) |
 | `vim.b[buf].hljod_keymaps` | binding | `keys.apply` | `keys.restore` in `on_detach` |
@@ -44,9 +44,9 @@ Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transi
 | winbar, autocommands, waveform band/window, keymaps | binding resources | attach (`init.attach_buffer`, `status.apply_win`, `waveform.open`, `keys.apply`) | `on_detach` |
 | current-line mark, loop range marks, diff overlay, waveform position marker | process-state display | time-pos/loop toggles | `on_process_exit` (and `on_detach`)
 
-Attachment happens in `setup()` via `BufReadPost` (and `BufEnter` as a safety net) for buffers matching `config.files` (default `*_korr.txt`), plus the explicit command `:HljodAttach [audio]` for files that break the pattern. Korr files are plain `.txt` that the plugin must not steal globally.
+Attachment happens in `setup()` via `BufReadPost` (and `BufEnter` as a safety net) for buffers matching `config.files` (default `*_proof.txt`), plus the explicit command `:HljodAttach [audio]` for files that break the pattern. Proofreading files are plain `.txt` that the plugin must not steal globally.
 
-Filename derivation, in the same directory as the korr file: `<clip>_korr.txt` gives the stem `<clip>`; the audio file is searched in order among `config.audio_exts` (default `{ ".mp3", ".wav", ".m4a", ".flac" }`) and the first existing file wins; the original subtitle is `<clip>.srt` and the revised one is `<clip>_korr.srt` next to the korr file. If no audio file is found the plugin reports it with `vim.notify` and does not start mpv.
+Filename derivation, in the same directory as the proofreading file: `<clip>_proof.txt` gives the stem `<clip>`; the audio file is searched in order among `config.audio_exts` (default `{ ".mp3", ".wav", ".m4a", ".flac" }`) and the first existing file wins; the original subtitle is `<clip>.srt` and the revised one is `<clip>_proof.srt` next to the proofreading file. If no audio file is found the plugin reports it with `vim.notify` and does not start mpv.
 
 The line parser matches `^%[(%d+):(%d+)%.(%d+)%]%s+(.-):%s+(.*)$` and converts the time as `minutes*60 + seconds + fraction`, where the fraction is read generically (`0.<digits>`) so `cc` with two digits works but three digits do not break parsing. A segment without a `SPEAKER:` part is read with an empty speaker. Lines that belong to no segment (orphans before the first timestamp, malformed timestamp-like lines, empty-label lines) are warned about with line numbers at save instead of being dropped silently.
 
@@ -80,7 +80,7 @@ Extra flags can be added without code changes via `config.mpv_args_extra`. Tests
 
 ## Editor waveform
 
-A thin waveform window above the korr buffer shows the audio as text (block characters). Peaks are computed once from the audio file; playback position and loop span are marked with extmarks. mpv runs without a window by default when the editor waveform is used.
+A thin waveform window above the proofreading buffer shows the audio as text (block characters). Peaks are computed once from the audio file; playback position and loop span are marked with extmarks. mpv runs without a window by default when the editor waveform is used.
 
 Peaks are computed asynchronously at attach by spawning ffmpeg to decode to raw s16le mono and taking the max absolute value per 0.1 s bucket in Lua (full-rate path, about 0.7 s for a 10 minute clip). The band redraws only when the position column, span or window width actually changes, never on every `time-pos` event.
 
@@ -96,7 +96,7 @@ Transition continuous → loop (key press at playback position P): current `time
 
 Transition loop → continuous (same key, the spot is corrected): both loop bounds are set to `"no"`, playback continues from wherever it is inside the span with no seek and with pause state unchanged, and the cursor is left where correction left it if follow was off — if follow was on it resumes and the cursor syncs to `line_for_time(current position)`.
 
-The loop overlay: the reference text is the machine original reshaped to korr format, one line per cue from the original srt with the same `[mm:ss.cc] SPEAKER: text` form as the korr file (built by the parser, cached per session, and each cue paired with the korr line by time — not by index — so merges, splits and removed lines only mark the affected lines). On loop entry it is set with `MiniDiff.set_ref_text(buffer, reference lines)` and the overlay is turned on if not already on (state read with `MiniDiff.get_buf_data(buffer).overlay` because `toggle_overlay` only toggles). On loop exit the overlay is turned off if it was on; shifting the span leaves the overlay unchanged.
+The loop overlay: the reference text is the machine original reshaped to proof format, one line per cue from the original srt with the same `[mm:ss.cc] SPEAKER: text` form as the proofreading file (built by the parser, cached per session, and each cue paired with the proofreading line by time — not by index — so merges, splits and removed lines only mark the affected lines). On loop entry it is set with `MiniDiff.set_ref_text(buffer, reference lines)` and the overlay is turned on if not already on (state read with `MiniDiff.get_buf_data(buffer).overlay` because `toggle_overlay` only toggles). On loop exit the overlay is turned off if it was on; shifting the span leaves the overlay unchanged.
 
 Loop-span line marking is controlled by `config.loop_mark` (`"sign" | "line" | "both" | "none"`, default `"sign"`). In sign mode the extmark priority is 150, lower than mini.diff's default (199), so the diff sign wins when both sit on the same row in a one-column signcolumn. README recommends `signcolumn=yes` (or `yes:2`) so the gutter does not shift on loop toggle.
 
@@ -120,7 +120,7 @@ Rebuilding the table on `TextChanged` does not move the cursor; the next `time-p
 
 ## Subtitles from the buffer
 
-The revised srt is written to `<clip>_korr.srt` next to the korr file, atomically via a temporary file in the same directory plus `os.rename`, on every `BufWritePost` on an attached buffer and once at mpv start (from the buffer's current content). mpv must never read a half-written file on `sub-reload`.
+The revised srt is written to `<clip>_proof.srt` next to the proofreading file, atomically via a temporary file in the same directory plus `os.rename`, on every `BufWritePost` on an attached buffer and once at mpv start (from the buffer's current content). mpv must never read a half-written file on `sub-reload`.
 
 Generation is a pure function `parser.to_srt(lines, last_end)` that builds one block per parseable line with start from the line, end from the next line's start, and for the last line `last_end` (the session's known duration, otherwise `start + config.srt_last_seconds`, default 10). Timestamps are written as `HH:MM:SS,mmm` and the subtitle is written as speaker runs `[SPEAKER]: text` per cue (empty speaker gives only the text; a speaker change inside the segment becomes its own line in the same cue, timestamp inherited). Non-monotonic times in the file produce a warning instead of an invalid srt.
 
@@ -138,7 +138,7 @@ Suffixes after the prefix: `play_pause` `<Space>`, `play_from_line` `<CR>`, `see
 
 Each mapping is set buffer-locally with a `desc`, and if which-key.nvim is present the plugin registers a `+hljod` group under the prefix. No dependency is forced.
 
-Known cost of the `'` prefix (documented in README): it shadows the mark jumps `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change) and `'0`, `'7`, `'8` (jump-list positions) in korr buffers; backtick variants keep working and `''` (jump back) is not shadowed. The default `§` shadows none of these.
+Known cost of the `'` prefix (documented in README): it shadows the mark jumps `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change) and `'0`, `'7`, `'8` (jump-list positions) in proofreading buffers; backtick variants keep working and `''` (jump back) is not shadowed. The default `§` shadows none of these.
 
 ## Tests
 
@@ -146,7 +146,7 @@ mini.test with `tests/minimal_init.lua` and `make test` running `nvim --headless
 
 `tests/minimal_init.lua` looks for mini.nvim in order: `$HLJOD_MINI_NVIM`, `./deps/mini.nvim`, `stdpath("data") .. "/lazy/mini.nvim"`.
 
-Real-mpv tests: each mpv test file generates a CBR sine tone with ffmpeg in a unique directory under `./.tmp/tests/` in the worktree, opens a korr fixture, calls `setup({ window = false, mpv_args_extra = { "--ao=null", "--vo=null" } })` and starts the session. Waits use `vim.wait(timeout, condition, interval)` which pumps libuv events, and assertions read the property back over the same persistent connection (`time-pos` after seek with tolerance 0.15 s on CBR, `speed` after speed change, `ab-loop-a`/`ab-loop-b` after loop toggle/shift, `sub-text` after save and `sub-reload`).
+Real-mpv tests: each mpv test file generates a CBR sine tone with ffmpeg in a unique directory under `./.tmp/tests/` in the worktree, opens a proofreading fixture, calls `setup({ window = false, mpv_args_extra = { "--ao=null", "--vo=null" } })` and starts the session. Waits use `vim.wait(timeout, condition, interval)` which pumps libuv events, and assertions read the property back over the same persistent connection (`time-pos` after seek with tolerance 0.15 s on CBR, `speed` after speed change, `ab-loop-a`/`ab-loop-b` after loop toggle/shift, `sub-text` after save and `sub-reload`).
 
 Cleanup is proven, not assumed: `post_case` stops the session in `pcall` even on failure, and each mpv test file has a `post_once` hook that asserts that `pgrep -f "mpv.*hljod-"` is empty after the file and that the socket file under `/tmp` is gone.
 
@@ -158,4 +158,4 @@ Test files: `test_parser.lua` (pure parser, time table, srt, speech fixture), `t
 
 Not built: waveform or other audio visualization in Lua beyond the editor text band (mpv does it with showwaves), decoding/buffering/audio output (mpv), the A–B loop mechanism itself (mpv `ab-loop-a`/`ab-loop-b`), speed change or pitch correction (mpv `speed`), subtitle rendering/two-track display/reload (mpv `sid`, `secondary-sid`, `sub-add`, `sub-reload`), mp3 seek accuracy workarounds beyond measured CBR behavior.
 
-Conscious deferrals: the embedded tiling layout from the requirements (waveform band above, right-hand rolling text or other-buffer diff in Neovim's own windows) — v1 shows both subtitles in mpv's window, the current line as an extmark in the korr file and the original in loop mode with the mini.diff overlay in the same buffer; auto-pause on typing and rewind on resume; continuous cursor→player sync beyond play-from-line; insert-mode key chords; a key to switch primary/secondary subtitle track; `corrections.json` and the pandoc build; global shortcuts outside the editor (Hammerspoon/skhd); a TUI or web variant; editing timestamps as a different operation than normal text editing.
+Conscious deferrals: the embedded tiling layout from the requirements (waveform band above, right-hand rolling text or other-buffer diff in Neovim's own windows) — v1 shows both subtitles in mpv's window, the current line as an extmark in the proofreading file and the original in loop mode with the mini.diff overlay in the same buffer; auto-pause on typing and rewind on resume; continuous cursor→player sync beyond play-from-line; insert-mode key chords; a key to switch primary/secondary subtitle track; `corrections.json` and the pandoc build; global shortcuts outside the editor (Hammerspoon/skhd); a TUI or web variant; editing timestamps as a different operation than normal text editing.
