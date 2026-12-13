@@ -122,10 +122,10 @@ function M.parse_lines(lines)
   return segments
 end
 
---- Line numbers worth warning about at save time: continuation-shaped
---- lines before the first timestamped segment (orphans), and lines
---- that start like a timestamp (`^%[%d`) but do not parse -- those are
---- kept as continuation text, but never silently.
+--- Line numbers worth warning about at save time, with a category
+--- for each: "orphan" (before the first timestamped segment),
+--- "malformed" (timestamp-like but does not parse), "empty"
+--- (empty speaker label). Each entry is { lnum = n, category = c }.
 function M.unparsed_lines(lines)
   local known = known_speakers(lines)
   local bad = {}
@@ -134,10 +134,44 @@ function M.unparsed_lines(lines)
     if M.parse_line(line) then
       seen_segment = true
     elseif line:match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known)) then
-      bad[#bad + 1] = i
+      local category = "orphan"
+      if line:match("^%[%d") then
+        category = "malformed"
+      elseif empty_speaker_label(line, known) then
+        category = "empty"
+      end
+      bad[#bad + 1] = { lnum = i, category = category }
     end
   end
   return bad
+end
+
+--- Wording for the unparsed_lines entries, for the save warning.
+--- Each bad line gets a clause that says what actually happened to it:
+--- orphans and empty labels are skipped, malformed timestamps are
+--- kept as continuation text of the previous segment.
+function M.unparsed_warning(bad)
+  local lnums = {}
+  local clauses = {}
+  for _, entry in ipairs(bad) do
+    lnums[#lnums + 1] = entry.lnum
+    if entry.category == "malformed" then
+      clauses[#clauses + 1] = "line "
+        .. entry.lnum
+        .. " looks like a timestamp but does not parse; kept as text of the previous segment, fix the timestamp"
+    elseif entry.category == "empty" then
+      clauses[#clauses + 1] = "line " .. entry.lnum .. " has an empty speaker label; skipped in revised srt"
+    else
+      clauses[#clauses + 1] = "line "
+        .. entry.lnum
+        .. " is an orphan before the first timestamped segment; skipped in revised srt"
+    end
+  end
+  return tostring(#bad)
+    .. " line(s) not parsed as segments (lines "
+    .. table.concat(lnums, ", ")
+    .. "): "
+    .. table.concat(clauses, "; ")
 end
 
 --- Time table sorted by start time; entries keep their buffer line number.

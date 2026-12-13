@@ -181,10 +181,36 @@ T["continuation before the first segment is unparsed, blanks are fine"] = functi
     "orphan continuation",
     "[00:00.00] SPEAKER_00: first real segment",
   }
-  MiniTest.expect.equality(parser.unparsed_lines(lines), { 1, 3 })
+  local unparsed = parser.unparsed_lines(lines)
+  MiniTest.expect.equality(#unparsed, 2)
+  MiniTest.expect.equality(unparsed[1].lnum, 1)
+  MiniTest.expect.equality(unparsed[1].category, "orphan")
+  MiniTest.expect.equality(unparsed[2].lnum, 3)
+  MiniTest.expect.equality(unparsed[2].category, "orphan")
   local segments = parser.parse_lines(lines)
   MiniTest.expect.equality(#segments, 1)
   MiniTest.expect.equality(#segments[1].parts, 1)
+end
+
+T["unparsed_lines reports each category with its line number"] = function()
+  local lines = {
+    "orphan line",
+    "[00:00.00] SPEAKER_00: first",
+    "[00:01.00] SPEAKER_01: intro",
+    "SPEAKER_01: ",
+    "[00:05,10] SPEAKER_01: typo",
+  }
+  local unparsed = parser.unparsed_lines(lines)
+  MiniTest.expect.equality(#unparsed, 3)
+  MiniTest.expect.equality(unparsed[1].lnum, 1)
+  MiniTest.expect.equality(unparsed[1].category, "orphan")
+  MiniTest.expect.equality(unparsed[2].lnum, 4)
+  MiniTest.expect.equality(unparsed[2].category, "empty")
+  MiniTest.expect.equality(unparsed[3].lnum, 5)
+  MiniTest.expect.equality(unparsed[3].category, "malformed")
+  local warning = parser.unparsed_warning(unparsed)
+  MiniTest.expect.equality(warning:find("line 5 looks like a timestamp but does not parse", 1, true) ~= nil, true)
+  MiniTest.expect.equality(warning:find("kept as text of the previous segment", 1, true) ~= nil, true)
 end
 
 T["overlay reference pairs cues to proofreading lines by time (A1 matrix)"] = function()
@@ -256,7 +282,10 @@ T["speaker label needs a space after the colon and text after it"] = function()
   local segments = parser.parse_lines(lines)
   MiniTest.expect.equality(#segments[1].parts, 2)
   MiniTest.expect.equality(segments[1].parts[2].text, "SPEAKER_01:Ja.")
-  MiniTest.expect.equality(parser.unparsed_lines(lines), { 3 })
+  local unparsed = parser.unparsed_lines(lines)
+  MiniTest.expect.equality(#unparsed, 1)
+  MiniTest.expect.equality(unparsed[1].lnum, 3)
+  MiniTest.expect.equality(unparsed[1].category, "empty")
 end
 
 T["speaker labels with å/ä/ö and spaces are recognised when known"] = function()

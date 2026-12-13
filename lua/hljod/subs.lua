@@ -56,14 +56,7 @@ function M.write_revised(session, bufnr)
   local text, ok = parser.to_srt(lines, last_end_for(session, segments))
   -- validate
   if #unparsed > 0 then
-    notify(
-      "hljod: "
-        .. tostring(#unparsed)
-        .. " line(s) before the first timestamped segment (lines "
-        .. table.concat(unparsed, ", ")
-        .. "); skipped in revised srt",
-      vim.log.levels.WARN
-    )
+    notify("hljod: " .. parser.unparsed_warning(unparsed), vim.log.levels.WARN)
   end
   if not ok or not text then
     notify("hljod: segment times are not monotonic; revised srt not written", vim.log.levels.WARN)

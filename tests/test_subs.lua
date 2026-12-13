@@ -316,4 +316,28 @@ T["malformed timestamp-like lines warn at save but stay as text"] = function()
   MiniTest.expect.equality(generated:find("[1:02.5]SPEAKER_01: b", 1, true) ~= nil, true)
 end
 
+T["unparsed lines are warned per category at save"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "orphan line" })
+  vim.api.nvim_buf_set_lines(bufnr, 1, 1, false, { "SPEAKER_01: " })
+  vim.api.nvim_buf_set_lines(bufnr, 2, 2, false, { "[00:05,10] SPEAKER_01: typo" })
+  vim.cmd.write()
+  vim.notify = original_notify
+  local found = false
+  for _, message in ipairs(messages) do
+    if
+      message:find("line 1 is an orphan", 1, true)
+      and message:find("line 2 has an empty speaker label", 1, true)
+      and message:find("line 3 looks like a timestamp but does not parse", 1, true)
+    then
+      found = true
+    end
+  end
+  MiniTest.expect.equality(found, true)
+end
+
 return T
