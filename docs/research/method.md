@@ -109,7 +109,7 @@ Newly ingested:
 - `Bucholtz2000`: Journal of Pragmatics 32(10):1439-1465, doi 10.1016/S0378-2166(99)00094-6 (abstract only read).
 - `Macwhinney2026`: the CHAT manual, version dated 2026-12-03.
 - `W3C2013`: PROV-DM.
-- `TEIConsortium2026` (ch. 8), `TEIConsortium2026a` (ch. 22), `TEIConsortium2026b` (ch. 12), TEI P5 4.12.0. Chapter 2 (the header) was also fetched but not ingested; it concerns `revisionDesc`.
+- `TEIConsortium2026` (ch. 8), `TEIConsortium2026b` (ch. 22), `TEIConsortium2026a` (ch. 12), TEI P5 4.12.0. Chapter 2 (the header) was also fetched but not ingested; it concerns `revisionDesc`.
 
 Already in the reference library (read in full text or in part): `WollinGiering2024` (read: section 3 and 5.3), `Davidson2009` (read: the section on reporting), `Koenecke2024` (abstract, introduction), `Vesterbacka2025` (sections 3 and 5), `Baranski2025` (abstract and introduction), `Bokhove2018` (abstract), `Bain2023`, `Radford2023`, `OpenAIWhisperLargeV3`.
 
