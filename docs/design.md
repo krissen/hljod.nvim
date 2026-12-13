@@ -132,13 +132,13 @@ The secondary subtitle is rendered in mpv's window above the primary one (only w
 
 ## Keys
 
-One common prefix for everything, default `§` (section sign, unshifted on a Swedish Mac keyboard, no function in Vim), as its own setting `config.keys_prefix`, and the keys after the prefix as data. Same scheme in Neovide and terminal, normal mode only in v1. Apostrophe `'` remains a documented alternative.
+One common prefix for everything, default `<localleader>` (Vim's prefix for buffer-local mappings, kept free from global `<leader>` mappings such as gitsigns `<leader>h...`), as its own setting `config.keys_prefix`, and the keys after the prefix as data. `§` is a convenient alternative on a Swedish keyboard. Same scheme in Neovide and terminal, normal mode only in v1. Apostrophe `'` remains a documented alternative.
 
 Suffixes after the prefix: `play_pause` `<Space>`, `play_from_line` `<CR>`, `seek_back_3` `h`, `seek_forward_3` `l`, `loop_toggle` `b`, `loop_shift_back` `k`, `loop_shift_forward` `j`, `follow_toggle` `f`, `speed_70` `7`, `speed_100` `0`, `speed_140` `8`, `speed_step_up` `+`, `speed_step_down` `-`, `play_from_start` `r`, `stop` `s`, `detach` `d`, `help` `.`. Every suffix is reachable without Shift and without Option on a Swedish Mac keyboard (enforced by `test_keys.lua`). The allowed suffixes are lowercase a–z, digits, `<Space>`, `<CR>` and the characters `.`, `,`, `-`, `+`, `'`. Speed steps are additive percentage points (100 → 103 → 106). All actions are also exposed as user commands (`:HljodPlayPause`, `:HljodLoopToggle`, `:HljodDetach`, `:HljodHelp` and more), so key bindings are never the only way in. A user's `config.keys` contains complete lhs strings (or `false` to disable an action) and replaces prefix+suffix per action.
 
 Each mapping is set buffer-locally with a `desc`, and if which-key.nvim is present the plugin registers a `+hljod` group under the prefix. No dependency is forced.
 
-Known cost of the `'` prefix (documented in README): it shadows the mark jumps `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change) and `'0`, `'7`, `'8` (jump-list positions) in proofreading buffers; backtick variants keep working and `''` (jump back) is not shadowed. The default `§` shadows none of these.
+Known cost of the `'` prefix (documented in README): it shadows the mark jumps `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change) and `'0`, `'7`, `'8` (jump-list positions) in proofreading buffers; backtick variants keep working and `''` (jump back) is not shadowed. The default `<localleader>` shadows none of these.
 
 ## Tests
 
