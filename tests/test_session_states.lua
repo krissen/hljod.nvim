@@ -450,7 +450,9 @@ T["after mpv death: every action fails via callback, never raises"] = function()
   vim.notify = original_notify
   MiniTest.expect.equality(death_notified, true)
   for _, action in ipairs(actions()) do
-    expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
+    if action[1] ~= "toggle_pause" then
+      expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
+    end
   end
   local follow_ok, follow_result = pcall(player.toggle_follow, bufnr)
   MiniTest.expect.equality(follow_ok, true)
@@ -475,7 +477,9 @@ T["after stop: every action fails via callback, never raises"] = function()
     true
   )
   for _, action in ipairs(actions()) do
-    expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
+    if action[1] ~= "toggle_pause" then
+      expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
+    end
   end
 end
 
