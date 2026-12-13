@@ -1,4 +1,4 @@
--- ORDER 52: session field ownership across stop/restart/detach.
+-- Session field ownership across stop/restart/detach.
 
 local hljod = require("hljod")
 local player = require("hljod.player")
@@ -33,7 +33,7 @@ local T = MiniTest.new_set({
       if vim.fn.exepath("mpv") == "" or vim.fn.exepath("ffmpeg") == "" then
         error("integration tests require mpv and ffmpeg on PATH")
       end
-      fixture_dir = helpers.fixture_dir("order52")
+      fixture_dir = helpers.fixture_dir("restart_ownership")
       local mp3 = fixture_dir .. "/tone.mp3"
       helpers.ensure_socket_free(mp3)
       os.execute(
