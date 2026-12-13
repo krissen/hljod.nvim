@@ -138,8 +138,8 @@ function M.select_tracks(session, done, proc, bufnr)
         M.select_tracks(session, finish, proc, bufnr)
       end)
     else
-      if session.subs_ready then
-        session.subs_generation = (session.subs_generation or 0) + 1
+      if session.subs_ready and proc then
+        proc.subs_generation = (proc.subs_generation or 0) + 1
       end
       finish()
     end

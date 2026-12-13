@@ -221,7 +221,6 @@ local function new_session(layout)
     job = nil,
     proc_dead = true,
     ipc = ipc_module.new(),
-    owns_socket = false,
     state = "idle",
     command_queue = {},
     not_running_warned = false,
@@ -235,12 +234,9 @@ local function new_session(layout)
     follow_cursor = config.current.follow_cursor,
     speed_cache = 1.0,
     speed_choice = 1.0,
-    speed_target_touched = false,
     sub_ids = nil,
     subs_ready = nil,
     pending_sub_reload = nil,
-    subs_generation = nil,
-    log_tail = {},
   }
   session.send_command = function(command, cb)
     return dispatch(session, command, cb)
@@ -261,6 +257,8 @@ local function new_process(session, generation, start_generation)
     load_error_notified = false,
     connect_error = nil,
     log_tail = {},
+    speed_target_touched = false,
+    subs_generation = 0,
     cleaned = false,
   }
 end
@@ -390,7 +388,6 @@ local function on_detach(session)
   session.loop_b = nil
   session.speed_choice = nil
   session.speed_cache = nil
-  session.speed_target_touched = false
   session.follow_cursor = nil
   session.sub_ids = nil
   session.subs_ready = nil
@@ -407,8 +404,6 @@ local function on_process_exit(session)
   session.sub_ids = nil
   session.subs_ready = nil
   session.pending_sub_reload = nil
-  session.subs_generation = nil
-  session.speed_target_touched = false
   session.finish_connect = nil
   session.wave_dirty = true
   session.speed_cache = session.speed_choice or 1.0
@@ -432,13 +427,48 @@ local function on_process_connect(session)
   local choice = bufnr and buffer_speed_choice(bufnr) or (session.speed_choice or 1.0)
   session.speed_choice = choice
   session.speed_cache = choice
-  session.speed_target_touched = false
+  if proc then
+    proc.speed_target_touched = false
+  end
   status.update(session)
   M.set_property(session, "speed", choice, function(err)
     if not M.callback_live(session, proc, bufnr, err) then
       return
     end
   end)
+end
+
+--- The one process-ending transition, used by every teardown path
+--- (process exit, session cleanup, stop): mark the stop request,
+--- move to the terminal state ("stopped" when a stop was requested,
+--- else "dead") from the states that can end, and fail queued
+--- commands. With `clear_fields` the process is gone, so the
+--- session's process fields are cleared too; without it (stop
+--- requested while mpv still exits) the process reference stays
+--- until the exit path finalizes it.
+local function end_process(session, proc, stop_requested, clear_fields)
+  if proc then
+    proc.stop_requested = stop_requested
+  end
+  session.stop_requested = stop_requested
+  if clear_fields then
+    session.process = nil
+    session.job = nil
+    session.ipc = ipc_module.new()
+    session.proc_dead = true
+  end
+  if stop_requested then
+    if session.state == "connecting" or session.state == "connected" or session.state == "idle" then
+      set_state(session, "stopped")
+    end
+  else
+    if session.state == "connecting" or session.state == "connected" then
+      set_state(session, "dead")
+    end
+  end
+  if session.command_queue and #session.command_queue > 0 then
+    fail_queue(session, NOT_RUNNING_ERR)
+  end
 end
 
 local function cleanup_process(proc)
@@ -469,28 +499,8 @@ local function cleanup_process(proc)
   end
 
   -- Current process: clear session process state only.
-  session.process = nil
-  session.job = nil
-  session.ipc = ipc_module.new()
-  session.owns_socket = false
-  session.stop_requested = proc.stop_requested
-  session.load_failed = proc.load_failed
-  session.load_error_notified = proc.load_error_notified
-  session.log_tail = proc.log_tail
-  session.proc_dead = true
   on_process_exit(session)
-  if proc.stop_requested then
-    if session.state == "connecting" or session.state == "connected" or session.state == "idle" then
-      set_state(session, "stopped")
-    end
-  else
-    if session.state == "connecting" or session.state == "connected" then
-      set_state(session, "dead")
-    end
-  end
-  if session.command_queue and #session.command_queue > 0 then
-    fail_queue(session, NOT_RUNNING_ERR)
-  end
+  end_process(session, proc, proc.stop_requested, true)
   status.update(session)
   return true
 end
@@ -556,16 +566,9 @@ local function cleanup_session(session)
   on_detach(session)
 
   if had_process then
-    proc.stop_requested = true
-    session.stop_requested = true
-    if session.state == "connecting" or session.state == "connected" then
-      set_state(session, "stopped")
-    end
+    end_process(session, proc, true, false)
     if was_connected then
       proc.ipc:send({ "quit" })
-    end
-    if session.command_queue and #session.command_queue > 0 then
-      fail_queue(session, NOT_RUNNING_ERR)
     end
     if proc.job then
       local job = proc.job
@@ -589,23 +592,8 @@ local function cleanup_session(session)
   end
   session.cleaned = true
   session.generation = (session.generation or 0) + 1
-  if session.stop_requested then
-    if session.state == "connecting" or session.state == "connected" or session.state == "idle" then
-      set_state(session, "stopped")
-    end
-  else
-    if session.state == "connecting" or session.state == "connected" then
-      set_state(session, "dead")
-    end
-  end
-  if session.command_queue and #session.command_queue > 0 then
-    fail_queue(session, NOT_RUNNING_ERR)
-  end
+  end_process(session, proc, session.stop_requested, true)
   local restart_fn = session.lifecycle_start
-  session.proc_dead = true
-  session.job = nil
-  session.process = nil
-  session.ipc = ipc_module.new()
   if M.sessions[session.key] == session then
     M.sessions[session.key] = nil
   end
@@ -686,11 +674,7 @@ local function launch(session, generation, start_generation)
   session.process = proc
   session.ipc = proc.ipc
   session.job = nil
-  session.owns_socket = false
   session.stop_requested = false
-  session.load_failed = false
-  session.load_error_notified = false
-  session.log_tail = proc.log_tail
   session.proc_dead = false
 
   local function alive()
@@ -760,14 +744,10 @@ local function launch(session, generation, start_generation)
   session.job = proc.job
   if proc.job > 0 then
     proc.owns_socket = true
-    session.owns_socket = true
   end
   if proc.job <= 0 then
     proc.cleaned = true
-    session.process = nil
-    session.job = nil
-    session.proc_dead = true
-    set_state(session, "dead")
+    end_process(session, proc, false, true)
     notify("could not start mpv", vim.log.levels.ERROR)
     return false
   end
@@ -778,7 +758,6 @@ local function launch(session, generation, start_generation)
       return
     end
     proc.load_failed = true
-    session.load_failed = true
     local tail_lines = {}
     for i = math.max(1, #proc.log_tail - 2), #proc.log_tail do
       tail_lines[#tail_lines + 1] = proc.log_tail[i]
@@ -789,7 +768,6 @@ local function launch(session, generation, start_generation)
       vim.log.levels.ERROR
     )
     proc.load_error_notified = true
-    session.load_error_notified = true
     set_state(session, "dead")
     if proc.job then
       vim.fn.jobstop(proc.job)
@@ -914,7 +892,6 @@ local function launch(session, generation, start_generation)
       end
       set_state(session, "dead")
       proc.connect_error = message
-      session.connect_error = message
       notify(message, vim.log.levels.ERROR)
       if proc.job then
         vim.fn.jobstop(proc.job)
@@ -947,7 +924,6 @@ function M.start(bufnr)
     return false
   end
   if vim.fn.filereadable(session.audio) ~= 1 then
-    session.load_failed = true
     set_state(session, "dead")
     notify("hljod: audio file not found: " .. session.audio, vim.log.levels.ERROR)
     return false
@@ -992,21 +968,12 @@ function M.stop(session_or_bufnr)
   end
   local proc = session.process
   if not proc or proc.cleaned then
-    if session.state == "idle" or session.state == "connecting" or session.state == "connected" then
-      set_state(session, "stopped")
-    end
+    end_process(session, proc, true, true)
     status.update(session)
     return
   end
   session.restart_pending = false
-  proc.stop_requested = true
-  session.stop_requested = true
-  if session.state == "connecting" or session.state == "connected" then
-    set_state(session, "stopped")
-  end
-  if session.command_queue and #session.command_queue > 0 then
-    fail_queue(session, NOT_RUNNING_ERR)
-  end
+  end_process(session, proc, true, false)
   status.update(session)
   local was_connected = proc.ipc and proc.ipc.connected
   if was_connected then
@@ -1125,7 +1092,9 @@ function M.set_speed(session_or_bufnr, factor, cb)
     if session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
       vim.b[session.bufnr].hljod_speed = clamped
     end
-    session.speed_target_touched = true
+    if session.process then
+      session.process.speed_target_touched = true
+    end
     status.update(session)
   end
   return accepted
@@ -1162,7 +1131,9 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
     if session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
       vim.b[session.bufnr].hljod_speed = next_speed
     end
-    session.speed_target_touched = true
+    if session.process then
+      session.process.speed_target_touched = true
+    end
     status.update(session)
   end
   return accepted

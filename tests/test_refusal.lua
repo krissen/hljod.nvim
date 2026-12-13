@@ -45,7 +45,7 @@ local function snapshot_session(s)
     loop_b = s.loop_b,
     follow_cursor = s.follow_cursor,
     speed_cache = s.speed_cache,
-    speed_target_touched = s.speed_target_touched,
+    speed_target_touched = s.process and s.process.speed_target_touched,
     subs_ready = s.subs_ready,
     sub_ids = vim.deepcopy(s.sub_ids),
     restart_pending = s.restart_pending,

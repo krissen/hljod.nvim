@@ -224,11 +224,11 @@ end
 T["speed preset before start does not mutate local state"] = function()
   MiniTest.expect.equality(session.state, "idle")
   local before_cache = session.speed_cache
-  local before_touched = session.speed_target_touched
+  local before_touched = session.process and session.process.speed_target_touched
   player.set_speed_percent(session, 70)
   player.speed_step(session, 3)
   MiniTest.expect.equality(session.speed_cache, before_cache)
-  MiniTest.expect.equality(session.speed_target_touched, before_touched)
+  MiniTest.expect.equality(session.process and session.process.speed_target_touched, before_touched)
   MiniTest.expect.equality(hljod.start(bufnr), true)
   wait_until(function()
     return session.state == "connected"

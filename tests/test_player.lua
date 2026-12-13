@@ -84,11 +84,12 @@ local T = MiniTest.new_set({
       if not connected then
         local detail = "mpv session did not connect"
         if session then
+          local proc = session.process
           detail = detail
             .. " connect_error="
-            .. tostring(session.connect_error)
+            .. tostring(proc and proc.connect_error)
             .. " log="
-            .. table.concat(session.log_tail, " | ")
+            .. table.concat(proc and proc.log_tail or {}, " | ")
         end
         error(detail)
       end
@@ -309,10 +310,13 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   -- Correct the text at the current position (line 7, 00:28 covers 29s).
   vim.api.nvim_buf_set_lines(bufnr, 6, 7, false, { "[00:28.00] SPEAKER_00: corrected" })
   vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
-  local subs_gen = new_session.subs_generation or 0
+  local function subs_gen_of(s)
+    return (s.process and s.process.subs_generation) or 0
+  end
+  local subs_gen = subs_gen_of(new_session)
   vim.cmd("silent write")
   wait_until(function()
-    return (new_session.subs_generation or 0) > subs_gen
+    return subs_gen_of(new_session) > subs_gen
   end, "subs reload complete after write")
   -- No seek: the subtitle must refresh at the current paused position.
   local ok = wait_property(new_session, "sub-text", function(value)

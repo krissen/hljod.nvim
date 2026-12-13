@@ -117,7 +117,9 @@ local T = MiniTest.new_set({
         return session ~= nil and session.ipc ~= nil and session.ipc.connected
       end)
       if not connected then
-        error("mpv session did not connect: " .. tostring(session and session.connect_error))
+        error(
+          "mpv session did not connect: " .. tostring(session and session.process and session.process.connect_error)
+        )
       end
       helpers.wait_ready(player, session, { pause = true })
     end,

@@ -25,7 +25,7 @@ Session state (mpv process, IPC connection, time table, loop toggle, follow togg
 
 ### Session field ownership
 
-Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transitions reset only their own fields: `on_process_exit` (process ends, binding kept), `on_process_connect` (new process connected), `on_detach` (binding removed).
+Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transitions reset only their own fields: `on_process_exit` (process ends, binding kept), `on_process_connect` (new process connected), `on_detach` (binding removed). Ending a process — the terminal stopped/dead state, the failed queue and the cleared process fields — goes through the one `end_process` helper in every teardown path (process exit, session cleanup, stop); process-owned fields live on the proc object (`session.process`), not as session mirrors.
 
 | Field | Owner | Created/applied | Cleared |
 |---|---|---|---|
@@ -40,9 +40,9 @@ Every session field and buffer-local `vim.b.hljod_*` field has one owner. Transi
 | `follow_cursor` | session mirror of buffer choice | loaded from buffer on attach | `on_detach` clears session mirror; buffer value persists |
 | `loop_on`, `loop_a`, `loop_b` | process state | `toggle_loop` | `on_process_exit` (and loop marks/overlay cleared) |
 | `last_time_pos`, `duration` | process state | mpv events/property | `on_process_exit` |
-| `sub_ids`, `subs_ready`, `pending_sub_reload`, `subs_generation` | process state | `subs.load_tracks/select_tracks` | `on_process_exit` |
-| `speed_target_touched` | process state | `set_speed`/connect | `on_process_exit` / `on_process_connect` |
-| `process`, `job`, `ipc`, `owns_socket`, `proc_dead`, `state`, `command_queue`, `start_generation`, `generation`, `log_tail`, `stop_requested`, `restart_pending`, `load_failed`, `load_error_notified`, `connect_error`, `finish_connect` | process/lifecycle | `launch` / state transitions | process cleanup / `on_process_exit` |
+| `sub_ids`, `subs_ready`, `pending_sub_reload` | process state | `subs.load_tracks/select_tracks` | `on_process_exit` |
+| `process`, `job`, `ipc`, `proc_dead`, `state`, `command_queue`, `start_generation`, `generation`, `stop_requested`, `restart_pending`, `finish_connect` | process/lifecycle | `launch` / state transitions | `end_process` (the one process-ending transition: terminal state stopped/dead, queue failed, process fields cleared when the process is gone) |
+| proc object (`session.process`): `job`, `ipc`, `owns_socket`, `log_tail`, `stop_requested`, `load_failed`, `load_error_notified`, `connect_error`, `speed_target_touched`, `subs_generation` | process object | `new_process` in `launch` | dropped with the process at cleanup; `speed_target_touched` also reset on connect |
 | winbar, autocommands, waveform band/window, keymaps | binding resources | attach (`init.attach_buffer`, `status.apply_win`, `waveform.open`, `keys.apply`) | `on_detach` |
 | current-line mark, loop range marks, diff overlay, waveform position marker | process-state display | time-pos/loop toggles | `on_process_exit` (and `on_detach`)
 

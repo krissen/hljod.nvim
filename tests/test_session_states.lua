@@ -578,7 +578,7 @@ end
 
 T["stop of a never-started session leaves a foreign socket alone"] = function()
   local socket_path = session.socket_path
-  MiniTest.expect.equality(session.owns_socket, false)
+  MiniTest.expect.equality(session.process == nil or session.process.owns_socket == false, true)
   if vim.fn.getftype(socket_path) ~= "" then
     vim.uv.fs_unlink(socket_path)
   end
