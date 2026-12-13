@@ -134,7 +134,7 @@ One persistent `vim.uv` pipe per audio file carries mpv JSON IPC commands, match
 
 ## Tests
 
-`make test` runs the mini.test suite (parser units plus real-mpv integration with generated sine fixtures; every case stops its mpv). The suite needs `mpv`, `ffmpeg`, and mini.nvim for mini.test, found via `$HLJOD_MINI_NVIM`, `./deps/mini.nvim`, or the lazy.nvim path. Lint: `make lint` (stylua, selene, check-public, check-callback-guards, and check-em-dash).
+`make test` runs the mini.test suite (parser units plus real-mpv integration with generated sine fixtures; every case stops its mpv). The suite needs `mpv`, `ffmpeg`, and mini.nvim for mini.test, found via `$HLJOD_MINI_NVIM`, `./deps/mini.nvim` (`make deps/mini.nvim`), or the lazy.nvim path. Lint: `make lint` (stylua, selene, check-public, check-callback-guards, and check-em-dash).
 
 ## Prior art
 

@@ -1,5 +1,8 @@
 HLJOD_MINI_NVIM ?= $(HOME)/.local/share/nvim/lazy/mini.nvim
 
+deps/mini.nvim:
+	git clone --depth 1 https://github.com/echasnovski/mini.nvim.git deps/mini.nvim
+
 test:
 	HLJOD_MINI_NVIM="$(HLJOD_MINI_NVIM)" nvim --headless --noplugin -u tests/minimal_init.lua \
 		-c "lua require('mini.test').setup()" \
