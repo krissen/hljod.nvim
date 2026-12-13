@@ -1,15 +1,15 @@
 #!/bin/sh
-# Återskapar tests/fixtures/samtal/samtal.mp3 ur samtal/manus.tsv med
-# macOS say (rösterna Klara och Oskar) och ffmpeg.
+# Recreates tests/fixtures/samtal/samtal.mp3 from samtal/manus.tsv with
+# macOS say (the voices Klara and Oskar) and ffmpeg.
 #
-# Transkriptionen (samtal_raw.json, samtal.srt, samtal_proof.txt) är en
-# extern körning på noden med KBLab/kb-whisper-large 2026-12-11 och
-# committas som den är — detta skript återskapar bara ljudet.
+# The transcription (samtal_raw.json, samtal.srt, samtal_proof.txt) is an
+# external run on 2026-12-11 with KBLab/kb-whisper-large and is committed
+# as-is — this script only recreates the audio.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 src="$here/samtal"
-manus="$src/manus.tsv"
+script="$src/manus.tsv"
 out="$src/samtal.mp3"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -21,12 +21,12 @@ while IFS="$(printf '\t')" read -r speaker text; do
   case "$speaker" in
     Klara) voice="Klara" ;;
     Oskar) voice="Oskar" ;;
-    *) echo "okänd talare: $speaker" >&2; exit 1 ;;
+    *) echo "unknown speaker: $speaker" >&2; exit 1 ;;
   esac
   part=$(printf "%s/part%03d.aiff" "$tmp" "$n")
   say -v "$voice" -o "$part" "$text"
   printf "file '%s'\n" "$part" >> "$tmp/list.txt"
-done < "$manus"
+done < "$script"
 
 ffmpeg -y -v error -f concat -safe 0 -i "$tmp/list.txt" -c:a libmp3lame -b:a 192k "$out"
-echo "skrev $out"
+echo "wrote $out"
