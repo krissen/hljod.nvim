@@ -63,7 +63,7 @@ Neovim: no plugin for systematic proofreading of ASR transcripts by listening wa
 
 **Whisper risks to direct the reviewer to.** Invented text, most common during long pauses [Koenecke2024]; text in silence, repetition loops and deleted passages in long recordings [Ahn2026]; hallucination on audio repetitions [Sridhar2025]; deletions at disfluencies and meaning-changing substitutions of content words and proper names [Harrington2026]. What can be flagged automatically: text in silence, speech without text (hljod's QC already does this), repeated n-grams, unusual word density. What is missed: fluent substitutions of proper names, single deleted words, normalized grammar, speaker changes in the middle of a segment. There is no Swedish evaluation of KB-Whisper on interviews [Vesterbacka2025 concerns FLEURS, Common Voice and NST].
 
-**The status model.** The five-step model that was proposed (unreviewed, listened to, corrected, uncertain, inferred from context) is not formulated in the literature. The parts have counterparts: uncertain transcription in CHAT (`[?]`, `[=? text]`) [Macwhinney2026] and GAT 2 (`( )`, `(solche)`) [Selting2009]; the distinction between evidence in the source and inference in TEI's `@evidence` (internal, external, conjecture) and `@cert`/`@resp` [TEIConsortium2026b]; degree of uncertainty in `certainty` [TEIConsortium2026a]; change log in TEI's `revisionDesc` (TEI P5 chapter 2, not added to the reference library). No convention has a state for "not reviewed" or "reviewed and unchanged". That a diff shows changes but not coverage is an argument, not a citable rule. PROV-DM [W3C2013] and TEI XML work as a conceptual scheme but are too heavy as a storage format.
+**The status model.** The five-step model that was proposed (unreviewed, listened to, corrected, uncertain, inferred from context) is not formulated in the literature. The parts have counterparts: uncertain transcription in CHAT (`[?]`, `[=? text]`) [Macwhinney2026] and GAT 2 (`( )`, `(solche)`) [Selting2009]; the distinction between evidence in the source and inference in TEI's `@evidence` (internal, external, conjecture) and `@cert`/`@resp` [TEIConsortium2026b, ch. 12]; degree of uncertainty in `certainty` [TEIConsortium2026a, ch. 22]; change log in TEI's `revisionDesc` (TEI P5 chapter 2, not added to the reference library). No convention has a state for "not reviewed" or "reviewed and unchanged". That a diff shows changes but not coverage is an argument, not a citable rule. PROV-DM [W3C2013] and TEI XML work as a conceptual scheme but are too heavy as a storage format.
 
 ## 4b. Data formats (format survey 2026-12-12)
 
@@ -153,9 +153,9 @@ Sperber, M., Neubig, G., Niehues, J., Nakamura, S., & Waibel, A. (2017). Transcr
 
 Sridhar, C., & Wu, S. (2025). J-j-j-just stutter: Benchmarking Whisper's performance disparities on different stuttering patterns. In *Interspeech 2025* (pp. 3753–3757). ISCA. https://doi.org/10.21437/interspeech.2025-2700
 
-TEI Consortium. (2026). *TEI P5: Guidelines, chapter 22 Certainty, precision, and responsibility (version 4.12.0)*. https://tei-c.org/release/doc/tei-p5-doc/en/html/CE.html
+TEI Consortium. (2026a). *TEI P5: Guidelines, chapter 12 Representation of primary sources (version 4.12.0)*. https://tei-c.org/release/doc/tei-p5-doc/en/html/PH.html
 
-TEI Consortium. (2026). *TEI P5: Guidelines, chapter 12 Representation of primary sources (version 4.12.0)*. https://tei-c.org/release/doc/tei-p5-doc/en/html/PH.html
+TEI Consortium. (2026b). *TEI P5: Guidelines, chapter 22 Certainty, precision, and responsibility (version 4.12.0)*. https://tei-c.org/release/doc/tei-p5-doc/en/html/CE.html
 
 Vesterbacka, L., Rekathati, F., Kurtz, R., Sikora, J., & Toftgård, A. (2025). Swedish Whispers; leveraging a massive speech corpus for Swedish speech recognition. In *Interspeech 2025* (pp. 758–762). ISCA. https://doi.org/10.21437/interspeech.2025-2646
 
