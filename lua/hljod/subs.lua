@@ -1,4 +1,4 @@
--- Revised subtitles generated from the korr buffer, and the two mpv
+-- Revised subtitles generated from the proofreading buffer, and the two mpv
 -- subtitle tracks (revised primary, machine original secondary).
 local config = require("hljod.config")
 local parser = require("hljod.parser")

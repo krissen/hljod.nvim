@@ -1,7 +1,7 @@
--- Window-local UI state owned by a korr buffer.
+-- Window-local UI state owned by a proofreading buffer.
 -- Saves the previous value per window before setting, restores it when
 -- the buffer leaves the window or on cleanup. Never leaves plugin state
--- in a window that is no longer showing the korr buffer.
+-- in a window that is no longer showing the proofreading buffer.
 
 local M = {}
 

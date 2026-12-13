@@ -1,4 +1,4 @@
--- Winbar status for korr windows: mode ("LISTEN" or
+-- Winbar status for proof windows: mode ("LISTEN" or
 -- "LOOP mm:ss–mm:ss"), speed, and a short key reminder.
 local config = require("hljod.config")
 local winstate = require("hljod.winstate")

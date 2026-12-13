@@ -30,7 +30,7 @@ local function ensure_loop_hl()
   end
 end
 
---- Mark every korr line inside the loop span with its own highlight
+--- Mark every proofreading line inside the loop span with its own highlight
 --- group and a sign-column marker. No-op when the
 --- loop is off.
 function M.apply_loop_range(session)
@@ -214,6 +214,6 @@ function M.clear_session(session)
 end
 
 -- Waveform redraw is driven from the same observer hook by player.lua,
--- which owns the session; follow only handles the korr buffers.
+-- which owns the session; follow only handles the proofreading buffers.
 
 return M

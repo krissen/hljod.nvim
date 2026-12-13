@@ -1,6 +1,6 @@
 -- Editor waveform: peaks computed once per audio file (ffmpeg decode to
 -- raw PCM, max per bucket in Lua), rendered as stacked block characters
--- in a thin split window above the korr buffer. Position and loop span
+-- in a thin split window above the proofreading buffer. Position and loop span
 -- are extmarks; redraws happen only when the position column changes.
 local config = require("hljod.config")
 
@@ -460,7 +460,7 @@ function M.close(session)
 end
 
 --- Open (or reuse) the band window for a session and draw it.
---- The korr window keeps focus.
+--- The proof window keeps focus.
 function M.open(session)
   local height = config.waveform_height()
   if height <= 0 then

@@ -3,7 +3,8 @@ local paths = require("hljod.paths")
 local M = {}
 
 M.defaults = {
-  files = { "*_korr.txt" },
+  proof_suffix = "_proof",
+  files = { "*_proof.txt" },
   audio_exts = { ".mp3", ".wav", ".m4a", ".flac" },
   window = false,
   waveform_editor = true,
@@ -28,7 +29,7 @@ M.defaults = {
   diff_overlay = true,
   notify = true,
   subs_original = true,
-  keys_prefix = "§",
+  keys_prefix = "<localleader>",
   keys = {},
   keys_modes = { "n" },
 }
@@ -113,10 +114,16 @@ local function validate(config)
   if type(config.keys_modes) ~= "table" then
     fail("keys_modes must be a table")
   end
+  if type(config.proof_suffix) ~= "string" or config.proof_suffix == "" then
+    fail("proof_suffix must be a non-empty string")
+  end
 end
 
 function M.setup(user)
   local merged = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), user or {})
+  if user == nil or user.files == nil then
+    merged.files = { "*" .. merged.proof_suffix .. ".txt" }
+  end
   validate(merged)
   M.current = merged
   return merged
@@ -130,18 +137,25 @@ function M.waveform_height()
   return M.current.waveform_rows + M.current.waveform_span_rows + M.current.waveform_time_rows
 end
 
---- Resolve the full file layout for a korr buffer path.
+--- Resolve the full file layout for a proofreading buffer path.
 --- The audio file is the first existing file among audio_exts (or nil).
-function M.derive_paths(korr_path)
-  local normalized = paths.normalize(korr_path) or korr_path
+function M.derive_paths(proof_path)
+  local normalized = paths.normalize(proof_path) or proof_path
   local dir = vim.fn.fnamemodify(normalized, ":h")
   local name = vim.fn.fnamemodify(normalized, ":t")
-  local stem = name:gsub("_korr%.txt$", "")
+  local suffix = M.current.proof_suffix or "_proof"
+  local txt_suffix = suffix .. ".txt"
+  local stem
+  if #name > #txt_suffix and name:sub(-#txt_suffix) == txt_suffix then
+    stem = name:sub(1, #name - #txt_suffix)
+  else
+    stem = name:gsub("%.txt$", "")
+  end
   local result = {
     dir = paths.normalize(dir) or dir,
     stem = stem,
     original_srt = paths.normalize(dir .. "/" .. stem .. ".srt") or (dir .. "/" .. stem .. ".srt"),
-    revised_srt = paths.normalize(dir .. "/" .. stem .. "_korr.srt") or (dir .. "/" .. stem .. "_korr.srt"),
+    revised_srt = paths.normalize(dir .. "/" .. stem .. suffix .. ".srt") or (dir .. "/" .. stem .. suffix .. ".srt"),
     audio = nil,
   }
   for _, ext in ipairs(M.current.audio_exts) do

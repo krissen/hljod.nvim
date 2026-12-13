@@ -2,7 +2,7 @@
 -- One scheme for Neovide and terminal alike: every action is
 -- `<keys_prefix>` + suffix, normal mode only. The default prefix is
 -- "§"; only a prefix "'" shadows the mark jumps listed in
--- README and design.md in korr buffers.
+-- README and design.md in proofreading buffers.
 local config = require("hljod.config")
 
 local M = {}

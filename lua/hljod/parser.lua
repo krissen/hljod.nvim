@@ -1,4 +1,4 @@
--- Pure parsing of korr lines: [mm:ss.cc] SPEAKER: text
+-- Pure parsing of proofreading lines: [mm:ss.cc] SPEAKER: text
 local M = {}
 
 --- Normalize external text: strip UTF-8 BOM and normalize CRLF/CR to LF.
@@ -211,7 +211,7 @@ function M.cue_text(segment)
   return table.concat(lines, "\n")
 end
 
---- Build SRT text from korr lines.
+--- Build SRT text from proofreading lines.
 --- Each segment ends where the next segment starts; the last segment ends
 --- at last_end. Returns (text, ok). ok is false when the parseable segment
 --- times are not monotonic, in which case text is nil.
@@ -242,9 +242,9 @@ function M.to_srt(lines, last_end)
   return table.concat(blocks, "\n"), true
 end
 
---- Rebuild korr-format lines ("[mm:ss.cc] SPEAKER: text") from SRT cues,
+--- Rebuild proof-format lines ("[mm:ss.cc] SPEAKER: text") from SRT cues,
 --- for use as the mini.diff reference text. Returns a list of lines.
-function M.srt_to_korr_lines(srt_text)
+function M.srt_to_proof_lines(srt_text)
   local normalized = M.normalize_text(srt_text)
   local blocks = {}
   local current = {}
@@ -283,7 +283,7 @@ function M.srt_to_korr_lines(srt_text)
         end
         if #block_text > 0 then
           local text = table.concat(block_text, " ")
-          -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; korr lines
+          -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; proofreading lines
           -- use "SPEAKER_01:". Normalize so overlay reference lines align.
           local speaker, rest = text:match("^%[(SPEAKER_%d+)%]:(.*)$")
           if speaker then
@@ -291,7 +291,7 @@ function M.srt_to_korr_lines(srt_text)
           end
           -- Round to centiseconds with integer arithmetic: a 59.996 s cue
           -- becomes 6000 cs and lands at [01:00.00], not [00:60.00].
-          -- (The korr files stamp the raw float times rounded to cs, so
+          -- (The proofreading files stamp the raw float times rounded to cs, so
           -- this aligns overlay reference lines with the buffer.)
           local minutes = math.floor(block_start_cs / 6000)
           local sec_cs = block_start_cs % 6000

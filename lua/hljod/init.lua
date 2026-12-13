@@ -1,4 +1,4 @@
--- hljod.nvim: proofread a korr transcript while mpv plays the recording.
+-- hljod.nvim: proofread a proofreading transcript while mpv plays the recording.
 local config = require("hljod.config")
 local keys = require("hljod.keys")
 local player = require("hljod.player")
@@ -214,10 +214,10 @@ end
 local function create_commands()
   vim.api.nvim_create_user_command("HljodStart", function()
     M.start()
-  end, { desc = "Start mpv for this korr buffer" })
+  end, { desc = "Start mpv for this proofreading buffer" })
   vim.api.nvim_create_user_command("HljodStop", function()
     M.stop()
-  end, { desc = "Stop mpv for this korr buffer" })
+  end, { desc = "Stop mpv for this proofreading buffer" })
   vim.api.nvim_create_user_command("HljodDetach", function()
     M.detach()
   end, { desc = "Detach this buffer from hljod" })

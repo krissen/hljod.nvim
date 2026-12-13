@@ -169,7 +169,7 @@ local function new_session(layout)
   local session = {
     key = audio_key(layout.audio),
     audio = layout.audio,
-    korr_path = nil,
+    proof_path = nil,
     original_srt = layout.original_srt,
     revised_srt = layout.revised_srt,
     socket_path = M.socket_path_for(layout.audio),
@@ -278,7 +278,7 @@ function M.attach_buffer(bufnr, audio_override)
     session = new_session(derived)
     M.sessions[key] = session
   end
-  session.korr_path = name
+  session.proof_path = name
   session.bufnr = bufnr
   vim.b[bufnr].hljod_audio_key = key
   M.rebuild_table(session, bufnr)
@@ -332,7 +332,7 @@ local function on_detach(session)
   waveform.close(session)
   status.clear(session)
   session.bufnr = nil
-  session.korr_path = nil
+  session.proof_path = nil
   session.segments = {}
   session.time_table = {}
   session.lines = {}

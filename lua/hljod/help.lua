@@ -29,7 +29,7 @@ function M.lines()
   local lines = {
     "hljod — proofread with mpv",
     "",
-    "Prefix: " .. config.current.keys_prefix .. "  (normal mode, korr buffers only)",
+    "Prefix: " .. config.current.keys_prefix .. "  (normal mode, proofreading buffers only)",
     "",
   }
   for _, action in ipairs(ACTIONS) do
