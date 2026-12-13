@@ -60,6 +60,9 @@ local function actions_for(bufnr)
     stop = function()
       player.stop(bufnr)
     end,
+    detach = function()
+      player.detach_buffer(bufnr)
+    end,
   }
 end
 
@@ -164,6 +167,10 @@ function M.stop(bufnr)
   player.stop(bufnr or vim.api.nvim_get_current_buf())
 end
 
+function M.detach(bufnr)
+  player.detach_buffer(bufnr or vim.api.nvim_get_current_buf())
+end
+
 function M.toggle_pause(bufnr, cb)
   player.toggle_pause(bufnr or vim.api.nvim_get_current_buf(), cb)
 end
@@ -211,6 +218,9 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodStop", function()
     M.stop()
   end, { desc = "Stop mpv for this korr buffer" })
+  vim.api.nvim_create_user_command("HljodDetach", function()
+    M.detach()
+  end, { desc = "Detach this buffer from hljod" })
   vim.api.nvim_create_user_command("HljodAttach", function(opts)
     local audio = opts.args ~= "" and opts.args or nil
     attach_buffer(vim.api.nvim_get_current_buf(), audio)

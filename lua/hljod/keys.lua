@@ -25,6 +25,7 @@ M.suffixes = {
   speed_step_down = "-",
   play_from_start = "r",
   stop = "s",
+  detach = "d",
   help = ".",
 }
 
@@ -44,6 +45,7 @@ M.descriptions = {
   speed_step_down = "speed -3 percentage points",
   play_from_start = "play from start",
   stop = "stop mpv",
+  detach = "detach buffer",
   help = "show this help",
 }
 

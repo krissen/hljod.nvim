@@ -20,6 +20,7 @@ local ACTIONS = {
   "speed_step_down",
   "follow_toggle",
   "stop",
+  "detach",
   "help",
 }
 
