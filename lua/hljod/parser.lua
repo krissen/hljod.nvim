@@ -395,7 +395,13 @@ function M.json_to_proof_lines(data)
     return lines
   end
   for _, segment in ipairs(segments) do
-    if type(segment) == "table" and type(segment.start) == "number" and type(segment.text) == "string" then
+    if
+      type(segment) == "table"
+      and type(segment.start) == "number"
+      and segment.start >= 0
+      and segment.start < math.huge
+      and type(segment.text) == "string"
+    then
       -- Newlines inside a segment would turn into continuation lines.
       local text = trim(segment.text:gsub("%s+", " "))
       if text ~= "" then

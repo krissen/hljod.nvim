@@ -109,6 +109,8 @@ T["json_to_proof_lines skips unusable segments and flattens newlines"] = functio
       { start = 1, text = "   ", speaker = "SPEAKER_00" },
       { text = "no start", speaker = "SPEAKER_00" },
       { start = 2, text = "two\nlines", speaker = "SPEAKER_00" },
+      { start = -1, text = "negative", speaker = "SPEAKER_00" },
+      { start = 0 / 0, text = "nan", speaker = "SPEAKER_00" },
     },
   })
   MiniTest.expect.equality(lines, { "[00:02.00] SPEAKER_00: two lines" })
