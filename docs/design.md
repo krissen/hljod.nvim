@@ -160,6 +160,57 @@ Pure unit tests without mpv cover the parser (time expressions including minutes
 
 Test files: `test_parser.lua` (pure parser, time table, srt, speech fixture), `test_player.lua` (real mpv: start, exact seek, speed, play-from-line, observation over several commands), `test_loop_follow.lua` (real mpv: loop bounds after toggle/shift, cursor on heard line at loop entry, suspended follow in loop, line-for-time via extmark and cursor toggle, waveform window), `test_subs.lua` (srt fixture and saved word in `sub-text` against real mpv), `test_waveform.lua` (pure peak calculation, column mapping and rendering plus ffmpeg peaks against the speech fixture), `test_keys.lua` (key table as data), `test_ipc.lua` (unit probes against a local `vim.uv` pipe server) and `test_session_states.lua` (invariant matrix: every public playback action × session state against delayed/broken/late mpv).
 
+## Why mpv
+
+hljod.nvim drives a persistent mpv process over one JSON IPC connection (`ipc.lua`, one `vim.uv` pipe per session). This section records the requirements that choice rests on and why other common players do not meet them. A pluggable player backend is out of scope; if one is ever proposed, this list is what it has to meet.
+
+Requirements, as the plugin uses them (all over the one connection):
+
+1. Pushed position updates: `observe_property` on `time-pos` (`Ipc:observe` in `ipc.lua`, subscribed in the `on_connect` handler of `launch` in `player.lua`), so highlighting and cursor follow react to events instead of polling.
+2. Exact seek to a segment start: `seek <t> absolute+exact` (`seek_absolute` in `player.lua`).
+3. Runtime speed changes with pitch preserved: `set_property speed` at any time (`set_speed` in `player.lua`) with `--audio-pitch-correction=yes` (`mpv_args` in `player.lua`). The `--audio-pitch-correction` entry in the mpv manual says that a speed different from normal then inserts the scaletempo2 filter, which covers the slower presets as well.
+4. A-B looping: `ab-loop-a` and `ab-loop-b` set as properties (`set_loop_bounds` in `player.lua`), cleared with `no` (`toggle_loop` in `player.lua`).
+5. Subtitles that follow the buffer: `sub-add` when the tracks are first loaded (and again from `select_tracks` when a track has gone missing), then `sub-reload` after each save so the revised srt shows (`on_buf_write`, `select_tracks` and `load_tracks` in `subs.lua`), plus the machine original as a secondary subtitle through `secondary-sid` (`select_tracks` in `subs.lua`).
+6. Optionally a window with a waveform: `--lavfi-complex` with `showwaves` (`mpv_args` in `player.lua`).
+
+mpv documents all of these: the JSON IPC over a unix domain socket with `observe_property` and `request_id`, the seek flags (`exact` is the default for absolute seeks), `--speed` with `--audio-pitch-correction`, `--ab-loop-a`/`--ab-loop-b`, `sub-add`/`sub-reload`, `--secondary-sid` and `--lavfi-complex`.
+
+### ffplay
+
+ffmpeg itself does not play audio; its player is `ffplay`. The ffplay documentation lists run-time control only as key and mouse bindings in its own window, such as pause, seek by 10 seconds or 1 minute, and volume. It documents no socket, pipe, stdin or other IPC interface (the page was searched for these terms and has none). The command-line options `-ss`, `-af`, `-loop`, `-sst` and `-autoexit` apply at start, so changing speed or a subtitle after launch is not possible from outside. The `-ss` option is documented as seeking to the nearest seek point, because in most formats an exact seek is not possible, which does not meet requirement 2. It has no position push (requirement 1) and no A-B loop option (`-loop` repeats the whole input).
+
+### VLC
+
+VLC has three remote-control routes in the documentation read. The rc interface (`-I rc`, with `--rc-unix` or `--rc-host` for a socket) is a text command interface; the command list of the installed VLC 3.0.23 (`longhelp`) has `seek X` in whole seconds, `rate`, `get_time`, `strack` and `add XYZ` (add to playlist), but no A-B loop command, no secondary subtitle, no subtitle reload and no property subscription. The HTTP interface answers `requests/status.xml` or `status.json` and takes commands as GET parameters (`seek`, `rate`, `addsubtitle`, `subtitle_track`, `pl_loop` for the playlist); its README lists no event push, so position has to be polled, and no A-B loop or secondary subtitle command. The seek value is documented as seconds or a percentage, with no exact/keyframe distinction. Pitch is kept at other speeds: the help of the installed VLC 3.0.23 (`vlc -H --advanced`) lists `--audio-time-stretch` as on by default and describes it as playing at a lower or higher speed without changing pitch, so requirement 3 is met; requirements 1, 2, 4 and 5 are not.
+
+Not verified: whether VLC 4 has a JSON or property-observing IPC. The documentation found covers the 3.0 series (the installed build is 3.0.23; the VLC download page shows 3.0.24), and no VLC 4 control documentation was found at the time of reading. Treat VLC 4 as unknown, not as lacking.
+
+### SoX play
+
+`play` is SoX invoked under another name. Its man page documents a `tempo` effect that changes speed but not pitch (WSOLA), so requirement 3 is available, but as an effect in a chain fixed when playback starts. The only run-time control the man page describes is the interrupt key (Ctrl-C skips to the next file, twice in quick succession exits). The man page mentions no IPC, no socket, no subtitle handling, no position events and no A-B loop as a run-time control (`trim` and `repeat` are effects fixed at start). SoX therefore fails requirements 1, 2, 4 and 5 and offers no way to change speed while playing.
+
+### ffmpeg stays optional
+
+mpv is the only required player. ffmpeg is used in two places and neither is playback:
+
+- Waveform peaks for the editor band: `compute_peaks` in `waveform.lua` checks for `ffmpeg` on `PATH` and spawns it to decode to raw s16le mono. Without ffmpeg the waveform band stays empty and everything else keeps working.
+- Test fixtures: the integration tests generate sine-tone mp3 files with `ffmpeg -f lavfi` (for example `tests/test_loop_follow.lua`), so the test suite needs ffmpeg but a user of the plugin does not.
+
+### Sources
+
+All read on 2026-12-14. The claims were also checked against the installed builds, mpv 0.42.0 and VLC 3.0.23.
+
+- https://mpv.io/manual/stable/ (JSON IPC, `--input-ipc-server`, `observe_property`, `seek` flags, `--speed`, `--audio-pitch-correction`, `--ab-loop-a`, `sub-add`, `sub-reload`, `--secondary-sid`, `--lavfi-complex`)
+- https://ffmpeg.org/ffplay.html (options and key bindings)
+- https://wiki.videolan.org/Documentation:Modules/rc/ (rc interface and its options)
+- https://wiki.videolan.org/Documentation:Modules/http_intf/ (HTTP interface)
+- https://wiki.videolan.org/VLC_HTTP_requests/ (HTTP request commands)
+- `vlc -H --advanced` of VLC 3.0.23 (the `--audio-time-stretch` entry)
+- The README of the HTTP interface and the `longhelp` output shipped with VLC 3.0.23 (`share/lua/http/requests/README.txt` and `vlc -I cli`, then `longhelp`)
+- https://www.videolan.org/vlc/ (current release number)
+- https://sourceforge.net/p/sox/code/ci/master/tree/sox.1 (SoX man page source, effects `tempo` and `trim`, interrupt behaviour)
+- https://sox.sourceforge.net/ (SoX project page, which links the 14.4.2 release; the old `sox.html` manual page URL returned 404)
+
 ## Not built (v1)
 
 Not built: waveform or other audio visualization in Lua beyond the editor text band (mpv does it with showwaves), decoding/buffering/audio output (mpv), the A–B loop mechanism itself (mpv `ab-loop-a`/`ab-loop-b`), speed change or pitch correction (mpv `speed`), subtitle rendering/two-track display/reload (mpv `sid`, `secondary-sid`, `sub-add`, `sub-reload`), mp3 seek accuracy workarounds beyond measured CBR behavior.

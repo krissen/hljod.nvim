@@ -80,3 +80,5 @@ Borrow (ideas, not code, with thought for GPL/no license):
 The proposed order (weighed against "measure before decide"): (1) install mpv and measure seek error on your mp3 files, with and without `usetoc`, with `relative+exact`; (2) build the IPC layer and the line parser; (3) add auto-pause/rewind; (4) marker that follows playback; (5) then the TUI or web UI, which share the IPC protocol and the key table. For the web UI, oTranscribe (MIT) and Audapolis/transcribee (AGPL-3.0, which sets requirements on code reuse) are the nearest forerunners, but the web cannot drive a local mpv without a small bridge; a small HTML5 player with the same key table is simpler.
 
 Open points that need decisions or more study: how the Sunet Scribe editor behaves (needs login), whether the noScribe editor has usable shortcuts (needs running it), and whether global shortcuts outside the editor (Hammerspoon/skhd) are desirable.
+
+Why mpv and not ffplay, VLC or SoX: see "Why mpv" in `docs/design.md`.
