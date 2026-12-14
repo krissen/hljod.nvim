@@ -119,10 +119,11 @@ local function is_user_pause(cmd)
 end
 
 local function new_cb()
-  local rec = { called = false, err = "__pending__" }
+  local rec = { called = false, err = "__pending__", count = 0 }
   return rec, function(err)
     rec.called = true
     rec.err = err
+    rec.count = rec.count + 1
   end
 end
 
@@ -265,6 +266,33 @@ for name, run in pairs(chained_actions) do
     session.process = proc
     MiniTest.expect.equality(first.called, true)
     MiniTest.expect.equality(first.err, "stale")
+  end
+
+  -- mpv refuses the chain's commands (not connected): the callback
+  -- runs exactly once with the not-running error. toggle_loop is
+  -- refused at set_loop_bounds, after its time-pos answer.
+  T["refused chain calls back once: " .. name] = function()
+    local pending = start_connected()
+    local first, first_fn = new_cb()
+    local state = session.state
+    if name == "toggle_loop" then
+      session.duration = 60
+      local before = #pending
+      run(first_fn)
+      local entry = first_new(pending, before)
+      session.state = "stopped"
+      answer(entry)
+    else
+      session.state = "stopped"
+      run(first_fn)
+    end
+    wait_until(function()
+      return first.called
+    end, "callback", 2000)
+    vim.wait(100)
+    session.state = state
+    MiniTest.expect.equality(first.count, 1)
+    MiniTest.expect.equality(first.err, player.NOT_RUNNING_ERR)
   end
 end
 

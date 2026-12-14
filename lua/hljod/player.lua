@@ -1464,9 +1464,7 @@ function M.toggle_loop(bufnr, cb)
         end)
       end, token)
       if not accepted then
-        if cb then
-          cb(NOT_RUNNING_ERR)
-        end
+        -- dispatch already reported the refusal to cb.
         return
       end
       session.loop_on = true
@@ -1569,9 +1567,7 @@ function M.shift_loop(bufnr, direction, cb)
     end)
   end, token)
   if not accepted then
-    if cb then
-      cb(NOT_RUNNING_ERR)
-    end
+    -- dispatch already reported the refusal to cb.
     return
   end
   session.loop_a, session.loop_b = new_a, new_b
