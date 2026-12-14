@@ -180,8 +180,8 @@ function M.init(target)
   end
   local payload = table.concat(lines, "\n") .. "\n"
   local written = uv.fs_write(fd, payload)
-  uv.fs_close(fd)
-  if type(written) ~= "number" or written < #payload then
+  local closed = uv.fs_close(fd)
+  if type(written) ~= "number" or written < #payload or not closed then
     -- Leave no partial file behind: it would block a retry.
     uv.fs_unlink(sources.proof)
     notify(tail .. " could not be written completely; nothing was created", vim.log.levels.ERROR)
