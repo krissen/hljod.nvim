@@ -119,10 +119,11 @@ local function is_user_pause(cmd)
 end
 
 local function new_cb()
-  local rec = { called = false, err = "__pending__" }
+  local rec = { called = false, err = "__pending__", count = 0 }
   return rec, function(err)
     rec.called = true
     rec.err = err
+    rec.count = rec.count + 1
   end
 end
 
@@ -199,8 +200,185 @@ T["toggle_loop on then user pause before first answer: loop engages, stays pause
   seek.cb(nil)
 
   MiniTest.expect.equality(cb_loop.called, true)
+  MiniTest.expect.equality(cb_loop.err, "superseded")
+  MiniTest.expect.equality(cb_loop.count, 1)
   MiniTest.expect.equality(session.loop_on, true)
   MiniTest.expect.equality(count_where(pending, is_unpause), 0)
+end
+
+-- An abandoned chain never reports success to its caller (issue #4).
+-- Matrix: every chained action x {superseded by the same action
+-- issued again, stale because the process changed}. The first
+-- command each chain sends is answered after the abort condition is
+-- set; the chain's callback must receive the matching error.
+local chained_actions = {
+  play_from_line = function(cb)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    player.play_from_line(bufnr, cb)
+  end,
+  play_from_start = function(cb)
+    player.play_from_start(session, cb)
+  end,
+  toggle_loop = function(cb)
+    player.toggle_loop(bufnr, cb)
+  end,
+  shift_loop = function(cb)
+    session.loop_on, session.loop_a, session.loop_b = true, 0, 30
+    player.shift_loop(bufnr, 1, cb)
+  end,
+}
+
+local function first_new(pending, before)
+  local entry = pending[before + 1]
+  MiniTest.expect.equality(entry ~= nil, true)
+  return entry
+end
+
+local function answer(entry)
+  if entry.command[1] == "get_property" then
+    entry.cb(nil, 15.0)
+  else
+    entry.cb(nil)
+  end
+end
+
+for name, run in pairs(chained_actions) do
+  T["abandoned chain reports superseded: " .. name] = function()
+    local pending = start_connected()
+    local first, first_fn = new_cb()
+    local before = #pending
+    run(first_fn)
+    local entry = first_new(pending, before)
+    run(function() end)
+    answer(entry)
+    MiniTest.expect.equality(first.called, true)
+    MiniTest.expect.equality(first.err, "superseded")
+    vim.wait(50)
+    MiniTest.expect.equality(first.count, 1)
+  end
+
+  T["abandoned chain reports stale: " .. name] = function()
+    local pending = start_connected()
+    local first, first_fn = new_cb()
+    local before = #pending
+    run(first_fn)
+    local entry = first_new(pending, before)
+    local proc = session.process
+    session.process = {}
+    answer(entry)
+    session.process = proc
+    MiniTest.expect.equality(first.called, true)
+    MiniTest.expect.equality(first.err, "stale")
+    vim.wait(50)
+    MiniTest.expect.equality(first.count, 1)
+  end
+
+  -- mpv refuses the chain's commands (not connected): the callback
+  -- runs exactly once with the not-running error. toggle_loop is
+  -- refused at set_loop_bounds, after its time-pos answer.
+  T["refused chain calls back once: " .. name] = function()
+    local pending = start_connected()
+    local first, first_fn = new_cb()
+    local state = session.state
+    if name == "toggle_loop" then
+      session.duration = 60
+      local before = #pending
+      run(first_fn)
+      local entry = first_new(pending, before)
+      session.state = "stopped"
+      answer(entry)
+    else
+      session.state = "stopped"
+      run(first_fn)
+    end
+    wait_until(function()
+      return first.called
+    end, "callback", 2000)
+    vim.wait(100)
+    session.state = state
+    MiniTest.expect.equality(first.count, 1)
+    MiniTest.expect.equality(first.err, player.NOT_RUNNING_ERR)
+  end
+end
+
+-- Preconditions that fail before any command is sent: every public
+-- action with a callback reports once, on a later tick, never
+-- synchronously. A scratch buffer has no session.
+local no_session_actions = {
+  toggle_pause = function(b, cb)
+    player.toggle_pause(b, cb)
+  end,
+  set_pause = function(b, cb)
+    player.set_pause(b, true, cb)
+  end,
+  seek_absolute = function(b, cb)
+    player.seek_absolute(b, 1, cb)
+  end,
+  seek_relative = function(b, cb)
+    player.seek_relative(b, 1, cb)
+  end,
+  set_speed = function(b, cb)
+    player.set_speed(b, 1.2, cb)
+  end,
+  speed_step = function(b, cb)
+    player.speed_step(b, 3, cb)
+  end,
+  play_from_line = function(b, cb)
+    player.play_from_line(b, cb)
+  end,
+  play_from_start = function(b, cb)
+    player.play_from_start(b, cb)
+  end,
+  toggle_loop = function(b, cb)
+    player.toggle_loop(b, cb)
+  end,
+  shift_loop = function(b, cb)
+    player.shift_loop(b, 1, cb)
+  end,
+}
+
+for name, run in pairs(no_session_actions) do
+  T["no session reports once, later: " .. name] = function()
+    local scratch = vim.api.nvim_create_buf(false, true)
+    local rec, fn = new_cb()
+    run(scratch, fn)
+    MiniTest.expect.equality(rec.called, false)
+    wait_until(function()
+      return rec.called
+    end, "callback", 2000)
+    vim.wait(50)
+    vim.api.nvim_buf_delete(scratch, { force = true })
+    MiniTest.expect.equality(rec.count, 1)
+    MiniTest.expect.equality(rec.err, "no session")
+  end
+end
+
+T["play_from_line on a line without a segment reports once, later"] = function()
+  start_connected()
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "no timestamp here" })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  local rec, fn = new_cb()
+  player.play_from_line(bufnr, fn)
+  MiniTest.expect.equality(rec.called, false)
+  wait_until(function()
+    return rec.called
+  end, "callback", 2000)
+  vim.wait(50)
+  MiniTest.expect.equality(rec.count, 1)
+  MiniTest.expect.equality(rec.err, "no segment")
+end
+
+T["shift_loop with the loop off reports once, later"] = function()
+  start_connected()
+  local rec, fn = new_cb()
+  player.shift_loop(bufnr, 1, fn)
+  MiniTest.expect.equality(rec.called, false)
+  wait_until(function()
+    return rec.called
+  end, "callback", 2000)
+  vim.wait(50)
+  MiniTest.expect.equality(rec.count, 1)
+  MiniTest.expect.equality(rec.err, "loop off")
 end
 
 return T

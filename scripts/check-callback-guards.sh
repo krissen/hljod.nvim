@@ -5,14 +5,15 @@
 # or `function(res...)`) in lua/hljod/player.lua and lua/hljod/subs.lua
 # must either
 #   - begin with a liveness guard: the next line contains a call to
-#     callback_live(, alive( or live(, or
+#     callback_live(, chain_abort(, alive( or live(, or
 #   - carry a `-- no-state:` reason comment on the preceding line.
 #
 # Callbacks inside the multi-step action chains (toggle_loop,
 # shift_loop, set_loop_bounds; play_from_line, play_from_start) must
 # additionally check the property generation of the property their
-# next step writes: the guard line must contain a writes_live( call
-# for that property (pause, position, abloop, speed), and a step
+# next step writes: the guard line must contain a writes_live( or
+# chain_abort( call for that property (pause, position, abloop,
+# speed), and a step
 # inside the callback that dispatches a seek or a set_property of
 # pause/ab-loop-*/speed must write exactly the guarded property.
 # Supersession follows the mpv property: the latest user action per
@@ -60,9 +61,9 @@ for f in $files; do
         }
       }
       if ((getline nxt) > 0) {
-        if (nxt ~ /callback_live\(/ || nxt ~ /alive\(/ || nxt ~ /live\(/) {
+        if (nxt ~ /callback_live\(/ || nxt ~ /chain_abort\(/ || nxt ~ /alive\(/ || nxt ~ /live\(/) {
           prop = ""
-          if (match(nxt, /writes_live\(session, [^,]+, "[a-z]+"\)/)) {
+          if (match(nxt, /writes_live\(session, [^,]+, "[a-z]+"\)/) || match(nxt, /chain_abort\(session, [^,]+, [^,]+, [^,]+, [^,]+, "[a-z]+"\)/)) {
             s = substr(nxt, RSTART, RLENGTH)
             sub(/^[^"]*"/, "", s)
             sub(/".*/, "", s)

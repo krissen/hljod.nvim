@@ -410,6 +410,11 @@ T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
   player.shift_loop(bufnr, 1, function(err)
     err_seen = err
   end)
+  -- Precondition failures report on a later tick, never synchronously.
+  MiniTest.expect.equality(err_seen, nil)
+  wait_until(function()
+    return err_seen ~= nil
+  end)
   MiniTest.expect.equality(err_seen, "loop off")
   MiniTest.expect.equality(session.loop_on, false)
 end
