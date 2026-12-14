@@ -653,6 +653,16 @@ local function cleanup_process(proc)
   return true
 end
 
+--- Run the play action kept for a deferred restart, if any. The action
+--- looks its session up again by buffer, since a restart may replace it.
+local function run_pending_play(session)
+  local rerun = session.pending_play
+  session.pending_play = nil
+  if rerun then
+    rerun()
+  end
+end
+
 local function maybe_restart_after_process(session)
   if not session.restart_pending then
     return false
@@ -666,6 +676,7 @@ local function maybe_restart_after_process(session)
     else
       M.start(restart_buf)
     end
+    run_pending_play(session)
     return true
   end
   return false
@@ -753,6 +764,7 @@ local function cleanup_session(session)
       else
         M.start(restart_buf)
       end
+      run_pending_play(session)
     end
   end
 end
@@ -1175,6 +1187,7 @@ function M.stop(session_or_bufnr)
   end
   session.restart_pending = false
   coverage_close(session)
+  session.pending_play = nil
   end_process(session, proc, true, false)
   status.update(session)
   local was_connected = proc.ipc and proc.ipc.connected
@@ -1226,19 +1239,28 @@ local function require_session(session_or_bufnr, cb)
 end
 
 --- Start mpv for a play action when it is not running (never started,
---- stopped, or dead). Returns true when mpv was started, so the action's
---- commands queue and run once the connection is up; the caller then
---- binds its chain to whatever process comes up instead of the old one.
-local function start_for_play(session, bufnr)
+--- stopped, or dead). Returns "started" when mpv is starting, so the
+--- action's commands queue and run once the connection is up (the caller
+--- binds its chain to whatever process comes up); "pending" when a stopped
+--- mpv is still exiting, in which case `rerun` is kept and called once the
+--- restart has begun; nil when nothing could be started.
+local function start_for_play(session, bufnr, rerun)
   if session.state ~= "idle" and session.state ~= "stopped" and session.state ~= "dead" then
-    return false
+    return nil
   end
   local target = bufnr or session.bufnr
   if not (target and vim.api.nvim_buf_is_valid(target)) then
-    return false
+    return nil
   end
   M.start(target)
-  return session.state == "connecting"
+  if session.state == "connecting" then
+    return "started"
+  end
+  if session.restart_pending then
+    session.pending_play = rerun
+    return "pending"
+  end
+  return nil
 end
 
 function M.toggle_pause(session_or_bufnr, cb)
@@ -1250,12 +1272,16 @@ function M.toggle_pause(session_or_bufnr, cb)
   begin_writes(session, { "pause" })
   if session.state == "idle" or session.state == "stopped" or session.state == "dead" then
     -- Play when nothing is playing: start mpv (which opens paused) and
-    -- unpause once connected. A stopped mpv still exiting restarts on
-    -- its own (restart_pending) and opens paused.
-    if start_for_play(session, bufnr) then
+    -- unpause once connected. A stopped mpv still exiting restarts once
+    -- it has gone, and the action runs again then.
+    local target = bufnr or session.bufnr
+    local started = start_for_play(session, bufnr, function()
+      M.toggle_pause(target, cb)
+    end)
+    if started == "started" then
       M.set_property(session, "pause", false, cb)
-    else
-      report_later(cb, nil)
+    elseif started == nil then
+      report_later(cb, NOT_RUNNING_ERR)
     end
     return
   end
@@ -1427,8 +1453,13 @@ function M.play_from_line(bufnr, cb)
   end
   -- commit
   M.rebuild_table(session, bufnr)
-  local started = start_for_play(session, bufnr)
-  local proc = not started and session.process or nil
+  local started = start_for_play(session, bufnr, function()
+    M.play_from_line(bufnr, cb)
+  end)
+  if started == "pending" then
+    return
+  end
+  local proc = started == nil and session.process or nil
   local bound = session.bufnr
   local token = begin_writes(session, { "position", "pause" })
   dispatch(session, { "seek", segment.start, "absolute+exact" }, function(err)
@@ -1461,8 +1492,13 @@ function M.play_from_start(session_or_bufnr, cb)
     return
   end
   local bufnr = session_buffer(session)
-  local started = start_for_play(session, bufnr)
-  local proc = not started and session.process or nil
+  local started = start_for_play(session, bufnr, function()
+    M.play_from_start(session_or_bufnr, cb)
+  end)
+  if started == "pending" then
+    return
+  end
+  local proc = started == nil and session.process or nil
   local token = begin_writes(session, { "position", "pause" })
   dispatch(session, { "seek", 0, "absolute+exact" }, function(err)
     local abort = M.chain_abort(session, proc, bufnr, err, token, "pause")

@@ -831,4 +831,35 @@ T["after mpv death: play from start starts mpv again and plays"] = function()
   expect_playing()
 end
 
+T["right after stop: play from line waits for the restart and plays there"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  expect_connected()
+  helpers.wait_ready(player, session)
+  player.stop(session)
+  -- Old mpv still exiting: the play request must survive the restart.
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  run_play("play_from_line")
+  expect_playing()
+  wait_property(session, "time-pos", function(v)
+    return type(v) == "number" and v >= 29.5
+  end)
+end
+
+T["idle: play with the audio file gone reports not running"] = function()
+  session.audio = fixture_dir .. "/missing.mp3"
+  local original_notify = vim.notify
+  vim.notify = function() end
+  local by_name = {}
+  for _, action in ipairs(actions()) do
+    by_name[action[1]] = action[2]
+  end
+  for _, name in ipairs({ "toggle_pause", "play_from_start", "play_from_line" }) do
+    local result = run_action(by_name[name])
+    MiniTest.expect.equality(result.ok, true, { fail_reason = name .. " must not raise" })
+    MiniTest.expect.equality(result.called, true, { fail_reason = name .. " must call back" })
+    MiniTest.expect.equality(result.err, NOT_RUNNING, { fail_reason = name .. " error" })
+  end
+  vim.notify = original_notify
+end
+
 return T

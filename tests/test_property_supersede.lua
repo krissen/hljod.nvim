@@ -288,7 +288,10 @@ for name, run in pairs(chained_actions) do
       session.state = "stopped"
       answer(entry)
     else
-      session.state = "stopped"
+      -- "dead" with the old process still present: a play action cannot
+      -- start a new mpv yet and is refused. ("stopped" with a live
+      -- process would instead wait for the restart and play then.)
+      session.state = "dead"
       run(first_fn)
     end
     wait_until(function()
