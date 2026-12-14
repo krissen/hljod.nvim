@@ -252,6 +252,24 @@ T["no hint for a proofreading buffer that is not named after the clip suffix"] =
   vim.cmd("bwipeout!")
 end
 
+T["init rebuilds the segment table of an attached buffer it reloads"] = function()
+  local dir = helpers.fixture_dir("init-rebuild")
+  copy_fixture(dir, { "samtal_raw.json", "samtal.mp3" })
+  vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/samtal_proof.txt"))
+  local bufnr = vim.api.nvim_get_current_buf()
+  local session = hljod.attach(bufnr)
+  MiniTest.expect.equality(session ~= nil, true)
+  MiniTest.expect.equality(#session.segments, 0)
+  local _, status = hljod.init()
+  MiniTest.expect.equality(status, "created")
+  local lines = vim.api.nvim_buf_line_count(bufnr)
+  MiniTest.expect.equality(lines, 19)
+  MiniTest.expect.equality(#session.segments, lines)
+  local entry = parser.line_for_time(session.time_table, 6)
+  MiniTest.expect.equality(entry ~= nil and entry.lnum >= 1, true)
+  vim.cmd("bwipeout!")
+end
+
 T["automatic attach hints once per buffer, explicit attach every time"] = function()
   local dir = helpers.fixture_dir("init-hint-once")
   copy_fixture(dir, { "samtal.srt" })

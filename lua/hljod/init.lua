@@ -193,6 +193,12 @@ function M.init(target)
     vim.api.nvim_buf_call(buf, function()
       vim.cmd("silent! edit")
     end)
+    -- The reload fires no TextChanged: an attached session would keep its
+    -- empty segment table until the first edit or save.
+    local session = player.get_session_for_buffer(buf)
+    if session then
+      player.rebuild_table(session, buf)
+    end
   end
   notify(string.format("created %s from %s (%d lines)", tail, vim.fn.fnamemodify(from, ":t"), #lines))
   return sources.proof, "created"
