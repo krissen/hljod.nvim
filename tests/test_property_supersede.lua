@@ -199,8 +199,73 @@ T["toggle_loop on then user pause before first answer: loop engages, stays pause
   seek.cb(nil)
 
   MiniTest.expect.equality(cb_loop.called, true)
+  MiniTest.expect.equality(cb_loop.err, "superseded")
   MiniTest.expect.equality(session.loop_on, true)
   MiniTest.expect.equality(count_where(pending, is_unpause), 0)
+end
+
+-- An abandoned chain never reports success to its caller (issue #4).
+-- Matrix: every chained action x {superseded by the same action
+-- issued again, stale because the process changed}. The first
+-- command each chain sends is answered after the abort condition is
+-- set; the chain's callback must receive the matching error.
+local chained_actions = {
+  play_from_line = function(cb)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    player.play_from_line(bufnr, cb)
+  end,
+  play_from_start = function(cb)
+    player.play_from_start(session, cb)
+  end,
+  toggle_loop = function(cb)
+    player.toggle_loop(bufnr, cb)
+  end,
+  shift_loop = function(cb)
+    session.loop_on, session.loop_a, session.loop_b = true, 0, 30
+    player.shift_loop(bufnr, 1, cb)
+  end,
+}
+
+local function first_new(pending, before)
+  local entry = pending[before + 1]
+  MiniTest.expect.equality(entry ~= nil, true)
+  return entry
+end
+
+local function answer(entry)
+  if entry.command[1] == "get_property" then
+    entry.cb(nil, 15.0)
+  else
+    entry.cb(nil)
+  end
+end
+
+for name, run in pairs(chained_actions) do
+  T["abandoned chain reports superseded: " .. name] = function()
+    local pending = start_connected()
+    local first, first_fn = new_cb()
+    local before = #pending
+    run(first_fn)
+    local entry = first_new(pending, before)
+    run(function() end)
+    answer(entry)
+    MiniTest.expect.equality(first.called, true)
+    MiniTest.expect.equality(first.err, "superseded")
+  end
+
+  T["abandoned chain reports stale: " .. name] = function()
+    local pending = start_connected()
+    local first, first_fn = new_cb()
+    local before = #pending
+    run(first_fn)
+    local entry = first_new(pending, before)
+    local proc = session.process
+    session.process = {}
+    answer(entry)
+    session.process = proc
+    MiniTest.expect.equality(first.called, true)
+    MiniTest.expect.equality(first.err, "stale")
+  end
 end
 
 return T
