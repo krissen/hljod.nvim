@@ -171,8 +171,15 @@ function M.init(target)
     notify(tail .. " already exists or cannot be written; not overwritten", vim.log.levels.WARN)
     return nil, "error"
   end
-  uv.fs_write(fd, table.concat(lines, "\n") .. "\n")
+  local payload = table.concat(lines, "\n") .. "\n"
+  local written = uv.fs_write(fd, payload)
   uv.fs_close(fd)
+  if type(written) ~= "number" or written < #payload then
+    -- Leave no partial file behind: it would block a retry.
+    uv.fs_unlink(sources.proof)
+    notify(tail .. " could not be written completely; nothing was created", vim.log.levels.ERROR)
+    return nil, "error"
+  end
   -- An empty buffer already open on the new file is stale; reload it.
   local buf = vim.fn.bufnr(sources.proof)
   if buf > 0 and vim.api.nvim_buf_is_loaded(buf) and not vim.bo[buf].modified then
