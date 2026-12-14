@@ -25,6 +25,10 @@ M.defaults = {
   follow_cursor = false,
   srt_last_seconds = 10,
   coverage_max_speed = 1.5,
+  seek_back_seconds = 3,
+  seek_forward_seconds = 3,
+  speed_presets = { 70, 100, 140 },
+  speed_step_percent = 3,
   speed_min = 0.1,
   speed_max = 4.0,
   diff_overlay = true,
@@ -90,6 +94,19 @@ local function validate(config)
   if max_speed ~= false and (type(max_speed) ~= "number" or max_speed <= 0) then
     fail("coverage_max_speed must be a positive number, or false for no limit")
   end
+  for _, key in ipairs({ "seek_back_seconds", "seek_forward_seconds", "speed_step_percent" }) do
+    if type(config[key]) ~= "number" or config[key] <= 0 then
+      fail(key .. " must be a positive number")
+    end
+  end
+  if type(config.speed_presets) ~= "table" or #config.speed_presets ~= 3 then
+    fail("speed_presets must be a list of three positive numbers (percent)")
+  end
+  for _, percent in ipairs(config.speed_presets) do
+    if type(percent) ~= "number" or percent <= 0 then
+      fail("speed_presets must be a list of three positive numbers (percent)")
+    end
+  end
   if type(config.speed_min) ~= "number" or config.speed_min <= 0 then
     fail("speed_min must be a positive number")
   end
@@ -100,11 +117,11 @@ local function validate(config)
     fail("notify must be a boolean or a table of per-action booleans")
   end
   if type(config.notify) == "table" then
-    local known = { speed = true, loop = true, seek = true, follow = true }
+    local known = { speed = true, loop = true, seek = true, follow = true, compare = true }
     for key in pairs(config.notify) do
       if not known[key] then
         vim.notify(
-          "hljod: unknown notify key '" .. tostring(key) .. "' (known: speed, loop, seek, follow)",
+          "hljod: unknown notify key '" .. tostring(key) .. "' (known: speed, loop, seek, follow, compare)",
           vim.log.levels.WARN
         )
       end

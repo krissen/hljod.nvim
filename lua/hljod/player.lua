@@ -134,6 +134,19 @@ function M.chain_abort(session, proc, bufnr, err, token, property)
   return nil
 end
 
+--- chain_abort for every property the action's token covers: a step
+--- that waited (for the duration, say) must not write on after a newer
+--- action took over any of them.
+local function chain_abort_any(session, proc, bufnr, err, token)
+  for property in pairs(token or {}) do
+    local abort = M.chain_abort(session, proc, bufnr, err, token, property)
+    if abort then
+      return abort
+    end
+  end
+  return nil
+end
+
 local function begin_writes(session, properties)
   if session == nil then
     return nil
@@ -141,6 +154,10 @@ local function begin_writes(session, properties)
   session.property_generation = session.property_generation or {}
   local token = {}
   for _, property in ipairs(properties) do
+    if property == "position" or property == "pause" then
+      -- Any other writer of position or pause ends a play-once boundary.
+      session.play_until = nil
+    end
     session.property_generation[property] = (session.property_generation[property] or 0) + 1
     token[property] = session.property_generation[property]
   end
@@ -250,6 +267,12 @@ function M.rebuild_table(session, bufnr)
   session.time_table = parser.build_time_table(session.segments)
   session.lines = lines
   session.ref_lines = nil
+  if session.compare_on then
+    -- The pairing of machine cues with proofreading lines depends on the
+    -- line timestamps; a stale reference shows changes a fresh toggle
+    -- does not.
+    diff.set_overlay(session, bufnr, true)
+  end
   if session.loop_on then
     follow.apply_loop_range(session)
   end
@@ -494,7 +517,7 @@ local function on_detach(session)
   local bufnr = session.bufnr
   coverage_close(session)
   if bufnr then
-    if session.loop_on then
+    if session.compare_on then
       diff.set_overlay(session, bufnr, false)
     end
     follow.clear_session(session)
@@ -529,6 +552,9 @@ local function on_detach(session)
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
+  session.play_until = nil
+  session.compare_on = false
+  session.ref_base = nil
   session.speed_choice = nil
   session.speed_cache = nil
   session.follow_cursor = nil
@@ -546,6 +572,7 @@ local function on_process_exit(session)
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
+  session.play_until = nil
   session.last_time_pos = nil
   session.duration = nil
   session.sub_ids = nil
@@ -555,11 +582,10 @@ local function on_process_exit(session)
   session.wave_dirty = true
   session.speed_cache = session.speed_choice or 1.0
 
-  -- Display tied to process state.
+  -- Display tied to process state. The compare overlay is not: it shows
+  -- the text against the machine transcript and stays until toggled off
+  -- or the buffer is detached.
   local bufnr = session_buffer(session)
-  if bufnr then
-    diff.set_overlay(session, bufnr, false)
-  end
   follow.clear_session(session)
   if bufnr then
     follow.clear_loop_range(session)
@@ -807,6 +833,21 @@ function M.detach_buffer(bufnr, explicit)
   cleanup_session(session)
 end
 
+--- Play-once boundary of a range play: pause when the position has
+--- reached the end of the selected span. Positions before the span
+--- start (reports that were already in flight when the seek was sent)
+--- do not count. Cleared when it fires and by begin_writes.
+function M.check_play_until(session, pos)
+  local boundary = session.play_until
+  if not boundary or pos < boundary.from - 0.5 then
+    return
+  end
+  if pos >= boundary.to then
+    session.play_until = nil
+    M.set_property(session, "pause", true)
+  end
+end
+
 local function on_time_pos(session, data)
   if type(data) ~= "number" then
     -- Transient "unavailable" events arrive around seeks; the last
@@ -825,6 +866,7 @@ local function on_time_pos(session, data)
       coverage_record(session, span)
     end
   end
+  M.check_play_until(session, data)
   follow.on_time_pos(session)
   waveform.update(session)
   if session.duration ~= nil and session.finish_connect then
@@ -1365,7 +1407,7 @@ function M.set_speed(session_or_bufnr, factor, cb)
   -- no-state: the speed response callback only notifies; it touches no session state
   local accepted = M.set_property(session, "speed", clamped, function(err)
     if not err then
-      action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
+      action_notify("speed", string.format("Speed %g%%", next_percent))
     end
     if cb then
       cb(err)
@@ -1398,10 +1440,13 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
   begin_writes(session, { "speed" })
   local cfg = config.current
   local base = session.speed_choice or session.speed_cache or 1.0
-  local current_percent = math.floor((base * 100) + 0.5)
-  local next_percent = current_percent + delta_percent
-  next_percent =
-    math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
+  -- Fractions are kept (a step of 0.25 points must advance); rounding to
+  -- four decimals only removes float noise.
+  local function round4(value)
+    return math.floor(value * 10000 + 0.5) / 10000
+  end
+  local next_percent = round4(base * 100) + delta_percent
+  next_percent = round4(math.max(cfg.speed_min * 100, math.min(cfg.speed_max * 100, next_percent)))
   local next_speed = next_percent / 100
   local accepted = M.set_property(session, "speed", next_speed, function(set_err)
     if not set_err then
@@ -1479,6 +1524,18 @@ local function play_segment_start(bufnr, start, cb)
   end)
 end
 
+--- Index of the segment a line belongs to: the last timestamped line
+--- at or above it (lines without a timestamp belong to the segment
+--- above). nil before the first timestamped line.
+function M.segment_index_at(segments, lnum)
+  for i = #segments, 1, -1 do
+    if segments[i].lnum <= lnum then
+      return i
+    end
+  end
+  return nil
+end
+
 --- Seek to the start of the segment on the cursor line and play.
 function M.play_from_line(bufnr, cb)
   local session = require_session(bufnr, cb)
@@ -1489,21 +1546,7 @@ function M.play_from_line(bufnr, cb)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local segments = parser.parse_lines(lines)
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
-  local segment = nil
-  for _, seg in ipairs(segments) do
-    if seg.lnum == lnum then
-      segment = seg
-      break
-    end
-  end
-  if not segment then
-    for i = #segments, 1, -1 do
-      if segments[i].lnum <= lnum then
-        segment = segments[i]
-        break
-      end
-    end
-  end
+  local segment = segments[M.segment_index_at(segments, lnum) or 0]
   -- validate
   if not segment then
     notify("hljod: no segment on this line", vim.log.levels.WARN)
@@ -1589,9 +1632,61 @@ local function set_loop_bounds(session, start_t, end_t, cb, token)
   return accepted
 end
 
+--- Set the loop bounds, seek to the span start and play: the chain
+--- shared by loop entry from a position (toggle_loop) and from a
+--- selection (loop_range). Replaces the bounds when a loop is already
+--- on. entry (optional) is the time-table entry the cursor moves to.
+--- Returns false when dispatch refused the first command (it has then
+--- already reported to cb).
+local function engage_loop(session, bufnr, proc, bound, token, start_t, end_t, entry, cb)
+  local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
+    local abort_bounds = M.chain_abort(session, proc, bound, err_bounds, token, "position")
+    if abort_bounds then
+      if cb then
+        cb(abort_bounds)
+      end
+      return
+    end
+    dispatch(session, { "seek", start_t, "absolute+exact" }, function(err_seek)
+      local abort_seek = M.chain_abort(session, proc, bound, err_seek, token, "pause")
+      if abort_seek then
+        if cb then
+          cb(abort_seek)
+        end
+        return
+      end
+      M.set_property(session, "pause", false, function(err3)
+        local abort3 = M.chain_abort(session, proc, bound, err3, token, "abloop")
+        if abort3 then
+          if cb then
+            cb(abort3)
+          end
+          return
+        end
+        waveform.update(session)
+        if not err3 then
+          action_notify("loop", "Loop " .. status.mmss(start_t) .. "–" .. status.mmss(end_t))
+        end
+        if cb then
+          cb(err3)
+        end
+      end)
+    end)
+  end, token)
+  if not accepted then
+    return false
+  end
+  session.loop_on = true
+  session.loop_a = start_t
+  session.loop_b = end_t
+  follow.apply_loop_range(session)
+  status.update(session)
+  move_cursor_to_entry(bufnr, session, entry, false)
+  return true
+end
+
 --- Toggle loop mode (design point c). Entering seeks back N seconds,
---- loops M seconds, puts the cursor on the heard line and turns the
---- mini.diff overlay on. Leaving clears the bounds in place and resumes
+--- loops M seconds and puts the cursor on the heard line. Leaving clears the bounds in place and resumes
 --- cursor following if it is enabled. cb(err) optional.
 function M.toggle_loop(bufnr, cb)
   local session = require_session(bufnr, cb)
@@ -1641,7 +1736,6 @@ function M.toggle_loop(bufnr, cb)
           end
           return
         end
-        diff.set_overlay(session, bufnr, false)
         follow.clear_loop_range(session)
         status.update(session)
         waveform.update(session)
@@ -1669,51 +1763,7 @@ function M.toggle_loop(bufnr, cb)
       if end_t <= start_t then
         end_t = start_t + cfg.loop_seconds
       end
-      local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
-        local abort_bounds = M.chain_abort(session, proc, bound, err_bounds, token, "position")
-        if abort_bounds then
-          if cb then
-            cb(abort_bounds)
-          end
-          return
-        end
-        dispatch(session, { "seek", start_t, "absolute+exact" }, function(err_seek)
-          local abort_seek = M.chain_abort(session, proc, bound, err_seek, token, "pause")
-          if abort_seek then
-            if cb then
-              cb(abort_seek)
-            end
-            return
-          end
-          M.set_property(session, "pause", false, function(err3)
-            local abort3 = M.chain_abort(session, proc, bound, err3, token, "abloop")
-            if abort3 then
-              if cb then
-                cb(abort3)
-              end
-              return
-            end
-            waveform.update(session)
-            if not err3 then
-              action_notify("loop", "Loop " .. status.mmss(start_t) .. "–" .. status.mmss(end_t))
-            end
-            if cb then
-              cb(err3)
-            end
-          end)
-        end)
-      end, token)
-      if not accepted then
-        -- dispatch already reported the refusal to cb.
-        return
-      end
-      session.loop_on = true
-      session.loop_a = start_t
-      session.loop_b = end_t
-      follow.apply_loop_range(session)
-      status.update(session)
-      move_cursor_to_entry(bufnr, session, entry, false)
-      diff.set_overlay(session, bufnr, true)
+      engage_loop(session, bufnr, proc, bound, token, start_t, end_t, entry, cb)
     end
 
     if session.duration then
@@ -1767,51 +1817,192 @@ function M.shift_loop(bufnr, direction, cb)
   if session.duration then
     new_b = math.min(new_b, session.duration)
   end
-  local accepted = set_loop_bounds(session, new_a, new_b, function(err_bounds)
-    local abort_bounds = M.chain_abort(session, proc, bound, err_bounds, token, "position")
-    if abort_bounds then
-      if cb then
-        cb(abort_bounds)
-      end
-      return
-    end
-    dispatch(session, { "seek", new_a, "absolute+exact" }, function(err_seek)
-      local abort_seek = M.chain_abort(session, proc, bound, err_seek, token, "pause")
-      if abort_seek then
-        if cb then
-          cb(abort_seek)
-        end
-        return
-      end
-      M.set_property(session, "pause", false, function(err)
-        local abort = M.chain_abort(session, proc, bound, err, token, "abloop")
-        if abort then
-          if cb then
-            cb(abort)
-          end
-          return
-        end
-        waveform.update(session)
-        if not err then
-          action_notify("loop", "Loop " .. status.mmss(new_a) .. "–" .. status.mmss(new_b))
-        end
-        if cb then
-          cb(err)
-        end
-      end)
-    end)
-  end, token)
-  if not accepted then
-    -- dispatch already reported the refusal to cb.
-    return
-  end
-  session.loop_a, session.loop_b = new_a, new_b
-  follow.apply_loop_range(session)
-  status.update(session)
   local bstate = M.buf_state(session, bufnr)
   local time_table = bstate and bstate.time_table or {}
   local entry = parser.line_for_time(time_table, new_a)
-  move_cursor_to_entry(bufnr, session, entry, false)
+  engage_loop(session, bufnr, proc, bound, token, new_a, new_b, entry, cb)
+end
+
+--- Time span of the segments touched by lines first..last, from the
+--- start of the first line's segment to the start of the segment after
+--- the last line's (end_t is nil for the last segment of the file: the
+--- caller falls back to the duration, then to start + 10, as to_srt).
+local function plan_range(bufnr, first, last, cb)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local segments = parser.parse_lines(lines)
+  local first_idx = M.segment_index_at(segments, first)
+  local last_idx = M.segment_index_at(segments, last)
+  if not first_idx or not last_idx then
+    notify("hljod: no segment on the selected lines", vim.log.levels.WARN)
+    report_later(cb, "no segment")
+    return nil
+  end
+  local next_segment = segments[last_idx + 1]
+  return { start_t = segments[first_idx].start, end_t = next_segment and next_segment.start or nil }
+end
+
+--- Common start of the two range actions: refresh the segment table and
+--- start mpv when it is not running. The plan (span chosen when the key
+--- was pressed) is kept across a deferred restart. Returns a copy of the
+--- plan with the session and the process/buffer the chain binds to, or
+--- nil when the action ended here (reported, or kept for a deferred
+--- restart that runs `rerun`).
+local function begin_range(bufnr, plan0, cb, rerun)
+  local session = require_session(bufnr, cb)
+  if not session then
+    return nil
+  end
+  M.rebuild_table(session, bufnr)
+  local started = start_for_play(session, bufnr, rerun, cb)
+  if started == "pending" then
+    return nil
+  end
+  return {
+    start_t = plan0.start_t,
+    end_t = plan0.end_t,
+    session = session,
+    proc = started == nil and session.process or nil,
+    bound = session.bufnr,
+  }
+end
+
+--- Call fn(end_t) with the end of the span. The end of the last
+--- segment needs the duration, fetched (queued behind a connecting
+--- mpv) when it is not known yet.
+local function with_range_end(plan, token, cb, fn)
+  local session = plan.session
+  local function finish(duration)
+    local end_t = plan.end_t or duration or (plan.start_t + 10)
+    if end_t <= plan.start_t then
+      end_t = plan.start_t + 10
+    end
+    fn(end_t)
+  end
+  if plan.end_t or session.duration then
+    finish(session.duration)
+    return
+  end
+  M.get_property(session, "duration", function(err, duration)
+    local abort = chain_abort_any(session, plan.proc, plan.bound, err, token)
+    if abort then
+      if cb then
+        cb(abort)
+      end
+      return
+    end
+    if type(duration) == "number" then
+      session.duration = duration
+    end
+    finish(session.duration)
+  end)
+end
+
+--- Play the segments touched by lines first..last once, from the start
+--- of the first to the end of the last, then pause there. Starts mpv
+--- when it is not running. An active loop is turned off first, since
+--- mpv would otherwise loop instead of reaching the end.
+local function run_play_range(bufnr, plan0, cb)
+  local plan = begin_range(bufnr, plan0, cb, function()
+    run_play_range(bufnr, plan0, cb)
+  end)
+  if not plan then
+    return
+  end
+  local session, proc, bound = plan.session, plan.proc, plan.bound
+  local token = begin_writes(session, { "abloop", "position", "pause" })
+  with_range_end(plan, token, cb, function(end_t)
+    if session.loop_on then
+      session.loop_on = false
+      session.loop_a = nil
+      session.loop_b = nil
+      dispatch(session, { "set_property", "ab-loop-a", "no" })
+      dispatch(session, { "set_property", "ab-loop-b", "no" })
+      follow.clear_loop_range(session)
+      status.update(session)
+    end
+    dispatch(session, { "seek", plan.start_t, "absolute+exact" }, function(err)
+      local abort = M.chain_abort(session, proc, bound, err, token, "pause")
+      if abort then
+        if cb then
+          cb(abort)
+        end
+        return
+      end
+      M.set_property(session, "pause", false, function(err2)
+        local abort2 = M.chain_abort(session, proc, bound, err2, token, "pause")
+          or M.chain_abort(session, proc, bound, nil, token, "position")
+        if abort2 then
+          if cb then
+            cb(abort2)
+          end
+          return
+        end
+        session.play_until = { from = plan.start_t, to = end_t }
+        if cb then
+          cb(nil)
+        end
+      end)
+    end)
+  end)
+end
+
+function M.play_range(bufnr, first, last, cb)
+  if not require_session(bufnr, cb) then
+    return
+  end
+  local plan = plan_range(bufnr, math.min(first, last), math.max(first, last), cb)
+  if plan then
+    run_play_range(bufnr, plan, cb)
+  end
+end
+
+--- Loop the segments touched by lines first..last (ab-loop over the
+--- span) and play. Starts mpv when it is not running; replaces the
+--- bounds of a loop that is already on.
+local function run_loop_range(bufnr, plan0, cb)
+  local plan = begin_range(bufnr, plan0, cb, function()
+    run_loop_range(bufnr, plan0, cb)
+  end)
+  if not plan then
+    return
+  end
+  local session, proc, bound = plan.session, plan.proc, plan.bound
+  local token = begin_writes(session, { "abloop", "position", "pause" })
+  with_range_end(plan, token, cb, function(end_t)
+    engage_loop(session, bufnr, proc, bound, token, plan.start_t, end_t, nil, cb)
+  end)
+end
+
+function M.loop_range(bufnr, first, last, cb)
+  if not require_session(bufnr, cb) then
+    return
+  end
+  local plan = plan_range(bufnr, math.min(first, last), math.max(first, last), cb)
+  if plan then
+    run_loop_range(bufnr, plan, cb)
+  end
+end
+
+--- Compare overlay (mini.diff against the machine transcript) on/off,
+--- independent of loop mode. Returns the new state.
+function M.toggle_compare(bufnr)
+  local session = require_session(bufnr)
+  if not session then
+    return false
+  end
+  local target = session.bufnr or bufnr
+  local wanted = not session.compare_on
+  if wanted and not config.current.diff_overlay then
+    notify("hljod: compare is disabled (diff_overlay = false)", vim.log.levels.WARN)
+    return false
+  end
+  if not diff.set_overlay(session, target, wanted) and wanted then
+    return false
+  end
+  session.compare_on = wanted
+  status.update(session)
+  action_notify("compare", wanted and "Compare on" or "Compare off")
+  return wanted
 end
 
 --- Flip cursor following for a buffer's session. Returns the new state.

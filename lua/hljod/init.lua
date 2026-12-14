@@ -12,6 +12,19 @@ local parser = require("hljod.parser")
 
 local M = {}
 
+--- The selected line range when a visual-mode mapping runs, else nil.
+--- Leaves visual mode, so the selection does not stay highlighted after
+--- the action.
+local function visual_lines()
+  local mode = vim.fn.mode()
+  if mode ~= "v" and mode ~= "V" and mode ~= "\22" then
+    return nil
+  end
+  local a, b = vim.fn.line("v"), vim.fn.line(".")
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  return math.min(a, b), math.max(a, b)
+end
+
 local function actions_for(bufnr)
   return {
     play_pause = function()
@@ -21,31 +34,44 @@ local function actions_for(bufnr)
       player.play_from_start(bufnr)
     end,
     play_from_line = function()
-      player.play_from_line(bufnr)
+      local first, last = visual_lines()
+      if first then
+        player.play_range(bufnr, first, last)
+      else
+        player.play_from_line(bufnr)
+      end
     end,
     seek_back_3 = function()
-      player.seek_relative(bufnr, -3)
+      player.seek_relative(bufnr, -config.current.seek_back_seconds)
     end,
     seek_forward_3 = function()
-      player.seek_relative(bufnr, 3)
+      player.seek_relative(bufnr, config.current.seek_forward_seconds)
     end,
     speed_70 = function()
-      player.set_speed_percent(bufnr, 70)
+      player.set_speed_percent(bufnr, config.current.speed_presets[1])
     end,
     speed_100 = function()
-      player.set_speed_percent(bufnr, 100)
+      player.set_speed_percent(bufnr, config.current.speed_presets[2])
     end,
     speed_140 = function()
-      player.set_speed_percent(bufnr, 140)
+      player.set_speed_percent(bufnr, config.current.speed_presets[3])
     end,
     speed_step_up = function()
-      player.speed_step(bufnr, 3)
+      player.speed_step(bufnr, config.current.speed_step_percent)
     end,
     speed_step_down = function()
-      player.speed_step(bufnr, -3)
+      player.speed_step(bufnr, -config.current.speed_step_percent)
     end,
     loop_toggle = function()
-      player.toggle_loop(bufnr)
+      local first, last = visual_lines()
+      if first then
+        player.loop_range(bufnr, first, last)
+      else
+        player.toggle_loop(bufnr)
+      end
+    end,
+    compare_toggle = function()
+      player.toggle_compare(bufnr)
     end,
     loop_shift_back = function()
       player.shift_loop(bufnr, -1)
@@ -343,6 +369,18 @@ function M.toggle_loop(bufnr, cb)
   player.toggle_loop(bufnr or vim.api.nvim_get_current_buf(), cb)
 end
 
+function M.toggle_compare(bufnr)
+  return player.toggle_compare(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.play_range(first, last, bufnr, cb)
+  player.play_range(bufnr or vim.api.nvim_get_current_buf(), first, last, cb)
+end
+
+function M.loop_range(first, last, bufnr, cb)
+  player.loop_range(bufnr or vim.api.nvim_get_current_buf(), first, last, cb)
+end
+
 function M.shift_loop(direction, bufnr, cb)
   player.shift_loop(bufnr or vim.api.nvim_get_current_buf(), direction, cb)
 end
@@ -386,26 +424,29 @@ local function create_commands()
     M.play_from_line()
   end, { desc = "Play from the cursor line timestamp" })
   vim.api.nvim_create_user_command("HljodSeekBack", function()
-    M.seek_relative(-3)
-  end, { desc = "Seek back 3 seconds (exact)" })
+    M.seek_relative(-config.current.seek_back_seconds)
+  end, { desc = "Seek back (seek_back_seconds, exact)" })
   vim.api.nvim_create_user_command("HljodSeekForward", function()
-    M.seek_relative(3)
-  end, { desc = "Seek forward 3 seconds (exact)" })
+    M.seek_relative(config.current.seek_forward_seconds)
+  end, { desc = "Seek forward (seek_forward_seconds, exact)" })
   vim.api.nvim_create_user_command("HljodSpeedSet", function(opts)
     local percent = tonumber(opts.args)
     if percent then
       M.set_speed_percent(percent)
     end
-  end, { nargs = 1, desc = "Set speed percent (70, 100, 140, ...)" })
+  end, { nargs = 1, desc = "Set speed percent (any percent)" })
   vim.api.nvim_create_user_command("HljodSpeedStepUp", function()
-    M.speed_step(3)
-  end, { desc = "Speed +3 percentage points" })
+    M.speed_step(config.current.speed_step_percent)
+  end, { desc = "Speed up by speed_step_percent points" })
   vim.api.nvim_create_user_command("HljodSpeedStepDown", function()
-    M.speed_step(-3)
-  end, { desc = "Speed -3 percentage points" })
+    M.speed_step(-config.current.speed_step_percent)
+  end, { desc = "Speed down by speed_step_percent points" })
   vim.api.nvim_create_user_command("HljodLoopToggle", function()
     M.toggle_loop()
   end, { desc = "Toggle loop mode (seek back N, loop M)" })
+  vim.api.nvim_create_user_command("HljodCompareToggle", function()
+    M.toggle_compare()
+  end, { desc = "Toggle the machine-text compare overlay" })
   vim.api.nvim_create_user_command("HljodLoopShiftForward", function()
     M.shift_loop(1)
   end, { desc = "Shift loop span forward" })

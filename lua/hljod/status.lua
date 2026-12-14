@@ -1,5 +1,5 @@
 -- Winbar status for proof windows: mode ("LISTEN" or
--- "LOOP mm:ss–mm:ss"), speed, and a short key reminder.
+-- "LOOP mm:ss–mm:ss", plus "COMPARE" when the overlay is on), speed, and a short key reminder.
 local config = require("hljod.config")
 local winstate = require("hljod.winstate")
 
@@ -21,20 +21,26 @@ function M.format(session)
   else
     mode = "LISTEN"
   end
+  if session.compare_on then
+    mode = mode .. " · COMPARE"
+  end
   local speed = session.speed_cache or 1
   local percent = math.floor(speed * 100 + 0.5)
   local listened = ""
   if type(session.coverage_percent) == "number" then
     listened = string.format(" · listened %d %%", math.floor(session.coverage_percent + 0.5))
   end
+  local back, forward = config.current.seek_back_seconds, config.current.seek_forward_seconds
+  local seek = back == forward and string.format("±%gs", back) or string.format("-%g/+%gs", back, forward)
   return string.format(
-    " HLJOD %s · %d%%%s · %s␣ pause · %sb loop · %sh/l ±3s · %s. help ",
+    " HLJOD %s · %d%%%s · %s␣ pause · %sb loop · %sh/l %s · %s. help ",
     mode,
     percent,
     listened,
     prefix,
     prefix,
     prefix,
+    seek,
     prefix
   )
 end

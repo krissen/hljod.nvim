@@ -23,6 +23,7 @@ M.suffixes = {
   loop_shift_back = "k",
   loop_shift_forward = "j",
   follow_toggle = "f",
+  compare_toggle = "v",
   speed_70 = "7",
   speed_100 = "0",
   speed_140 = "8",
@@ -43,6 +44,7 @@ M.descriptions = {
   loop_shift_back = "shift loop back",
   loop_shift_forward = "shift loop forward",
   follow_toggle = "cursor follow on/off",
+  compare_toggle = "compare with machine text on/off",
   speed_70 = "speed 70%",
   speed_100 = "speed 100%",
   speed_140 = "speed 140%",
@@ -53,6 +55,43 @@ M.descriptions = {
   detach = "detach buffer",
   help = "show this help",
 }
+
+-- Actions that are also mapped in visual mode ("x"), where they act on
+-- the selected lines.
+M.visual_actions = { play_from_line = true, loop_toggle = true }
+
+--- Modes an action is mapped in: the configured keys_modes, plus "x" for
+--- the visual-mode actions.
+local function modes_for(action)
+  local modes = vim.deepcopy(config.current.keys_modes)
+  if M.visual_actions[action] and not vim.tbl_contains(modes, "x") then
+    modes[#modes + 1] = "x"
+  end
+  return modes
+end
+
+--- Description of an action for mappings and help. The seek and speed
+--- actions show the configured amounts (their names, such as seek_back_3,
+--- are historical and stay valid for `keys` overrides).
+function M.describe(action)
+  local cfg = config.current
+  if action == "seek_back_3" then
+    return string.format("seek back %g s", cfg.seek_back_seconds)
+  elseif action == "seek_forward_3" then
+    return string.format("seek forward %g s", cfg.seek_forward_seconds)
+  elseif action == "speed_70" then
+    return string.format("speed %g%%", cfg.speed_presets[1])
+  elseif action == "speed_100" then
+    return string.format("speed %g%%", cfg.speed_presets[2])
+  elseif action == "speed_140" then
+    return string.format("speed %g%%", cfg.speed_presets[3])
+  elseif action == "speed_step_up" then
+    return string.format("speed +%g percentage points", cfg.speed_step_percent)
+  elseif action == "speed_step_down" then
+    return string.format("speed -%g percentage points", cfg.speed_step_percent)
+  end
+  return M.descriptions[action] or action
+end
 
 --- Full lhs table: prefix + suffix, with user overrides from
 --- config.keys (values there are complete lhs strings, or false to
@@ -128,7 +167,7 @@ function M.apply(bufnr, actions)
   local plan = {}
   for action, lhs in pairs(effective) do
     if type(lhs) == "string" and lhs ~= "" and actions[action] then
-      for _, mode in ipairs(config.current.keys_modes) do
+      for _, mode in ipairs(modes_for(action)) do
         plan[#plan + 1] = { action = action, mode = mode, lhs = lhs }
       end
     end
@@ -150,7 +189,7 @@ function M.apply(bufnr, actions)
     local ok, err = pcall(vim.api.nvim_buf_set_keymap, bufnr, item.mode, item.lhs, "", {
       noremap = true,
       silent = true,
-      desc = "hljod: " .. (M.descriptions[item.action] or item.action),
+      desc = "hljod: " .. M.describe(item.action),
       callback = function()
         actions[item.action](bufnr)
       end,

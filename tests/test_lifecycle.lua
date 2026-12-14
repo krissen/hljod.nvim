@@ -240,6 +240,7 @@ T["stop in loop mode keeps binding; detach cleans overlay and loop marks"] = fun
   wait_until(function()
     return toggled and session.loop_on
   end, "loop on", 5000)
+  player.toggle_compare(bufnr)
   wait_until(function()
     return mini_diff_overlay() == true and #loop_mark_rows() > 0
   end, "loop resources visible", 5000)
