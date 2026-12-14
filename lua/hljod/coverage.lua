@@ -1,0 +1,256 @@
+-- Coverage sidecar: which parts of the recording were played, and at what
+-- speed. Pure Lua apart from the file functions (read, append) and the
+-- timestamp; nothing here touches a session. The wiring is in player.lua.
+--
+-- File format: JSON Lines, one object per closed played span:
+--   {"start":12.5,"end":47.25,"speed":1,"mode":"play","created":"2026-12-14T21:00:00Z"}
+-- Times are seconds of the recording, rounded to milliseconds. The file is
+-- append-only: earlier lines are never rewritten.
+local M = {}
+
+--- Largest position step, in seconds of recording per unit of playback
+--- speed, that still counts as continuous playing. Position events arrive
+--- every few tens of milliseconds, so a step beyond this is a seek, a loop
+--- wrap or a stall, and the span is closed there. Scaling by speed keeps a
+--- normal step at high speed inside the limit.
+M.JUMP_LIMIT = 1.0
+
+--- Slack, in seconds, at each edge of a segment and between two spans that
+--- still counts as covered. Position events are discrete, so a span never
+--- starts exactly on a segment start.
+M.TOLERANCE = 0.05
+
+local EPS = 1e-9
+
+--- Round to milliseconds.
+function M.round_ms(value)
+  return math.floor(value * 1000 + 0.5) / 1000
+end
+
+local function number_text(value)
+  local text = string.format("%.3f", value)
+  text = text:gsub("0+$", ""):gsub("%.$", "")
+  return text
+end
+
+--- ISO 8601 UTC timestamp for "created".
+function M.timestamp(time)
+  return os.date("!%Y-%m-%dT%H:%M:%SZ", time)
+end
+
+--- One JSON line (without the newline) for a span. The key order is fixed.
+function M.encode(span)
+  return string.format(
+    '{"start":%s,"end":%s,"speed":%s,"mode":%s,"created":%s}',
+    number_text(span.start),
+    number_text(span["end"]),
+    number_text(span.speed),
+    vim.json.encode(span.mode),
+    vim.json.encode(span.created)
+  )
+end
+
+--- Append one span to the file with a single write. Returns true, or nil
+--- and an error message.
+function M.append(path, span)
+  local handle, err = io.open(path, "a")
+  if not handle then
+    return nil, err
+  end
+  local ok, write_err = handle:write(M.encode(span) .. "\n")
+  handle:close()
+  if not ok then
+    return nil, write_err
+  end
+  return true
+end
+
+local function valid_span(span)
+  return type(span) == "table"
+    and type(span.start) == "number"
+    and type(span["end"]) == "number"
+    and span["end"] > span.start
+    and type(span.speed) == "number"
+    and span.speed > 0
+    and (span.mode == nil or type(span.mode) == "string")
+end
+
+--- Spans from decoded lines. A line that does not decode, or decodes to
+--- something that is not a span, is skipped and counted.
+--- Returns spans, skipped.
+function M.parse_lines(lines)
+  local spans, skipped = {}, 0
+  for _, line in ipairs(lines) do
+    if line:match("%S") then
+      local ok, decoded = pcall(vim.json.decode, line)
+      if ok and valid_span(decoded) then
+        spans[#spans + 1] = decoded
+      else
+        skipped = skipped + 1
+      end
+    end
+  end
+  return spans, skipped
+end
+
+--- Read a coverage file. A missing file is an empty list. Returns
+--- spans, skipped (the number of lines that were not usable).
+function M.read(path)
+  if vim.fn.filereadable(path) ~= 1 then
+    return {}, 0
+  end
+  local ok, lines = pcall(vim.fn.readfile, path)
+  if not ok then
+    return {}, 0
+  end
+  return M.parse_lines(lines)
+end
+
+--- Union of intervals { lo, hi }, sorted. Intervals closer than `gap`
+--- (default 0) are joined.
+function M.merge(intervals, gap)
+  gap = gap or 0
+  local sorted = {}
+  for _, interval in ipairs(intervals) do
+    sorted[#sorted + 1] = { interval[1], interval[2] }
+  end
+  table.sort(sorted, function(a, b)
+    if a[1] ~= b[1] then
+      return a[1] < b[1]
+    end
+    return a[2] < b[2]
+  end)
+  local merged = {}
+  for _, interval in ipairs(sorted) do
+    local last = merged[#merged]
+    if last and interval[1] <= last[2] + gap + EPS then
+      if interval[2] > last[2] then
+        last[2] = interval[2]
+      end
+    else
+      merged[#merged + 1] = interval
+    end
+  end
+  return merged
+end
+
+--- Spans that count as listened: speed at or below max_speed.
+function M.counting(spans, max_speed)
+  local out = {}
+  for _, span in ipairs(spans) do
+    if span.speed <= max_speed + EPS then
+      out[#out + 1] = { span.start, span["end"] }
+    end
+  end
+  return out
+end
+
+--- Status per segment. A segment [start, next start) is "avlyssnad" when
+--- the union of the counting spans covers it completely, within the
+--- tolerance at each edge, and "ogranskad" otherwise. The last segment
+--- ends at opts.duration, or at its start + opts.last_seconds when the
+--- duration is unknown or not past its start.
+---
+--- segments: list of { start = seconds }, in any order
+--- spans: list of { start, end, speed }
+--- opts: { max_speed, duration, last_seconds, tolerance }
+--- Returns { segments = { { index, start, end_, status } ... } sorted by
+--- start, listened_seconds, total_seconds, percent (nil when the total is
+--- zero) }.
+function M.derive(segments, spans, opts)
+  opts = opts or {}
+  local tolerance = opts.tolerance or M.TOLERANCE
+  local max_speed = opts.max_speed or 1.25
+  local last_seconds = opts.last_seconds or 10
+  local ordered = {}
+  for index, segment in ipairs(segments) do
+    ordered[#ordered + 1] = { index = index, start = segment.start }
+  end
+  table.sort(ordered, function(a, b)
+    if a.start ~= b.start then
+      return a.start < b.start
+    end
+    return a.index < b.index
+  end)
+  local union = M.merge(M.counting(spans, max_speed), tolerance)
+  local result = { segments = {}, listened_seconds = 0, total_seconds = 0 }
+  for i, segment in ipairs(ordered) do
+    local end_
+    if ordered[i + 1] then
+      end_ = ordered[i + 1].start
+    elseif opts.duration and opts.duration > segment.start then
+      end_ = opts.duration
+    else
+      end_ = segment.start + last_seconds
+    end
+    local covered = false
+    for _, interval in ipairs(union) do
+      if interval[1] <= segment.start + tolerance + EPS and interval[2] >= end_ - tolerance - EPS then
+        covered = true
+        break
+      end
+    end
+    local length = end_ - segment.start
+    result.total_seconds = result.total_seconds + length
+    if covered then
+      result.listened_seconds = result.listened_seconds + length
+    end
+    result.segments[#result.segments + 1] = {
+      index = segment.index,
+      start = segment.start,
+      end_ = end_,
+      status = covered and "avlyssnad" or "ogranskad",
+    }
+  end
+  if result.total_seconds > 0 then
+    result.percent = 100 * result.listened_seconds / result.total_seconds
+  end
+  return result
+end
+
+-- Span tracker: a small state machine fed with position events.
+
+--- A fresh tracker with no open span.
+function M.new_tracker()
+  return { span = nil }
+end
+
+--- Close the open span. Returns { start, end, speed, mode } rounded to
+--- milliseconds, or nil when nothing was open or the span has no length.
+function M.close(tracker)
+  local open = tracker.span
+  tracker.span = nil
+  if not open then
+    return nil
+  end
+  local start, end_ = M.round_ms(open.start), M.round_ms(open.last)
+  if end_ <= start then
+    return nil
+  end
+  return { start = start, ["end"] = end_, speed = open.speed, mode = open.mode }
+end
+
+--- Open a span at pos. Any span still open is dropped, so close first.
+function M.open_at(tracker, pos, speed, mode)
+  tracker.span = { start = pos, last = pos, speed = speed, mode = mode }
+end
+
+--- Feed a position observed while playing. The open span is extended when
+--- pos is ahead of the last position by at most JUMP_LIMIT times the speed
+--- and speed and mode are unchanged; otherwise it is closed and a new span
+--- opens at pos. Returns the closed span, if any.
+function M.track(tracker, pos, speed, mode)
+  local open = tracker.span
+  if open then
+    local step = pos - open.last
+    if open.speed == speed and open.mode == mode and step >= 0 and step <= M.JUMP_LIMIT * speed then
+      open.last = pos
+      return nil
+    end
+  end
+  local closed = M.close(tracker)
+  M.open_at(tracker, pos, speed, mode)
+  return closed
+end
+
+return M
