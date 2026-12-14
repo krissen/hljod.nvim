@@ -7,6 +7,8 @@ local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
 local winstate = require("hljod.winstate")
+local paths = require("hljod.paths")
+local parser = require("hljod.parser")
 
 local M = {}
 
@@ -66,7 +68,147 @@ local function actions_for(bufnr)
   }
 end
 
-local function attach_buffer(bufnr, audio_override)
+local function notify(message, level)
+  vim.notify(message, level or vim.log.levels.INFO, { title = "hljod" })
+end
+
+local function clip_sources(path)
+  local dir, stem = paths.clip_stem(path, config.current.proof_suffix, config.current.audio_exts)
+  return paths.find_sources(dir, stem, config.current.proof_suffix), stem
+end
+
+local function read_file(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local text = file:read("*a")
+  file:close()
+  return text
+end
+
+--- Hint (never create) when a buffer belongs to a clip that has WhisperX
+--- output but no proofreading file. Returns true when the hint applies.
+--- Automatic attaches hint once per buffer; explicit ones every time.
+local function hint_missing_proof(bufnr, explicit)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then
+    return false
+  end
+  local sources, stem = clip_sources(name)
+  if (not sources.json and not sources.srt) or vim.fn.filereadable(sources.proof) == 1 then
+    return false
+  end
+  -- Only the clip's own srt or JSON, or the missing proofreading file
+  -- itself: any other buffer (e.g. a proofreading file named clip.txt
+  -- under files = "*.txt") must not be told to create a second one.
+  local normalized = paths.normalize(name) or name
+  if normalized ~= sources.proof and normalized ~= sources.srt and normalized ~= sources.json then
+    return false
+  end
+  if explicit or not vim.b[bufnr].hljod_init_hinted then
+    vim.b[bufnr].hljod_init_hinted = true
+    notify(
+      string.format(
+        "no proofreading file for %s yet; run :HljodInit to create %s from %s",
+        stem,
+        vim.fn.fnamemodify(sources.proof, ":t"),
+        vim.fn.fnamemodify(sources.json or sources.srt, ":t")
+      )
+    )
+  end
+  return true
+end
+
+--- Create <clip><proof_suffix>.txt next to the recording from the WhisperX
+--- output: the JSON when present (its segment starts are the times the
+--- downstream tools key on), else the srt. Never overwrites. `target` is
+--- any clip-related path; default is the current buffer. Returns
+--- (proof_path, status) with status "created", "exists", "no_source" or
+--- "error"; proof_path is nil for "no_source" and "error".
+function M.init(target)
+  if target == nil or target == "" then
+    target = vim.api.nvim_buf_get_name(vim.api.nvim_get_current_buf())
+  end
+  if target == "" then
+    notify("HljodInit: no file name; give a clip path or open a clip file", vim.log.levels.WARN)
+    return nil, "no_source"
+  end
+  local sources, stem = clip_sources(target)
+  local tail = vim.fn.fnamemodify(sources.proof, ":t")
+  local uv = vim.uv or vim.loop
+  if uv.fs_stat(sources.proof) then
+    notify(tail .. " already exists; not overwritten")
+    return sources.proof, "exists"
+  end
+  local lines, from = nil, nil
+  if sources.json then
+    local ok, data = pcall(vim.json.decode, read_file(sources.json) or "")
+    lines = ok and parser.json_to_proof_lines(data) or {}
+    if #lines > 0 then
+      from = sources.json
+    elseif sources.srt then
+      notify(vim.fn.fnamemodify(sources.json, ":t") .. " has no usable segments; using the srt", vim.log.levels.WARN)
+    end
+  end
+  if not from and sources.srt then
+    lines = parser.srt_to_proof_lines(read_file(sources.srt) or "")
+    if #lines > 0 then
+      from = sources.srt
+    end
+  end
+  if not from then
+    notify(
+      "HljodInit: no WhisperX output with segments found for "
+        .. stem
+        .. " (looked for "
+        .. stem
+        .. "_raw.json, "
+        .. stem
+        .. ".json, "
+        .. stem
+        .. ".srt)",
+      vim.log.levels.ERROR
+    )
+    return nil, (sources.json or sources.srt) and "error" or "no_source"
+  end
+  -- "wx" is O_EXCL: still no overwrite if the file appeared meanwhile.
+  local fd = uv.fs_open(sources.proof, "wx", 420)
+  if not fd then
+    notify(tail .. " already exists or cannot be written; not overwritten", vim.log.levels.WARN)
+    return nil, "error"
+  end
+  local payload = table.concat(lines, "\n") .. "\n"
+  local written = uv.fs_write(fd, payload)
+  uv.fs_close(fd)
+  if type(written) ~= "number" or written < #payload then
+    -- Leave no partial file behind: it would block a retry.
+    uv.fs_unlink(sources.proof)
+    notify(tail .. " could not be written completely; nothing was created", vim.log.levels.ERROR)
+    return nil, "error"
+  end
+  -- An empty buffer already open on the new file is stale; reload it.
+  local buf = vim.fn.bufnr(sources.proof)
+  if buf > 0 and vim.api.nvim_buf_is_loaded(buf) and not vim.bo[buf].modified then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent! edit")
+    end)
+    -- The reload fires no TextChanged: an attached session would keep its
+    -- empty segment table until the first edit or save.
+    local session = player.get_session_for_buffer(buf)
+    if session then
+      player.rebuild_table(session, buf)
+    end
+  end
+  notify(string.format("created %s from %s (%d lines)", tail, vim.fn.fnamemodify(from, ":t"), #lines))
+  return sources.proof, "created"
+end
+
+local function attach_buffer(bufnr, audio_override, explicit)
+  if hint_missing_proof(bufnr, explicit) and vim.api.nvim_buf_get_name(bufnr):lower():match("%.srt$") then
+    -- An srt buffer is not a proofreading buffer; there is nothing to attach.
+    return nil
+  end
   -- An explicit attach (e.g. :HljodAttach) clears the detach flag.
   vim.b[bufnr].hljod_detached = nil
   local session = player.attach_buffer(bufnr, audio_override)
@@ -150,7 +292,7 @@ local function attach_buffer(bufnr, audio_override)
 end
 
 function M.attach(bufnr, audio_override)
-  return attach_buffer(bufnr or vim.api.nvim_get_current_buf(), audio_override)
+  return attach_buffer(bufnr or vim.api.nvim_get_current_buf(), audio_override, true)
 end
 
 function M.get_session(bufnr)
@@ -225,8 +367,15 @@ local function create_commands()
   end, { desc = "Detach this buffer from hljod" })
   vim.api.nvim_create_user_command("HljodAttach", function(opts)
     local audio = opts.args ~= "" and opts.args or nil
-    attach_buffer(vim.api.nvim_get_current_buf(), audio)
+    attach_buffer(vim.api.nvim_get_current_buf(), audio, true)
   end, { nargs = "?", desc = "Attach this buffer to its audio file" })
+  vim.api.nvim_create_user_command("HljodInit", function(opts)
+    M.init(opts.args)
+  end, {
+    nargs = "?",
+    complete = "file",
+    desc = "Create the proofreading file from WhisperX output (never overwrites)",
+  })
   vim.api.nvim_create_user_command("HljodPlayPause", function()
     M.toggle_pause()
   end, { desc = "Toggle play/pause" })
