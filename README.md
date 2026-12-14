@@ -2,7 +2,7 @@
 
 Proofread transcripts in Neovim while listening: mpv plays the recording, the editor controls playback, the current segment is highlighted, and the revised subtitle is regenerated from your buffer every time you save.
 
-The expected input is a [WhisperX](https://github.com/m-bain/whisperX) diarized subtitle (`<clip>.srt`), the matching audio file, and a proofreading file in the format `[mm:ss.cc] SPEAKER_00: text` (one line per segment). You can create the proofreading file yourself from the transcript. Automatic generation is planned ([#2](https://github.com/krissen/hljod.nvim/issues/2)).
+The expected input is a [WhisperX](https://github.com/m-bain/whisperX) diarized subtitle (`<clip>.srt`), the matching audio file, and a proofreading file in the format `[mm:ss.cc] SPEAKER_00: text` (one line per segment). `:HljodInit` creates the proofreading file from the WhisperX output (see [Creating the proofreading file](#creating-the-proofreading-file)), or you can write it yourself from the transcript.
 
 Design notes: `docs/design.md`. Prior art survey: `docs/prior-art.md`. Requirements: `docs/requirements.md`.
 
@@ -53,6 +53,14 @@ Optional but recommended for the loop-mode overlay: set up mini.diff with the "d
 
 Open a proofreading file named `<clip>_proof.txt`. The plugin attaches automatically to buffers matching `*_proof.txt` (configurable via `proof_suffix`), looks for the matching audio file (`.mp3`, `.wav`, `.m4a`, `.flac`) and machine transcript `<clip>.srt` next to it, and writes the revised transcript to `<clip>_proof.srt`. One audio file can be attached to one proofreading buffer at a time. See [Proofreading file format](#proofreading-file-format) for the line format.
 
+### Creating the proofreading file
+
+`:HljodInit [path]` creates `<clip>_proof.txt` (the suffix follows `proof_suffix`) next to the recording from the WhisperX output. The path can be any file of the clip (the srt, the JSON, the audio file or the proofreading file itself); without an argument the current buffer is used. The command never overwrites: if the file exists it says so and does nothing. Nothing is created without the command, and no prompt appears.
+
+The source is chosen in this order: `<clip>_raw.json`, then `<clip>.json` (as WhisperX writes it), then `<clip>.srt`. The JSON wins when both exist because its segment starts are the times the downstream tools match on (`transcript2pandoc.py --proof` matches against the JSON by start rounded to centiseconds); an srt can differ from the JSON by a fraction of a second. A JSON without usable segments falls back to the srt with a warning. Each segment becomes one line `[mm:ss.cc] SPEAKER_00: text`. A segment without a speaker takes the speaker of its words when they all agree; otherwise the line has no label, as an srt cue without one does.
+
+When a buffer is attached (automatically or with `:HljodAttach`) and its clip has WhisperX output but no proofreading file, a notification names `:HljodInit`. Automatic attach mentions it once per buffer; `:HljodAttach` always does. Attaching from the srt itself only shows this hint, since an srt is not a proofreading buffer.
+
 ### Proofreading file format
 
 Each timestamped line starts a segment: `[mm:ss.cc] SPEAKER_00: text`, with the timestamp as the segment start and the next timestamped line as its end. Two kinds of untimestamped lines belong to the segment above them: a line starting with a recognised speaker label marks a speaker change inside the segment; the text belongs to the new speaker. Recognised means `SPEAKER_00`-style labels, or a label that also appears on a timestamped line in the file, always followed by a space after the colon ("She said: yes" stays plain continuation text). An empty label (`SPEAKER_01:` with no text) is warned about and skipped. A plain line without a label simply continues the segment with the same speaker. Blank lines are ignored. A continuation line before the first timestamped line belongs to no segment: saving warns with its line numbers and leaves it out of the revised subtitle. In the generated srt, a speaker change appears as its own `[SPEAKER_01]: Yes.` line inside the same cue.
@@ -61,7 +69,7 @@ Start playback with `:HljodStart`, then proofread by ear: the heard line is high
 
 The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the proofreading buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
-Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
+Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
 
 ## Keys
 
