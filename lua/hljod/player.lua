@@ -228,6 +228,12 @@ local function coverage_close(session)
   end
 end
 
+--- Position write generation: bumped by every user action that writes the
+--- position, so a span can tell a seek from playing.
+local function position_generation(session)
+  return session.property_generation and session.property_generation.position or 0
+end
+
 local function coverage_mode(session)
   return session.loop_on and "loop" or "play"
 end
@@ -780,8 +786,16 @@ local function on_time_pos(session, data)
   end
   session.last_time_pos = data
   if session.paused == false then
-    local closed = coverage.track(session.coverage_tracker, data, session.speed_cache or 1.0, coverage_mode(session))
-    coverage_record(session, closed)
+    local closed = coverage.track(
+      session.coverage_tracker,
+      data,
+      session.speed_cache or 1.0,
+      coverage_mode(session),
+      position_generation(session)
+    )
+    for _, span in ipairs(closed) do
+      coverage_record(session, span)
+    end
   end
   follow.on_time_pos(session)
   waveform.update(session)
@@ -804,7 +818,8 @@ local function on_pause(session, data)
       session.coverage_tracker,
       session.last_time_pos,
       session.speed_cache or 1.0,
-      coverage_mode(session)
+      coverage_mode(session),
+      position_generation(session)
     )
   end
 end

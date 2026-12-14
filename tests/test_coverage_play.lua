@@ -112,6 +112,9 @@ local T = MiniTest.new_set({
       end, "pause observed")
     end,
     post_case = function()
+      if session and session.ipc then
+        session.ipc.send = nil
+      end
       if session then
         pcall(function()
           player.stop(session)
@@ -204,10 +207,12 @@ T["loop mode and a loop wrap are written as loop spans"] = function()
   pos(31.5)
   pos(32)
   set_paused(true)
+  -- Loop off without a seek: the 31-31.5 interval stays in the loop span
+  -- and the play span starts at the same boundary.
   eq(brief(written()), {
     "10-11@1/play",
     "30-33@1/loop",
-    "30-31@1/loop",
+    "30-31.5@1/loop",
     "31.5-32@1/play",
   })
 end
@@ -219,7 +224,8 @@ T["a speed change closes the span and the new speed is recorded"] = function()
   pos(12.5)
   pos(13.5)
   set_paused(true)
-  eq(brief(written()), { "10-11@1/play", "11.5-13.5@2/play" })
+  -- The 11-11.5 interval is played audio and goes to the faster span.
+  eq(brief(written()), { "10-11@1/play", "11-13.5@2/play" })
 end
 
 T["spans above coverage_max_speed are written but do not count"] = function()
@@ -336,6 +342,131 @@ T["malformed lines warn once per load and are not fatal"] = function()
   eq(#warnings, 1)
   eq(warnings[1]:find("2 unreadable", 1, true) ~= nil, true)
   eq(#reattached.coverage_spans, 1)
+end
+
+--- Pretend mpv accepted every command, so real actions bump their write
+--- generations without a real seek producing position events.
+local function stub_ipc()
+  session.ipc.send = function(_, _, cb)
+    if cb then
+      vim.schedule(function()
+        cb(nil)
+      end)
+    end
+  end
+end
+
+local function place_cursor_on_segment(index)
+  vim.api.nvim_win_set_cursor(0, { index, 0 })
+end
+
+T["matrix"] = MiniTest.new_set()
+
+T["matrix"]["small forward seek via play_from_line splits"] = function()
+  stub_ipc()
+  play(3.5, 4.2)
+  -- The segment starting at 5 s is 0.8 s ahead of the last position.
+  place_cursor_on_segment(2)
+  player.play_from_line(bufnr)
+  pos(5)
+  pos(5.5)
+  set_paused(true)
+  eq(brief(written()), { "3.5-4.2@1/play", "5-5.5@1/play" })
+end
+
+T["matrix"]["small forward seek via seek_absolute splits"] = function()
+  stub_ipc()
+  play(10, 11)
+  player.seek_absolute(session, 11.8)
+  pos(11.8)
+  pos(12.3)
+  set_paused(true)
+  eq(brief(written()), { "10-11@1/play", "11.8-12.3@1/play" })
+end
+
+T["matrix"]["small forward seek via seek_relative splits"] = function()
+  stub_ipc()
+  play(10, 11)
+  player.seek_relative(session, 0.8)
+  pos(11.8)
+  pos(12.3)
+  set_paused(true)
+  eq(brief(written()), { "10-11@1/play", "11.8-12.3@1/play" })
+end
+
+T["matrix"]["a backward seek of 0.2 s splits"] = function()
+  stub_ipc()
+  play(10, 11)
+  player.seek_relative(session, -0.2)
+  pos(10.8)
+  pos(11.3)
+  set_paused(true)
+  eq(brief(written()), { "10-11@1/play", "10.8-11.3@1/play" })
+end
+
+T["matrix"]["a backward step without a user write splits (loop wrap)"] = function()
+  play(10, 11)
+  pos(10.8)
+  pos(11.3)
+  set_paused(true)
+  eq(brief(written()), { "10-11@1/play", "10.8-11.3@1/play" })
+end
+
+T["matrix"]["loop wrap splits"] = function()
+  session.loop_on = true
+  play(30, 33)
+  pos(30)
+  pos(30.5)
+  set_paused(true)
+  eq(brief(written()), { "30-33@1/loop", "30-30.5@1/loop" })
+end
+
+T["matrix"]["loop off without a seek has no gap"] = function()
+  session.loop_on = true
+  play(30, 31)
+  session.loop_on = false
+  pos(31.5)
+  pos(32)
+  set_paused(true)
+  eq(brief(written()), { "30-31.5@1/loop", "31.5-32@1/play" })
+end
+
+T["matrix"]["loop on without a seek has no gap"] = function()
+  play(10, 11)
+  session.loop_on = true
+  pos(11.5)
+  pos(12)
+  set_paused(true)
+  eq(brief(written()), { "10-11.5@1/play", "11.5-12@1/loop" })
+end
+
+T["matrix"]["speed up without a seek gives the interval to the faster span"] = function()
+  play(10, 11)
+  session.speed_cache = 1.5
+  pos(11.5)
+  pos(12.5)
+  set_paused(true)
+  eq(brief(written()), { "10-11@1/play", "11-12.5@1.5/play" })
+end
+
+T["matrix"]["speed down without a seek gives the interval to the faster span"] = function()
+  session.speed_cache = 1.5
+  play(10, 11)
+  session.speed_cache = 1.0
+  pos(11.5)
+  pos(12.5)
+  set_paused(true)
+  eq(brief(written()), { "10-11.5@1.5/play", "11.5-12.5@1/play" })
+end
+
+T["matrix"]["pause and resume are unchanged"] = function()
+  play(10, 11)
+  set_paused(true)
+  pos(11.4)
+  set_paused(false)
+  pos(11.9)
+  set_paused(true)
+  eq(brief(written()), { "10-11@1/play", "11.4-11.9@1/play" })
 end
 
 return T

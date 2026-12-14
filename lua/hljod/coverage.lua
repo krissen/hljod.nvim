@@ -231,25 +231,69 @@ function M.close(tracker)
 end
 
 --- Open a span at pos. Any span still open is dropped, so close first.
-function M.open_at(tracker, pos, speed, mode)
-  tracker.span = { start = pos, last = pos, speed = speed, mode = mode }
+--- generation is the position write generation of the session when the
+--- span opens (nil when not tracked).
+function M.open_at(tracker, pos, speed, mode, generation)
+  tracker.span = { start = pos, last = pos, speed = speed, mode = mode, generation = generation }
 end
 
---- Feed a position observed while playing. The open span is extended when
---- pos is ahead of the last position by at most JUMP_LIMIT times the speed
---- and speed and mode are unchanged; otherwise it is closed and a new span
---- opens at pos. Returns the closed span, if any.
-function M.track(tracker, pos, speed, mode)
+--- A backward step smaller than this is jitter, not a seek.
+M.BACKWARD_EPSILON = 0.005
+
+--- Feed a position observed while playing. Spans are bounded by the events
+--- that happened, not by guessing from the step alone:
+---
+--- * a different position write generation means a user action wrote the
+---   position (seek, play from line, loop toggle), so the span closes at
+---   the last position seen before it and a new span opens at pos;
+--- * a backward step (beyond BACKWARD_EPSILON) always closes, whatever its
+---   size, because playing never moves backwards (a loop wrap is not a user
+---   write);
+--- * a forward step beyond JUMP_LIMIT times the speed closes too, as a
+---   safety net for a stall or a jump that nothing announced;
+--- * a speed or mode change on a continuous step shares one boundary
+---   between the two spans: the interval between the last event of the old
+---   span and this one is played audio, attributed to the faster of the two
+---   speeds (the conservative choice for the listened threshold).
+---
+--- Returns the spans closed by this event, as a list.
+function M.track(tracker, pos, speed, mode, generation)
   local open = tracker.span
-  if open then
-    local step = pos - open.last
-    if open.speed == speed and open.mode == mode and step >= 0 and step <= M.JUMP_LIMIT * speed then
-      open.last = pos
-      return nil
+  local closed = {}
+  local function push(span)
+    if span then
+      closed[#closed + 1] = span
     end
   end
-  local closed = M.close(tracker)
-  M.open_at(tracker, pos, speed, mode)
+  if not open then
+    M.open_at(tracker, pos, speed, mode, generation)
+    return closed
+  end
+  local step = pos - open.last
+  local continuous = open.generation == generation and step >= -M.BACKWARD_EPSILON and step <= M.JUMP_LIMIT * open.speed
+  if not continuous then
+    push(M.close(tracker))
+    M.open_at(tracker, pos, speed, mode, generation)
+    return closed
+  end
+  if open.speed == speed and open.mode == mode then
+    if pos > open.last then
+      open.last = pos
+    end
+    return closed
+  end
+  if open.speed >= speed then
+    if pos > open.last then
+      open.last = pos
+    end
+    push(M.close(tracker))
+    M.open_at(tracker, pos, speed, mode, generation)
+  else
+    local boundary = open.last
+    push(M.close(tracker))
+    M.open_at(tracker, boundary, speed, mode, generation)
+    tracker.span.last = math.max(boundary, pos)
+  end
   return closed
 end
 
