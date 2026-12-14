@@ -29,4 +29,60 @@ function M.normalize(path)
   return abs
 end
 
+local function strip_suffix(name, suffix)
+  if #name > #suffix and name:sub(-#suffix):lower() == suffix:lower() then
+    return name:sub(1, #name - #suffix), true
+  end
+  return name, false
+end
+
+--- Split a clip-related path (the proofreading file, the WhisperX srt or
+--- JSON, the revised srt, or the audio file) into its directory and the
+--- clip stem. Paths with no recognised extension are taken as the stem.
+function M.clip_stem(path, proof_suffix, audio_exts)
+  local normalized = M.normalize(path) or path
+  local dir = vim.fn.fnamemodify(normalized, ":h")
+  local name = vim.fn.fnamemodify(normalized, ":t")
+  local stripped, done = strip_suffix(name, "_raw.json")
+  if not done then
+    stripped, done = strip_suffix(name, ".json")
+  end
+  if not done then
+    for _, ext in ipairs({ ".srt", ".txt" }) do
+      stripped, done = strip_suffix(name, ext)
+      if done then
+        stripped = strip_suffix(stripped, proof_suffix)
+        break
+      end
+    end
+  end
+  if not done then
+    for _, ext in ipairs(audio_exts or {}) do
+      stripped, done = strip_suffix(name, ext)
+      if done then
+        break
+      end
+    end
+  end
+  return dir, stripped
+end
+
+--- Proofreading file and WhisperX sources for a clip. The source JSON is
+--- looked up as <stem>_raw.json first, then <stem>.json; the srt is
+--- <stem>.srt. Missing sources are nil; proof is always the target path.
+function M.find_sources(dir, stem, proof_suffix)
+  local function existing(name)
+    local path = dir .. "/" .. name
+    if vim.fn.filereadable(path) == 1 then
+      return M.normalize(path) or path
+    end
+    return nil
+  end
+  return {
+    proof = M.normalize(dir .. "/" .. stem .. proof_suffix .. ".txt") or (dir .. "/" .. stem .. proof_suffix .. ".txt"),
+    json = existing(stem .. "_raw.json") or existing(stem .. ".json"),
+    srt = existing(stem .. ".srt"),
+  }
+end
+
 return M

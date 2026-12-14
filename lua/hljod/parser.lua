@@ -276,6 +276,14 @@ function M.to_srt(lines, last_end)
   return table.concat(blocks, "\n"), true
 end
 
+--- Format a start time given in centiseconds as "[mm:ss.cc]". Integer
+--- arithmetic: 59.996 s is 6000 cs and lands at [01:00.00], not [00:60.00].
+local function format_proof_stamp(start_cs)
+  local minutes = math.floor(start_cs / 6000)
+  local sec_cs = start_cs % 6000
+  return string.format("[%02d:%02d.%02d]", minutes, math.floor(sec_cs / 100), sec_cs % 100)
+end
+
 --- Rebuild proof-format lines ("[mm:ss.cc] SPEAKER: text") from SRT cues,
 --- for use as the mini.diff reference text. Returns a list of lines.
 function M.srt_to_proof_lines(srt_text)
@@ -323,14 +331,64 @@ function M.srt_to_proof_lines(srt_text)
           if speaker then
             text = speaker .. ":" .. rest
           end
-          -- Round to centiseconds with integer arithmetic: a 59.996 s cue
-          -- becomes 6000 cs and lands at [01:00.00], not [00:60.00].
-          -- (The proofreading files stamp the raw float times rounded to cs, so
-          -- this aligns overlay reference lines with the buffer.)
-          local minutes = math.floor(block_start_cs / 6000)
-          local sec_cs = block_start_cs % 6000
-          lines[#lines + 1] =
-            string.format("[%02d:%02d.%02d] %s", minutes, math.floor(sec_cs / 100), sec_cs % 100, text)
+          -- The proofreading files stamp the raw float times rounded to cs,
+          -- so this aligns overlay reference lines with the buffer.
+          lines[#lines + 1] = format_proof_stamp(block_start_cs) .. " " .. text
+        end
+      end
+    end
+  end
+  return lines
+end
+
+local function trim(text)
+  return (tostring(text):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+--- Speaker of a WhisperX segment: its own label, otherwise the speaker of
+--- its words when they all agree, otherwise nil (the line then carries no
+--- label, like an SRT cue without one).
+local function segment_speaker(segment)
+  if type(segment.speaker) == "string" and trim(segment.speaker) ~= "" then
+    return trim(segment.speaker)
+  end
+  local found = nil
+  for _, word in ipairs(type(segment.words) == "table" and segment.words or {}) do
+    local speaker = type(word) == "table" and word.speaker or nil
+    if type(speaker) == "string" and trim(speaker) ~= "" then
+      if found and found ~= trim(speaker) then
+        return nil
+      end
+      found = trim(speaker)
+    end
+  end
+  return found
+end
+
+--- Proof-format lines ("[mm:ss.cc] SPEAKER: text") from decoded WhisperX
+--- JSON ({ segments = { { start, text, speaker, words }, ... } }), one line
+--- per segment with the start rounded to centiseconds exactly as
+--- srt_to_proof_lines does. The JSON starts are the times the downstream
+--- tools match on. Segments without a numeric start or without text are
+--- skipped. Returns the list of lines (empty when there is nothing usable).
+function M.json_to_proof_lines(data)
+  local lines = {}
+  local segments = type(data) == "table" and data.segments or nil
+  if type(segments) ~= "table" then
+    return lines
+  end
+  for _, segment in ipairs(segments) do
+    if type(segment) == "table" and type(segment.start) == "number" and type(segment.text) == "string" then
+      -- Newlines inside a segment would turn into continuation lines.
+      local text = trim(segment.text:gsub("%s+", " "))
+      if text ~= "" then
+        local total_ms = math.floor(segment.start * 1000 + 0.5)
+        local stamp = format_proof_stamp(math.floor((total_ms + 5) / 10))
+        local speaker = segment_speaker(segment)
+        if speaker then
+          lines[#lines + 1] = stamp .. " " .. speaker .. ": " .. text
+        else
+          lines[#lines + 1] = stamp .. " " .. text
         end
       end
     end
