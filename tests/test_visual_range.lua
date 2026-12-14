@@ -421,6 +421,62 @@ T["idle: play range starts mpv, plays the span and pauses at its end"] = functio
   )
 end
 
+T["idle: a seek during the duration wait is not overwritten by the range"] = function()
+  MiniTest.expect.equality(session.state, "idle")
+  local result = { calls = 0 }
+  -- The last segment needs the duration, which is fetched after connect.
+  player.play_range(bufnr, 13, 13, function(err)
+    result.calls = result.calls + 1
+    result.err = err
+  end)
+  player.seek_absolute(session, 40)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return result.calls >= 1
+    end, "range callback"),
+    true
+  )
+  vim.wait(300)
+  MiniTest.expect.equality(result.calls, 1)
+  MiniTest.expect.equality(result.err, player.SUPERSEDED_ERR)
+  MiniTest.expect.equality(
+    wait_property("time-pos", function(v)
+      return near(v, 40, 0.5)
+    end),
+    true
+  )
+  MiniTest.expect.equality(session.play_until, nil)
+end
+
+T["right after stop: a range keeps the span chosen when the key was pressed"] = function()
+  start_ready()
+  player.stop(session)
+  local first, second = { calls = 0 }, { calls = 0 }
+  player.play_range(bufnr, 2, 2, function(err)
+    first.calls, first.err = first.calls + 1, err
+  end)
+  player.loop_range(bufnr, 4, 4, function(err)
+    second.calls, second.err = second.calls + 1, err
+  end)
+  -- The text changes while the old mpv is still exiting.
+  vim.api.nvim_buf_set_lines(bufnr, 3, 4, false, { "[00:40.00] SPEAKER_00: moved" })
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected" and session.loop_on == true
+    end, "restarted with the loop"),
+    true
+  )
+  MiniTest.expect.equality(near(session.loop_a, 4, 0.01), true)
+  MiniTest.expect.equality(session.loop_b, 6)
+  MiniTest.expect.equality(first.calls, 1)
+  MiniTest.expect.equality(first.err, player.SUPERSEDED_ERR)
+  wait_until(function()
+    return second.calls >= 1
+  end, "second callback")
+  MiniTest.expect.equality(second.err, nil)
+end
+
 T["range without a segment reports no segment"] = function()
   vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "orphan line before the first timestamp" })
   local original_notify = vim.notify

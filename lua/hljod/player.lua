@@ -134,6 +134,19 @@ function M.chain_abort(session, proc, bufnr, err, token, property)
   return nil
 end
 
+--- chain_abort for every property the action's token covers: a step
+--- that waited (for the duration, say) must not write on after a newer
+--- action took over any of them.
+local function chain_abort_any(session, proc, bufnr, err, token)
+  for property in pairs(token or {}) do
+    local abort = M.chain_abort(session, proc, bufnr, err, token, property)
+    if abort then
+      return abort
+    end
+  end
+  return nil
+end
+
 local function begin_writes(session, properties)
   if session == nil then
     return nil
@@ -1389,7 +1402,7 @@ function M.set_speed(session_or_bufnr, factor, cb)
   -- no-state: the speed response callback only notifies; it touches no session state
   local accepted = M.set_property(session, "speed", clamped, function(err)
     if not err then
-      action_notify("speed", "Speed " .. tostring(next_percent) .. "%")
+      action_notify("speed", string.format("Speed %g%%", next_percent))
     end
     if cb then
       cb(err)
@@ -1422,10 +1435,13 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
   begin_writes(session, { "speed" })
   local cfg = config.current
   local base = session.speed_choice or session.speed_cache or 1.0
-  local current_percent = math.floor((base * 100) + 0.5)
-  local next_percent = current_percent + delta_percent
-  next_percent =
-    math.max(math.floor(cfg.speed_min * 100 + 0.5), math.min(math.floor(cfg.speed_max * 100 + 0.5), next_percent))
+  -- Fractions are kept (a step of 0.25 points must advance); rounding to
+  -- four decimals only removes float noise.
+  local function round4(value)
+    return math.floor(value * 10000 + 0.5) / 10000
+  end
+  local next_percent = round4(base * 100) + delta_percent
+  next_percent = round4(math.max(cfg.speed_min * 100, math.min(cfg.speed_max * 100, next_percent)))
   local next_speed = next_percent / 100
   local accepted = M.set_property(session, "speed", next_speed, function(set_err)
     if not set_err then
@@ -1820,35 +1836,35 @@ local function plan_range(bufnr, first, last, cb)
   return { start_t = segments[first_idx].start, end_t = next_segment and next_segment.start or nil }
 end
 
---- Common start of the two range actions: validate the lines, refresh
---- the segment table and start mpv when it is not running. Returns the
+--- Common start of the two range actions: refresh the segment table and
+--- start mpv when it is not running. The plan (span chosen when the key
+--- was pressed) is kept across a deferred restart. Returns a copy of the
 --- plan with the session and the process/buffer the chain binds to, or
 --- nil when the action ended here (reported, or kept for a deferred
 --- restart that runs `rerun`).
-local function begin_range(bufnr, first, last, cb, rerun)
+local function begin_range(bufnr, plan0, cb, rerun)
   local session = require_session(bufnr, cb)
   if not session then
     return nil
   end
-  local plan = plan_range(bufnr, math.min(first, last), math.max(first, last), cb)
-  if not plan then
-    return nil
-  end
   M.rebuild_table(session, bufnr)
-  local started = start_for_play(session, bufnr, rerun)
+  local started = start_for_play(session, bufnr, rerun, cb)
   if started == "pending" then
     return nil
   end
-  plan.session = session
-  plan.proc = started == nil and session.process or nil
-  plan.bound = session.bufnr
-  return plan
+  return {
+    start_t = plan0.start_t,
+    end_t = plan0.end_t,
+    session = session,
+    proc = started == nil and session.process or nil,
+    bound = session.bufnr,
+  }
 end
 
 --- Call fn(end_t) with the end of the span. The end of the last
 --- segment needs the duration, fetched (queued behind a connecting
 --- mpv) when it is not known yet.
-local function with_range_end(plan, token, property, cb, fn)
+local function with_range_end(plan, token, cb, fn)
   local session = plan.session
   local function finish(duration)
     local end_t = plan.end_t or duration or (plan.start_t + 10)
@@ -1862,7 +1878,7 @@ local function with_range_end(plan, token, property, cb, fn)
     return
   end
   M.get_property(session, "duration", function(err, duration)
-    local abort = M.chain_abort(session, plan.proc, plan.bound, err, token, property)
+    local abort = chain_abort_any(session, plan.proc, plan.bound, err, token)
     if abort then
       if cb then
         cb(abort)
@@ -1880,16 +1896,16 @@ end
 --- of the first to the end of the last, then pause there. Starts mpv
 --- when it is not running. An active loop is turned off first, since
 --- mpv would otherwise loop instead of reaching the end.
-function M.play_range(bufnr, first, last, cb)
-  local plan = begin_range(bufnr, first, last, cb, function()
-    M.play_range(bufnr, first, last, cb)
+local function run_play_range(bufnr, plan0, cb)
+  local plan = begin_range(bufnr, plan0, cb, function()
+    run_play_range(bufnr, plan0, cb)
   end)
   if not plan then
     return
   end
   local session, proc, bound = plan.session, plan.proc, plan.bound
   local token = begin_writes(session, { "abloop", "position", "pause" })
-  with_range_end(plan, token, "pause", cb, function(end_t)
+  with_range_end(plan, token, cb, function(end_t)
     if session.loop_on then
       session.loop_on = false
       session.loop_a = nil
@@ -1925,21 +1941,41 @@ function M.play_range(bufnr, first, last, cb)
   end)
 end
 
+function M.play_range(bufnr, first, last, cb)
+  if not require_session(bufnr, cb) then
+    return
+  end
+  local plan = plan_range(bufnr, math.min(first, last), math.max(first, last), cb)
+  if plan then
+    run_play_range(bufnr, plan, cb)
+  end
+end
+
 --- Loop the segments touched by lines first..last (ab-loop over the
 --- span) and play. Starts mpv when it is not running; replaces the
 --- bounds of a loop that is already on.
-function M.loop_range(bufnr, first, last, cb)
-  local plan = begin_range(bufnr, first, last, cb, function()
-    M.loop_range(bufnr, first, last, cb)
+local function run_loop_range(bufnr, plan0, cb)
+  local plan = begin_range(bufnr, plan0, cb, function()
+    run_loop_range(bufnr, plan0, cb)
   end)
   if not plan then
     return
   end
   local session, proc, bound = plan.session, plan.proc, plan.bound
   local token = begin_writes(session, { "abloop", "position", "pause" })
-  with_range_end(plan, token, "abloop", cb, function(end_t)
+  with_range_end(plan, token, cb, function(end_t)
     engage_loop(session, bufnr, proc, bound, token, plan.start_t, end_t, nil, cb)
   end)
+end
+
+function M.loop_range(bufnr, first, last, cb)
+  if not require_session(bufnr, cb) then
+    return
+  end
+  local plan = plan_range(bufnr, math.min(first, last), math.max(first, last), cb)
+  if plan then
+    run_loop_range(bufnr, plan, cb)
+  end
 end
 
 --- Compare overlay (mini.diff against the machine transcript) on/off,

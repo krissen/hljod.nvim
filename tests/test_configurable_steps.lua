@@ -128,4 +128,20 @@ T["speed preset and step keys use the configured amounts"] = function()
   )
 end
 
+T["a fractional speed step keeps advancing in both directions"] = function()
+  local function speed_is(expected)
+    return helpers.wait_property(player, session, "speed", function(v)
+      return near(v, expected, 0.00005)
+    end)
+  end
+  player.speed_step(session, 0.25)
+  MiniTest.expect.equality(speed_is(1.0025), true)
+  player.speed_step(session, 0.25)
+  MiniTest.expect.equality(speed_is(1.005), true)
+  player.speed_step(session, -0.25)
+  player.speed_step(session, -0.25)
+  player.speed_step(session, -0.25)
+  MiniTest.expect.equality(speed_is(0.9975), true)
+end
+
 return T

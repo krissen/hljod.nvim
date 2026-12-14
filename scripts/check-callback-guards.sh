@@ -5,7 +5,7 @@
 # or `function(res...)`) in lua/hljod/player.lua and lua/hljod/subs.lua
 # must either
 #   - begin with a liveness guard: the next line contains a call to
-#     callback_live(, chain_abort(, alive( or live(, or
+#     callback_live(, chain_abort(, chain_abort_any(, alive( or live(, or
 #   - carry a `-- no-state:` reason comment on the preceding line.
 #
 # Callbacks inside the multi-step action chains (toggle_loop,
@@ -61,7 +61,7 @@ for f in $files; do
         }
       }
       if ((getline nxt) > 0) {
-        if (nxt ~ /callback_live\(/ || nxt ~ /chain_abort\(/ || nxt ~ /alive\(/ || nxt ~ /live\(/) {
+        if (nxt ~ /callback_live\(/ || nxt ~ /chain_abort\(/ || nxt ~ /chain_abort_any\(/ || nxt ~ /alive\(/ || nxt ~ /live\(/) {
           prop = ""
           if (match(nxt, /writes_live\(session, [^,]+, "[a-z]+"\)/) || match(nxt, /chain_abort\(session, [^,]+, [^,]+, [^,]+, [^,]+, "[a-z]+"\)/)) {
             s = substr(nxt, RSTART, RLENGTH)
