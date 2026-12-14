@@ -1,5 +1,6 @@
 -- mpv process lifecycle and playback commands, one session per audio file.
 local config = require("hljod.config")
+local coverage = require("hljod.coverage")
 local diff = require("hljod.diff")
 local follow = require("hljod.follow")
 local ipc_module = require("hljod.ipc")
@@ -13,6 +14,8 @@ local M = {}
 M.sessions = {}
 
 local OBSERVE_TIME_POS_ID = 1
+local OBSERVE_PAUSE_ID = 2
+local OBSERVE_SPEED_ID = 3
 
 local function notify(message, level)
   vim.notify(message, level or vim.log.levels.INFO, { title = "hljod" })
@@ -171,6 +174,71 @@ function M.buf_state(session, bufnr)
   return nil
 end
 
+--- Recompute the listened share from the loaded spans and the segments.
+local function coverage_recompute(session)
+  if not session.bufnr or not session.coverage_spans then
+    session.coverage_percent = nil
+    return
+  end
+  local cfg = config.current
+  local result = coverage.derive(session.segments or {}, session.coverage_spans, {
+    max_speed = cfg.coverage_max_speed,
+    duration = session.duration,
+    last_seconds = cfg.srt_last_seconds,
+  })
+  session.coverage_percent = result.percent
+  status.update(session)
+end
+
+--- Load the coverage file once per binding (a malformed line is skipped
+--- with one warning per load).
+local function coverage_load(session)
+  if session.coverage_spans ~= nil or not session.coverage_path then
+    return
+  end
+  local spans, skipped = coverage.read(session.coverage_path)
+  session.coverage_spans = spans
+  if skipped > 0 then
+    notify(
+      "hljod: skipped " .. skipped .. " unreadable line(s) in " .. vim.fn.fnamemodify(session.coverage_path, ":t"),
+      vim.log.levels.WARN
+    )
+  end
+end
+
+--- Append a closed span to the coverage file and to the loaded spans.
+local function coverage_record(session, span)
+  if not span or not session.coverage_path then
+    return
+  end
+  span.created = coverage.timestamp()
+  local ok, err = coverage.append(session.coverage_path, span)
+  if not ok then
+    notify("hljod: could not write coverage: " .. tostring(err), vim.log.levels.WARN)
+    return
+  end
+  coverage_load(session)
+  session.coverage_spans[#session.coverage_spans + 1] = span
+  coverage_recompute(session)
+end
+
+--- Close the open span, if any, and record it.
+local function coverage_close(session)
+  if session.coverage_tracker then
+    coverage_record(session, coverage.close(session.coverage_tracker))
+  end
+end
+
+--- The speed mpv reports, not the one last requested: a refused or
+--- not yet applied speed change must not label a span.
+local function coverage_speed(session)
+  return session.mpv_speed or 1.0
+end
+
+local function coverage_mode(session)
+  return session.loop_on and "loop" or "play"
+end
+
 --- Rebuild segments and the time table from a buffer's current lines.
 function M.rebuild_table(session, bufnr)
   bufnr = bufnr or session.bufnr
@@ -193,6 +261,8 @@ function M.rebuild_table(session, bufnr)
   if session.last_time_pos ~= nil then
     follow.on_time_pos(session, { move_cursor = false })
   end
+  coverage_load(session)
+  coverage_recompute(session)
   return session.segments
 end
 
@@ -286,6 +356,11 @@ local function new_session(layout)
     start_generation = 0,
     duration = nil,
     last_time_pos = nil,
+    paused = nil,
+    coverage_path = layout.coverage,
+    coverage_tracker = coverage.new_tracker(),
+    coverage_spans = nil,
+    coverage_percent = nil,
     loop_on = false,
     loop_a = nil,
     loop_b = nil,
@@ -373,6 +448,10 @@ function M.attach_buffer(bufnr, audio_override)
     M.sessions[key] = session
   end
   session.proof_path = name
+  if session.coverage_path ~= derived.coverage then
+    session.coverage_path = derived.coverage
+    session.coverage_spans = nil
+  end
   session.original_srt = derived.original_srt
   session.revised_srt = derived.revised_srt
   session.bufnr = bufnr
@@ -413,6 +492,7 @@ end
 
 local function on_detach(session)
   local bufnr = session.bufnr
+  coverage_close(session)
   if bufnr then
     if session.loop_on then
       diff.set_overlay(session, bufnr, false)
@@ -441,6 +521,11 @@ local function on_detach(session)
   session.ref_lines = nil
   session.duration = nil
   session.last_time_pos = nil
+  session.paused = nil
+  session.mpv_speed = nil
+  session.coverage_tracker = coverage.new_tracker()
+  session.coverage_spans = nil
+  session.coverage_percent = nil
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
@@ -453,7 +538,11 @@ local function on_detach(session)
 end
 
 local function on_process_exit(session)
+  coverage_close(session)
   -- Process state: dies with the process and is cleared with its display.
+  session.paused = nil
+  session.mpv_speed = nil
+  session.coverage_tracker = coverage.new_tracker()
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
@@ -488,6 +577,7 @@ local function on_process_connect(session)
   if proc then
     proc.speed_target_touched = false
   end
+  coverage_recompute(session)
   status.update(session)
   M.set_property(session, "speed", choice, function(err)
     if not M.callback_live(session, proc, bufnr, err) then
@@ -700,10 +790,49 @@ local function on_time_pos(session, data)
     return
   end
   session.last_time_pos = data
+  coverage.observe(session.coverage_tracker)
+  if session.paused == false then
+    local closed = coverage.track(session.coverage_tracker, data, coverage_speed(session), coverage_mode(session))
+    for _, span in ipairs(closed) do
+      coverage_record(session, span)
+    end
+  end
   follow.on_time_pos(session)
   waveform.update(session)
   if session.duration ~= nil and session.finish_connect then
     session.finish_connect()
+  end
+end
+
+--- Pause state from mpv: pausing closes the open span, resuming opens a
+--- new one at the last known position (a seek made while paused has
+--- already moved it).
+local function on_pause(session, data)
+  if type(data) ~= "boolean" then
+    return
+  end
+  session.paused = data
+  coverage_close(session)
+  if data == false then
+    coverage.resume(session.coverage_tracker, session.last_time_pos, coverage_speed(session), coverage_mode(session))
+  end
+end
+
+--- Speed reported by mpv. A change while playing is picked up by the next
+--- position event, which gives the two spans a shared boundary.
+local function on_speed(session, data)
+  if type(data) == "number" and data > 0 then
+    session.mpv_speed = data
+  end
+end
+
+--- Seek and playback-restart events bound spans (user seeks, play from
+--- line and A-B loop wraps all emit them).
+local function on_coverage_event(session, event_name)
+  if event_name == "seek" then
+    coverage_record(session, coverage.on_seek(session.coverage_tracker))
+  elseif event_name == "playback-restart" then
+    coverage.on_restart(session.coverage_tracker)
   end
 end
 
@@ -835,6 +964,7 @@ local function launch(session, generation, start_generation)
     if not alive() then
       return
     end
+    on_coverage_event(session, event_name)
     if event_name == "end-file" and event.reason == "error" and session.state == "connecting" then
       fail_load(event.file_error and (": " .. tostring(event.file_error)) or "")
     end
@@ -857,6 +987,18 @@ local function launch(session, generation, start_generation)
           return
         end
         on_time_pos(session, data)
+      end)
+      client:observe(OBSERVE_PAUSE_ID, "pause", function(data)
+        if not alive() then
+          return
+        end
+        on_pause(session, data)
+      end)
+      client:observe(OBSERVE_SPEED_ID, "speed", function(data)
+        if not alive() then
+          return
+        end
+        on_speed(session, data)
       end)
       -- The socket can come up before the file is loaded. Fetch the
       -- duration with retries (direct client send: this fetch is part
@@ -1026,11 +1168,13 @@ function M.stop(session_or_bufnr)
   end
   local proc = session.process
   if not proc or proc.cleaned then
+    coverage_close(session)
     end_process(session, proc, true, true)
     status.update(session)
     return
   end
   session.restart_pending = false
+  coverage_close(session)
   end_process(session, proc, true, false)
   status.update(session)
   local was_connected = proc.ipc and proc.ipc.connected
@@ -1604,5 +1748,15 @@ function M.toggle_follow(bufnr)
   action_notify("follow", session.follow_cursor and "Follow on" or "Follow off")
   return session.follow_cursor
 end
+
+-- A span still open when the editor quits is written before exit.
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  group = vim.api.nvim_create_augroup("HljodCoverage", { clear = true }),
+  callback = function()
+    for _, session in pairs(M.sessions) do
+      coverage_close(session)
+    end
+  end,
+})
 
 return M

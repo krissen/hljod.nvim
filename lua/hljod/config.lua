@@ -24,6 +24,7 @@ M.defaults = {
   loop_shift_seconds = nil,
   follow_cursor = false,
   srt_last_seconds = 10,
+  coverage_max_speed = 1.5,
   speed_min = 0.1,
   speed_max = 4.0,
   diff_overlay = true,
@@ -84,6 +85,10 @@ local function validate(config)
   end
   if type(config.srt_last_seconds) ~= "number" or config.srt_last_seconds <= 0 then
     fail("srt_last_seconds must be a positive number")
+  end
+  local max_speed = config.coverage_max_speed
+  if max_speed ~= false and (type(max_speed) ~= "number" or max_speed <= 0) then
+    fail("coverage_max_speed must be a positive number, or false for no limit")
   end
   if type(config.speed_min) ~= "number" or config.speed_min <= 0 then
     fail("speed_min must be a positive number")
@@ -156,6 +161,7 @@ function M.derive_paths(proof_path)
     stem = stem,
     original_srt = paths.normalize(dir .. "/" .. stem .. ".srt") or (dir .. "/" .. stem .. ".srt"),
     revised_srt = paths.normalize(dir .. "/" .. stem .. suffix .. ".srt") or (dir .. "/" .. stem .. suffix .. ".srt"),
+    coverage = paths.normalize(dir .. "/" .. stem .. "_coverage.jsonl") or (dir .. "/" .. stem .. "_coverage.jsonl"),
     audio = nil,
   }
   for _, ext in ipairs(M.current.audio_exts) do

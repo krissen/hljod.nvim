@@ -71,6 +71,20 @@ The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stac
 
 Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
 
+## Coverage
+
+While you listen, hljod.nvim logs which parts of the recording were played, so that a long transcript can show how much of it has actually been heard. The log is a sidecar file next to the proofreading file, `<clip>_coverage.jsonl` (JSON Lines, one object per played span, appended and never rewritten):
+
+```json
+{"start":12.5,"end":47.25,"speed":1,"mode":"play","created":"2026-12-14T21:00:00Z"}
+```
+
+`start` and `end` are seconds of the recording, rounded to milliseconds. `mode` is `"play"` or `"loop"`. A span is closed and written when you pause, seek, wrap a loop, change speed, toggle loop mode, stop or detach, when mpv exits and when Neovim quits. A line that cannot be read is skipped with one warning per load.
+
+A segment (a timestamped line up to the next one) counts as listened when played spans at or below `coverage_max_speed` (default `1.5`, that is 150 %; `false` counts every speed) cover it completely, with 0.05 s of slack at each edge; otherwise it is unreviewed. Faster spans are still written with their speed, so the threshold can be changed later without losing data. How fast a passage may be played and still count as checked against the recording is a question of method, not of the tool: set the limit your method calls for, or none. The winbar shows the share of the spoken time that has been listened to, for example `listened 42 %`; the total is the sum of the segment durations.
+
+Coverage is measured from playback only. An unchanged line is not a reviewed line (a correct line needs no edit), and an edited line is not necessarily heard, so the text of the proofreading file plays no part in it.
+
 ## Keys
 
 A common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). The chords work in normal mode (press Esc first). The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard).
@@ -117,6 +131,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `loop_shift_seconds` | `nil` (= M) | step for shifting the span |
 | `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime) |
 | `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
+| `coverage_max_speed` | `1.5` | playback at or below this speed counts as listened, `false` for no limit (see [Coverage](#coverage)); faster spans are logged but not counted |
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
 | `diff_overlay` | `true` | mini.diff overlay in loop mode (needs mini.diff set up) |
 | `notify` | `true` | short action notifications (speed, loop, seek, follow); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true }`) to disable selectively |

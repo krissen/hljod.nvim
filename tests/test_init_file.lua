@@ -312,6 +312,23 @@ T["init reports a failed write, leaves no file and a retry succeeds"] = function
   MiniTest.expect.equality(#vim.fn.readfile(dir .. "/samtal_proof.txt"), 19)
 end
 
+T["init reports a failed close as failure too"] = function()
+  local dir = helpers.fixture_dir("init-closefail")
+  copy_fixture(dir, { "samtal_raw.json" })
+  local uv = vim.uv or vim.loop
+  local orig_close = uv.fs_close
+  uv.fs_close = function(fd)
+    orig_close(fd)
+    return nil, "EIO: i/o error"
+  end
+  local ok, path, status = pcall(hljod.init, dir .. "/samtal_raw.json")
+  uv.fs_close = orig_close
+  MiniTest.expect.equality(ok, true)
+  MiniTest.expect.equality(path, nil)
+  MiniTest.expect.equality(status, "error")
+  MiniTest.expect.equality(vim.fn.filereadable(dir .. "/samtal_proof.txt"), 0)
+end
+
 T["init reports a short write as failure too"] = function()
   local dir = helpers.fixture_dir("init-shortwrite")
   copy_fixture(dir, { "samtal_raw.json" })
