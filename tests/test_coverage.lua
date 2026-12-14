@@ -160,6 +160,27 @@ T["file"]["append reports an unwritable path"] = function()
   eq(type(err), "string")
 end
 
+T["file"]["append reports a failure at close"] = function()
+  local path = temp_file()
+  local orig_open = io.open
+  rawset(io, "open", function(p, mode)
+    local handle = orig_open(p, mode)
+    return {
+      write = function(_, data)
+        return handle:write(data)
+      end,
+      close = function()
+        handle:close()
+        return nil, "ENOSPC: no space left on device"
+      end,
+    }
+  end)
+  local ok, err = coverage.append(path, { start = 0, ["end"] = 1, speed = 1, mode = "play", created = "x" })
+  rawset(io, "open", orig_open)
+  eq(ok, nil)
+  eq(err, "ENOSPC: no space left on device")
+end
+
 T["file"]["malformed lines are skipped and counted"] = function()
   local path = temp_file()
   vim.fn.writefile({

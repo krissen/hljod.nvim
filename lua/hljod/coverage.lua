@@ -58,9 +58,13 @@ function M.append(path, span)
     return nil, err
   end
   local ok, write_err = handle:write(M.encode(span) .. "\n")
-  handle:close()
+  -- A buffered write can fail only at close (disk full, quota).
+  local closed, close_err = handle:close()
   if not ok then
     return nil, write_err
+  end
+  if not closed then
+    return nil, close_err
   end
   return true
 end
