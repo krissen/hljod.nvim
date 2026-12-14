@@ -69,7 +69,7 @@ Start playback with the play key (play/pause, play from line or play from start 
 
 The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the proofreading buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
-Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact ±3 s), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
+Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
 
 ## Coverage
 
@@ -93,9 +93,9 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 |---|---|
 | Play/pause | `<localleader><Space>` |
 | Play from cursor line (visual: play the selected lines once) | `<localleader><CR>` |
-| Seek -3 s / +3 s (exact) | `<localleader>h` / `<localleader>l` |
-| Speed 70 / 100 / 140 % | `<localleader>7` / `<localleader>0` / `<localleader>8` |
-| Speed ±3 percentage points | `<localleader>+` / `<localleader>-` |
+| Seek back / forward (exact; default 3 s each, see `seek_back_seconds`, `seek_forward_seconds`) | `<localleader>h` / `<localleader>l` |
+| Speed presets (default 70 / 100 / 140 %, see `speed_presets`) | `<localleader>7` / `<localleader>0` / `<localleader>8` |
+| Speed step (default ±3 percentage points, see `speed_step_percent`) | `<localleader>+` / `<localleader>-` |
 | Loop on/off (visual: loop the selected lines) | `<localleader>b` |
 | Shift loop span back / forward | `<localleader>k`, `<localleader>j` |
 | Cursor follow on/off | `<localleader>f` |
@@ -105,7 +105,7 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 | Detach buffer | `<localleader>d` |
 | Help | `<localleader>.` (or `:HljodHelp`) |
 
-Mappings are buffer-local (only on proofreading buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "§" })` selects the section-sign prefix on a Swedish keyboard, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type; without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss` / `STOPPED`, with `COMPARE` added while the overlay is on), the speed, and a short key reminder.
+Mappings are buffer-local (only on proofreading buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "§" })` selects the section-sign prefix on a Swedish keyboard, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. The action names `seek_back_3`, `seek_forward_3`, `speed_70`, `speed_100` and `speed_140` are historical: they name the key slot, not the amount, which follows the settings above (key descriptions, `:HljodHelp` and the winbar show the configured values). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type; without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss` / `STOPPED`, with `COMPARE` added while the overlay is on), the speed, and a short key reminder.
 
 ## Settings
 
@@ -132,6 +132,9 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `loop_shift_seconds` | `nil` (= M) | step for shifting the span |
 | `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime) |
 | `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
+| `seek_back_seconds` / `seek_forward_seconds` | `3` / `3` | length of the exact seek keys, backwards and forwards separately |
+| `speed_presets` | `{ 70, 100, 140 }` | percent set by the three preset keys (`speed_70`, `speed_100`, `speed_140`) |
+| `speed_step_percent` | `3` | additive percentage points of the speed step keys |
 | `coverage_max_speed` | `1.5` | playback at or below this speed counts as listened, `false` for no limit (see [Coverage](#coverage)); faster spans are logged but not counted |
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
 | `diff_overlay` | `true` | allow the mini.diff compare overlay; `false` disables it entirely (needs mini.diff set up) |
