@@ -267,6 +267,12 @@ function M.rebuild_table(session, bufnr)
   session.time_table = parser.build_time_table(session.segments)
   session.lines = lines
   session.ref_lines = nil
+  if session.compare_on then
+    -- The pairing of machine cues with proofreading lines depends on the
+    -- line timestamps; a stale reference shows changes a fresh toggle
+    -- does not.
+    diff.set_overlay(session, bufnr, true)
+  end
   if session.loop_on then
     follow.apply_loop_range(session)
   end
@@ -548,6 +554,7 @@ local function on_detach(session)
   session.loop_b = nil
   session.play_until = nil
   session.compare_on = false
+  session.ref_base = nil
   session.speed_choice = nil
   session.speed_cache = nil
   session.follow_cursor = nil
@@ -566,7 +573,6 @@ local function on_process_exit(session)
   session.loop_a = nil
   session.loop_b = nil
   session.play_until = nil
-  session.compare_on = false
   session.last_time_pos = nil
   session.duration = nil
   session.sub_ids = nil
@@ -576,11 +582,10 @@ local function on_process_exit(session)
   session.wave_dirty = true
   session.speed_cache = session.speed_choice or 1.0
 
-  -- Display tied to process state.
+  -- Display tied to process state. The compare overlay is not: it shows
+  -- the text against the machine transcript and stays until toggled off
+  -- or the buffer is detached.
   local bufnr = session_buffer(session)
-  if bufnr then
-    diff.set_overlay(session, bufnr, false)
-  end
   follow.clear_session(session)
   if bufnr then
     follow.clear_loop_range(session)

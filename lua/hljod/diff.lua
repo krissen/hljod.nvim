@@ -1,5 +1,5 @@
 -- Optional mini.diff overlay: the machine transcript as reference text
--- while loop mode is on (design points c and e). Everything here is
+-- while the compare toggle is on (design points c and e). Everything here is
 -- pcall-guarded; without mini.diff the plugin works exactly as before.
 local config = require("hljod.config")
 local parser = require("hljod.parser")
@@ -31,16 +31,24 @@ function M.ref_lines(session, bufnr)
   if owns and session.ref_lines then
     return session.ref_lines
   end
-  local file = io.open(session.original_srt, "r")
-  if not file then
-    if owns then
-      session.ref_lines = {}
+  -- The machine srt does not change during a session: parse it once.
+  local base = owns and session.ref_base or nil
+  if not base then
+    local file = io.open(session.original_srt, "r")
+    if not file then
+      if owns then
+        session.ref_lines = {}
+      end
+      return {}
     end
-    return {}
+    local text = file:read("*a")
+    file:close()
+    base = parser.srt_to_proof_lines(text)
+    if owns then
+      session.ref_base = base
+    end
   end
-  local text = file:read("*a")
-  file:close()
-  local lines = parser.srt_to_proof_lines(text)
+  local lines = vim.list_slice(base)
   -- Compare on text, not timestamps: the timestamp is the line's start
   -- and follows audio, not proofreading edits.
   -- pair each reference cue with a proofreading line by TIME (within 0.02 s),
@@ -94,7 +102,8 @@ local function ensure_overlay(mini_diff, bufnr, wanted)
   end
 end
 
---- Turn the overlay on (loop entered) or off (loop left) for a buffer.
+--- Turn the overlay on (compare toggled on, or refreshed after an edit)
+--- or off (compare toggled off, or the buffer detached) for a buffer.
 function M.set_overlay(session, bufnr, enabled)
   if not enabled then
     -- Disabling is a cleanup path: never warn when mini.diff is absent.

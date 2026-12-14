@@ -540,6 +540,60 @@ T["compare toggle works without mpv and the user command exists"] = function()
   MiniTest.expect.equality(mini_diff_overlay(), false)
 end
 
+T["compare survives stop, restart through a play key and mpv death"] = function()
+  start_ready()
+  MiniTest.expect.equality(player.toggle_compare(bufnr), true)
+  MiniTest.expect.equality(mini_diff_overlay(), true)
+  player.stop(session)
+  wait_until(function()
+    return session.proc_dead
+  end, "stopped")
+  MiniTest.expect.equality(mini_diff_overlay(), true)
+  MiniTest.expect.equality(session.compare_on, true)
+  -- Restart through a play key.
+  run(function(cb)
+    player.play_from_start(bufnr, cb)
+  end)
+  wait_started()
+  MiniTest.expect.equality(mini_diff_overlay(), true)
+  -- Crash.
+  local original_notify = vim.notify
+  vim.notify = function() end
+  os.execute("kill -9 " .. vim.fn.jobpid(session.job))
+  wait_until(function()
+    return session.state == "dead" and session.proc_dead
+  end, "mpv died")
+  vim.notify = original_notify
+  MiniTest.expect.equality(mini_diff_overlay(), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("COMPARE", 1, true) ~= nil, true)
+  -- Detach still turns it off.
+  player.detach_buffer(bufnr)
+  MiniTest.expect.equality(mini_diff_overlay() == true, false)
+end
+
+T["compare refreshes the reference when an edit rebuilds the segment table"] = function()
+  local mini_diff = require("mini.diff")
+  local function line1_hunks()
+    local data = mini_diff.get_buf_data(bufnr)
+    local n = 0
+    for _, hunk in ipairs(data.hunks) do
+      if hunk.buf_start <= 1 and hunk.buf_start + math.max(hunk.buf_count, 1) > 1 then
+        n = n + 1
+      end
+    end
+    return n
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "[00:00.00] SPEAKER_00: segment 1 (machine)" })
+  player.rebuild_table(session, bufnr)
+  MiniTest.expect.equality(player.toggle_compare(bufnr), true)
+  vim.wait(400)
+  MiniTest.expect.equality(line1_hunks(), 0)
+  vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "[00:00.01] SPEAKER_00: segment 1 (machine)" })
+  player.rebuild_table(session, bufnr)
+  vim.wait(500)
+  MiniTest.expect.equality(line1_hunks(), 0)
+end
+
 T["diff_overlay = false keeps compare off"] = function()
   hljod.setup({
     window = false,
