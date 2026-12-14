@@ -246,4 +246,75 @@ T["automatic attach hints once per buffer, explicit attach every time"] = functi
   vim.cmd("bwipeout!")
 end
 
+T["init reports a failed write, leaves no file and a retry succeeds"] = function()
+  local dir = helpers.fixture_dir("init-writefail")
+  copy_fixture(dir, { "samtal_raw.json" })
+  local uv = vim.uv or vim.loop
+  local orig_write = uv.fs_write
+  uv.fs_write = function()
+    return nil, "ENOSPC: no space left on device"
+  end
+  local ok, path, status = pcall(hljod.init, dir .. "/samtal_raw.json")
+  uv.fs_write = orig_write
+  MiniTest.expect.equality(ok, true)
+  MiniTest.expect.equality(path, nil)
+  MiniTest.expect.equality(status, "error")
+  MiniTest.expect.equality(vim.fn.filereadable(dir .. "/samtal_proof.txt"), 0)
+  MiniTest.expect.equality(captured[#captured].level, vim.log.levels.ERROR)
+  local _, retry = hljod.init(dir .. "/samtal_raw.json")
+  MiniTest.expect.equality(retry, "created")
+  MiniTest.expect.equality(#vim.fn.readfile(dir .. "/samtal_proof.txt"), 19)
+end
+
+T["init reports a short write as failure too"] = function()
+  local dir = helpers.fixture_dir("init-shortwrite")
+  copy_fixture(dir, { "samtal_raw.json" })
+  local uv = vim.uv or vim.loop
+  local orig_write = uv.fs_write
+  uv.fs_write = function(fd, data)
+    return orig_write(fd, data:sub(1, 5))
+  end
+  local _, status = hljod.init(dir .. "/samtal_raw.json")
+  uv.fs_write = orig_write
+  MiniTest.expect.equality(status, "error")
+  MiniTest.expect.equality(vim.fn.filereadable(dir .. "/samtal_proof.txt"), 0)
+end
+
+-- Round trip matrix: source (json, srt) x (labeled, unlabeled) x (text with ": ", without).
+local TEXTS = { plain = "She went home", colon = "She said: yes, really" }
+
+local function line_from(source, speaker, text)
+  if source == "json" then
+    return parser.json_to_proof_lines({ segments = { { start = 12.34, text = text, speaker = speaker } } })[1]
+  end
+  local label = speaker and ("[" .. speaker .. "]: ") or ""
+  return parser.srt_to_proof_lines("1\n00:00:12,340 --> 00:00:14,000\n" .. label .. text .. "\n")[1]
+end
+
+for _, source in ipairs({ "json", "srt" }) do
+  for _, labeled in ipairs({ true, false }) do
+    for name, text in pairs(TEXTS) do
+      T[string.format("proof line round trips: %s, %s, %s text", source, labeled and "labeled" or "unlabeled", name)] = function()
+        local speaker = labeled and "SPEAKER_03" or nil
+        local line = line_from(source, speaker, text)
+        local parsed = parser.parse_line(line)
+        MiniTest.expect.equality(parsed.speaker, speaker or "")
+        MiniTest.expect.equality(parsed.text, text)
+        MiniTest.expect.equality(parsed.start, 12.34)
+        MiniTest.expect.equality(#parser.unparsed_lines({ line }), 0)
+        if not labeled then
+          local segment = parser.parse_lines({ line })[1]
+          MiniTest.expect.equality(parser.cue_text(segment), text)
+        end
+      end
+    end
+  end
+end
+
+T["unlabeled text with a colon gets an explicit empty label, plain text does not"] = function()
+  MiniTest.expect.equality(line_from("json", nil, TEXTS.colon), "[00:12.34] : She said: yes, really")
+  MiniTest.expect.equality(line_from("srt", nil, TEXTS.colon), "[00:12.34] : She said: yes, really")
+  MiniTest.expect.equality(line_from("json", nil, TEXTS.plain), "[00:12.34] She went home")
+end
+
 return T
