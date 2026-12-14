@@ -307,4 +307,65 @@ T["notify table warns on unknown keys"] = function()
   config.setup({})
 end
 
+T["seek and speed amounts are configurable and validated"] = function()
+  for _, bad in ipairs({
+    { seek_back_seconds = 0 },
+    { seek_forward_seconds = -1 },
+    { seek_back_seconds = "3" },
+    { speed_step_percent = 0 },
+    { speed_presets = { 70, 100 } },
+    { speed_presets = { 70, 100, "x" } },
+    { speed_presets = { 70, 100, 0 } },
+  }) do
+    MiniTest.expect.error(function()
+      config.setup(bad)
+    end)
+  end
+  MiniTest.expect.no_error(function()
+    config.setup({ seek_back_seconds = 2.5, seek_forward_seconds = 5, speed_presets = { 60, 90, 150 } })
+  end)
+  config.setup({})
+  MiniTest.expect.equality(config.current.seek_back_seconds, 3)
+  MiniTest.expect.equality(config.current.seek_forward_seconds, 3)
+  MiniTest.expect.equality(config.current.speed_presets, { 70, 100, 140 })
+  MiniTest.expect.equality(config.current.speed_step_percent, 3)
+end
+
+T["descriptions, help and winbar show the configured amounts"] = function()
+  config.setup({
+    seek_back_seconds = 2.5,
+    seek_forward_seconds = 5,
+    speed_presets = { 60, 90, 150 },
+    speed_step_percent = 5,
+  })
+  MiniTest.expect.equality(keys.describe("seek_back_3"), "seek back 2.5 s")
+  MiniTest.expect.equality(keys.describe("seek_forward_3"), "seek forward 5 s")
+  MiniTest.expect.equality(keys.describe("speed_70"), "speed 60%")
+  MiniTest.expect.equality(keys.describe("speed_140"), "speed 150%")
+  MiniTest.expect.equality(keys.describe("speed_step_up"), "speed +5 percentage points")
+  local joined = table.concat(help.lines(), "\n")
+  MiniTest.expect.equality(joined:find("seek back 2.5 s", 1, true) ~= nil, true)
+  MiniTest.expect.equality(joined:find("speed 90%", 1, true) ~= nil, true)
+  local text = status.format({ loop_on = false, speed_cache = 1 })
+  MiniTest.expect.equality(text:find("h/l -2.5/+5s", 1, true) ~= nil, true)
+  -- The mapping description carries the configured amount.
+  local buf = vim.api.nvim_create_buf(false, true)
+  keys.apply(buf, stub_actions(nil))
+  local map = vim.fn.maparg(keys.effective().seek_forward_3, "n", false, true)
+  vim.api.nvim_set_current_buf(buf)
+  map = vim.fn.maparg(keys.effective().seek_forward_3, "n", false, true)
+  MiniTest.expect.equality(map.desc, "hljod: seek forward 5 s")
+  vim.cmd("bwipeout! " .. buf)
+  config.setup({})
+end
+
+T["the historical action names still take overrides"] = function()
+  config.setup({ keys = { seek_back_3 = "x", seek_forward_3 = "y", speed_70 = false } })
+  local effective = keys.effective()
+  MiniTest.expect.equality(effective.seek_back_3, "x")
+  MiniTest.expect.equality(effective.seek_forward_3, "y")
+  MiniTest.expect.equality(effective.speed_70, false)
+  config.setup({})
+end
+
 return T

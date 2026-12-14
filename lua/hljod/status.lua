@@ -30,14 +30,17 @@ function M.format(session)
   if type(session.coverage_percent) == "number" then
     listened = string.format(" · listened %d %%", math.floor(session.coverage_percent + 0.5))
   end
+  local back, forward = config.current.seek_back_seconds, config.current.seek_forward_seconds
+  local seek = back == forward and string.format("±%gs", back) or string.format("-%g/+%gs", back, forward)
   return string.format(
-    " HLJOD %s · %d%%%s · %s␣ pause · %sb loop · %sh/l ±3s · %s. help ",
+    " HLJOD %s · %d%%%s · %s␣ pause · %sb loop · %sh/l %s · %s. help ",
     mode,
     percent,
     listened,
     prefix,
     prefix,
     prefix,
+    seek,
     prefix
   )
 end

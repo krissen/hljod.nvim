@@ -36,7 +36,7 @@ function M.lines()
   for _, action in ipairs(ACTIONS) do
     local lhs = effective[action]
     if type(lhs) == "string" then
-      lines[#lines + 1] = string.format("  %-18s %s", lhs, keys.descriptions[action] or action)
+      lines[#lines + 1] = string.format("  %-18s %s", lhs, keys.describe(action))
     end
   end
   lines[#lines + 1] = ""

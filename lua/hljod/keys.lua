@@ -70,6 +70,29 @@ local function modes_for(action)
   return modes
 end
 
+--- Description of an action for mappings and help. The seek and speed
+--- actions show the configured amounts (their names, such as seek_back_3,
+--- are historical and stay valid for `keys` overrides).
+function M.describe(action)
+  local cfg = config.current
+  if action == "seek_back_3" then
+    return string.format("seek back %g s", cfg.seek_back_seconds)
+  elseif action == "seek_forward_3" then
+    return string.format("seek forward %g s", cfg.seek_forward_seconds)
+  elseif action == "speed_70" then
+    return string.format("speed %g%%", cfg.speed_presets[1])
+  elseif action == "speed_100" then
+    return string.format("speed %g%%", cfg.speed_presets[2])
+  elseif action == "speed_140" then
+    return string.format("speed %g%%", cfg.speed_presets[3])
+  elseif action == "speed_step_up" then
+    return string.format("speed +%g percentage points", cfg.speed_step_percent)
+  elseif action == "speed_step_down" then
+    return string.format("speed -%g percentage points", cfg.speed_step_percent)
+  end
+  return M.descriptions[action] or action
+end
+
 --- Full lhs table: prefix + suffix, with user overrides from
 --- config.keys (values there are complete lhs strings, or false to
 --- disable an action).
@@ -166,7 +189,7 @@ function M.apply(bufnr, actions)
     local ok, err = pcall(vim.api.nvim_buf_set_keymap, bufnr, item.mode, item.lhs, "", {
       noremap = true,
       silent = true,
-      desc = "hljod: " .. (M.descriptions[item.action] or item.action),
+      desc = "hljod: " .. M.describe(item.action),
       callback = function()
         actions[item.action](bufnr)
       end,
