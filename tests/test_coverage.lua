@@ -92,6 +92,10 @@ T["derive"]["spans above the speed threshold do not count"] = function()
     "avlyssnad",
   })
   eq(coverage.derive(segments, { span(0, 15, 1.25) }, { duration = 15, max_speed = 1.25 }).percent, 100)
+  -- false is no limit; nil falls back to the default 1.5
+  eq(coverage.derive(segments, { span(0, 15, 4) }, { duration = 15, max_speed = false }).percent, 100)
+  eq(coverage.derive(segments, { span(0, 15, 1.5) }, { duration = 15 }).percent, 100)
+  eq(coverage.derive(segments, { span(0, 15, 1.6) }, { duration = 15 }).percent, 0)
 end
 
 T["derive"]["last segment ends at the fallback without a duration"] = function()
@@ -324,9 +328,11 @@ end
 
 T["config"] = MiniTest.new_set()
 
-T["config"]["coverage_max_speed defaults to 1.25 and is validated"] = function()
-  eq(config.defaults.coverage_max_speed, 1.25)
-  eq(config.setup({}).coverage_max_speed, 1.25)
+T["config"]["coverage_max_speed defaults to 1.5, accepts false and is validated"] = function()
+  eq(config.defaults.coverage_max_speed, 1.5)
+  eq(config.setup({}).coverage_max_speed, 1.5)
+  eq(config.setup({ coverage_max_speed = false }).coverage_max_speed, false)
+  eq(pcall(config.setup, { coverage_max_speed = true }), false)
   eq(config.setup({ coverage_max_speed = 1.5 }).coverage_max_speed, 1.5)
   eq(pcall(config.setup, { coverage_max_speed = 0 }), false)
   eq(pcall(config.setup, { coverage_max_speed = "fast" }), false)

@@ -138,11 +138,12 @@ function M.merge(intervals, gap)
   return merged
 end
 
---- Spans that count as listened: speed at or below max_speed.
+--- Spans that count as listened: speed at or below max_speed, or every
+--- span when max_speed is false (no limit).
 function M.counting(spans, max_speed)
   local out = {}
   for _, span in ipairs(spans) do
-    if span.speed <= max_speed + EPS then
+    if max_speed == false or span.speed <= max_speed + EPS then
       out[#out + 1] = { span.start, span["end"] }
     end
   end
@@ -164,7 +165,10 @@ end
 function M.derive(segments, spans, opts)
   opts = opts or {}
   local tolerance = opts.tolerance or M.TOLERANCE
-  local max_speed = opts.max_speed or 1.25
+  local max_speed = opts.max_speed
+  if max_speed == nil then
+    max_speed = 1.5
+  end
   local last_seconds = opts.last_seconds or 10
   local ordered = {}
   for index, segment in ipairs(segments) do
