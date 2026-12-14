@@ -168,9 +168,9 @@ Requirements, as the plugin uses them (all over the one connection):
 
 1. Pushed position updates: `observe_property` on `time-pos` (`Ipc:observe` in `ipc.lua`, subscribed in the `on_connect` handler of `launch` in `player.lua`), so highlighting and cursor follow react to events instead of polling.
 2. Exact seek to a segment start: `seek <t> absolute+exact` (`seek_absolute` in `player.lua`).
-3. Runtime speed changes with pitch preserved: `set_property speed` at any time (`set_speed` in `player.lua`) with `--audio-pitch-correction=yes` (`mpv_args` in `player.lua`). mpv documents that a speed above normal then inserts the scaletempo2 filter.
+3. Runtime speed changes with pitch preserved: `set_property speed` at any time (`set_speed` in `player.lua`) with `--audio-pitch-correction=yes` (`mpv_args` in `player.lua`). The `--audio-pitch-correction` entry in the mpv manual says that a speed different from normal then inserts the scaletempo2 filter, which covers the slower presets as well.
 4. A-B looping: `ab-loop-a` and `ab-loop-b` set as properties (`set_loop_bounds` in `player.lua`), cleared with `no` (`toggle_loop` in `player.lua`).
-5. Subtitles that follow the buffer: `sub-add` and `sub-reload` after each save so the revised srt shows (`on_buf_write`, `select_tracks` and `load_tracks` in `subs.lua`), plus the machine original as a secondary subtitle through `secondary-sid` (`select_tracks` in `subs.lua`).
+5. Subtitles that follow the buffer: `sub-add` when the tracks are first loaded (and again from `select_tracks` when a track has gone missing), then `sub-reload` after each save so the revised srt shows (`on_buf_write`, `select_tracks` and `load_tracks` in `subs.lua`), plus the machine original as a secondary subtitle through `secondary-sid` (`select_tracks` in `subs.lua`).
 6. Optionally a window with a waveform: `--lavfi-complex` with `showwaves` (`mpv_args` in `player.lua`).
 
 mpv documents all of these: the JSON IPC over a unix domain socket with `observe_property` and `request_id`, the seek flags (`exact` is the default for absolute seeks), `--speed` with `--audio-pitch-correction`, `--ab-loop-a`/`--ab-loop-b`, `sub-add`/`sub-reload`, `--secondary-sid` and `--lavfi-complex`.
@@ -181,13 +181,13 @@ ffmpeg itself does not play audio; its player is `ffplay`. The ffplay documentat
 
 ### VLC
 
-VLC has three remote-control routes in the documentation read. The rc interface (`-I rc`, with `--rc-unix` or `--rc-host` for a socket) is a text command interface; the command list of the installed VLC 3.0.23 (`longhelp`) has `seek X` in whole seconds, `rate`, `get_time`, `strack` and `add XYZ` (add to playlist), but no A-B loop command, no secondary subtitle, no subtitle reload and no property subscription. The HTTP interface answers `requests/status.xml` or `status.json` and takes commands as GET parameters (`seek`, `rate`, `addsubtitle`, `subtitle_track`, `pl_loop` for the playlist); its README lists no event push, so position has to be polled, and no A-B loop or secondary subtitle command. The seek value is documented as seconds or a percentage, with no exact/keyframe distinction. Whether the `rate` command preserves pitch is not stated in those documents; VLC lists an `--audio-time-stretch` option, but its default and effect are not documented in the pages read, so requirement 3 is unverified for VLC.
+VLC has three remote-control routes in the documentation read. The rc interface (`-I rc`, with `--rc-unix` or `--rc-host` for a socket) is a text command interface; the command list of the installed VLC 3.0.23 (`longhelp`) has `seek X` in whole seconds, `rate`, `get_time`, `strack` and `add XYZ` (add to playlist), but no A-B loop command, no secondary subtitle, no subtitle reload and no property subscription. The HTTP interface answers `requests/status.xml` or `status.json` and takes commands as GET parameters (`seek`, `rate`, `addsubtitle`, `subtitle_track`, `pl_loop` for the playlist); its README lists no event push, so position has to be polled, and no A-B loop or secondary subtitle command. The seek value is documented as seconds or a percentage, with no exact/keyframe distinction. Pitch is kept at other speeds: the help of the installed VLC 3.0.23 (`vlc -H --advanced`) lists `--audio-time-stretch` as on by default and describes it as playing at a lower or higher speed without changing pitch, so requirement 3 is met; the other requirements are not.
 
 Not verified: whether VLC 4 has a JSON or property-observing IPC. The documentation found covers the 3.0 series (the installed build is 3.0.23; the VLC download page shows 3.0.24), and no VLC 4 control documentation was found at the time of reading. Treat VLC 4 as unknown, not as lacking.
 
 ### SoX play
 
-`play` is SoX invoked under another name. Its man page documents a `tempo` effect that changes speed but not pitch (WSOLA), so requirement 3 is available, but as an effect in a chain fixed when playback starts. The only run-time control the man page describes is the interrupt key (Ctrl-C skips to the next file, twice in quick succession exits). The man page mentions no IPC, no socket, no subtitle handling, no position events and no A-B loop (`trim` cuts at start). SoX therefore fails requirements 1, 2, 4 and 5 and offers no way to change speed while playing.
+`play` is SoX invoked under another name. Its man page documents a `tempo` effect that changes speed but not pitch (WSOLA), so requirement 3 is available, but as an effect in a chain fixed when playback starts. The only run-time control the man page describes is the interrupt key (Ctrl-C skips to the next file, twice in quick succession exits). The man page mentions no IPC, no socket, no subtitle handling, no position events and no A-B loop as a run-time control (`trim` and `repeat` are effects fixed at start). SoX therefore fails requirements 1, 2, 4 and 5 and offers no way to change speed while playing.
 
 ### ffmpeg stays optional
 
@@ -205,6 +205,7 @@ All read on 2026-12-14. The claims were also checked against the installed build
 - https://wiki.videolan.org/Documentation:Modules/rc/ (rc interface and its options)
 - https://wiki.videolan.org/Documentation:Modules/http_intf/ (HTTP interface)
 - https://wiki.videolan.org/VLC_HTTP_requests/ (HTTP request commands)
+- `vlc -H --advanced` of VLC 3.0.23 (the `--audio-time-stretch` entry)
 - The README of the HTTP interface and the `longhelp` output shipped with VLC 3.0.23 (`share/lua/http/requests/README.txt` and `vlc -I cli`, then `longhelp`)
 - https://www.videolan.org/vlc/ (current release number)
 - https://sourceforge.net/p/sox/code/ci/master/tree/sox.1 (SoX man page source, effects `tempo` and `trim`, interrupt behaviour)
