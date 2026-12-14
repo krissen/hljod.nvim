@@ -35,10 +35,27 @@ local function set_paused(value)
   session.ipc.observers[PAUSE_ID](value)
 end
 
+--- mpv reports a speed (the observed property, not a request).
+local function speed_obs(value)
+  session.speed_cache = value
+end
+
+--- mpv's own events: a seek starts, playback restarts after it.
+local function seek_event()
+  session.ipc.on_event("seek", { event = "seek" })
+end
+
+local function restart_event()
+  session.ipc.on_event("playback-restart", { event = "playback-restart" })
+end
+
 --- Simulate resuming playback from `time` and a run of position events
 --- up to `to` in steps of 0.5 s.
 local function play(from, to)
-  session.last_time_pos = from
+  if session.paused ~= true then
+    set_paused(true)
+  end
+  pos(from)
   set_paused(false)
   local t = from
   while t < to do
@@ -109,7 +126,8 @@ local T = MiniTest.new_set({
       helpers.wait_ready(player, session, { pause = true })
       wait_until(function()
         return session.paused == true
-      end, "pause observed")
+      end, "pause and speed observed")
+      session.coverage_tracker = require("hljod.coverage").new_tracker()
     end,
     post_case = function()
       if session and session.ipc then
@@ -168,10 +186,14 @@ end
 
 T["seek forward and back close the span"] = function()
   play(10, 12)
+  seek_event()
   pos(20)
+  restart_event()
   pos(20.5)
   pos(21)
+  seek_event()
   pos(2)
+  restart_event()
   pos(2.5)
   pos(3)
   set_paused(true)
@@ -181,8 +203,9 @@ end
 T["a seek while paused does not bridge the pause"] = function()
   play(10, 11)
   set_paused(true)
+  seek_event()
   pos(11.4)
-  session.last_time_pos = 11.4
+  restart_event()
   set_paused(false)
   pos(11.9)
   set_paused(true)
@@ -219,7 +242,7 @@ end
 
 T["a speed change closes the span and the new speed is recorded"] = function()
   play(10, 11)
-  session.speed_cache = 2.0
+  speed_obs(2.0)
   pos(11.5)
   pos(12.5)
   pos(13.5)
@@ -229,7 +252,7 @@ T["a speed change closes the span and the new speed is recorded"] = function()
 end
 
 T["spans above coverage_max_speed are written but do not count"] = function()
-  session.speed_cache = 2.0
+  speed_obs(2.0)
   play(0, 30)
   set_paused(true)
   local spans = written()
@@ -344,13 +367,13 @@ T["malformed lines warn once per load and are not fatal"] = function()
   eq(#reattached.coverage_spans, 1)
 end
 
---- Pretend mpv accepted every command, so real actions bump their write
---- generations without a real seek producing position events.
-local function stub_ipc()
+--- Pretend mpv accepted every command, so the real actions run without a
+--- real seek producing events: the test delivers mpv's events itself.
+local function stub_ipc(err)
   session.ipc.send = function(_, _, cb)
     if cb then
       vim.schedule(function()
-        cb(nil)
+        cb(err)
       end)
     end
   end
@@ -362,49 +385,88 @@ end
 
 T["matrix"] = MiniTest.new_set()
 
-T["matrix"]["small forward seek via play_from_line splits"] = function()
-  stub_ipc()
-  play(3.5, 4.2)
-  -- The segment starting at 5 s is 0.8 s ahead of the last position.
-  place_cursor_on_segment(2)
-  player.play_from_line(bufnr)
-  pos(5)
-  pos(5.5)
-  set_paused(true)
-  eq(brief(written()), { "3.5-4.2@1/play", "5-5.5@1/play" })
+--- A user seek as mpv reports it while playing: one more position from
+--- before the seek is still in flight, then the seek event, the landing
+--- position and the restart.
+local function seek_while_playing(in_flight, landing)
+  pos(in_flight)
+  seek_event()
+  pos(landing)
+  restart_event()
 end
 
-T["matrix"]["small forward seek via seek_absolute splits"] = function()
+T["matrix"]["small forward seek via seek_absolute splits, with an event in flight"] = function()
   stub_ipc()
   play(10, 11)
   player.seek_absolute(session, 11.8)
-  pos(11.8)
+  seek_while_playing(11.05, 11.8)
   pos(12.3)
   set_paused(true)
-  eq(brief(written()), { "10-11@1/play", "11.8-12.3@1/play" })
+  eq(brief(written()), { "10-11.05@1/play", "11.8-12.3@1/play" })
 end
 
-T["matrix"]["small forward seek via seek_relative splits"] = function()
+T["matrix"]["small forward seek via seek_relative splits, with an event in flight"] = function()
   stub_ipc()
   play(10, 11)
   player.seek_relative(session, 0.8)
-  pos(11.8)
+  seek_while_playing(11.12, 11.8)
   pos(12.3)
   set_paused(true)
-  eq(brief(written()), { "10-11@1/play", "11.8-12.3@1/play" })
+  eq(brief(written()), { "10-11.12@1/play", "11.8-12.3@1/play" })
+end
+
+T["matrix"]["small forward seek via play_from_line splits (playing)"] = function()
+  stub_ipc()
+  play(3.5, 4.2)
+  place_cursor_on_segment(2)
+  player.play_from_line(bufnr)
+  seek_while_playing(4.25, 5)
+  pos(5.5)
+  set_paused(true)
+  eq(brief(written()), { "3.5-4.25@1/play", "5-5.5@1/play" })
+end
+
+T["matrix"]["play_from_line from paused: resume before the post-seek position"] = function()
+  stub_ipc()
+  pos(4.2)
+  place_cursor_on_segment(2)
+  player.play_from_line(bufnr)
+  -- mpv: the seek event, then pause=false arrives before the landing
+  -- position, then the position and the restart.
+  seek_event()
+  set_paused(false)
+  pos(5)
+  restart_event()
+  pos(5.5)
+  set_paused(true)
+  eq(brief(written()), { "5-5.5@1/play" })
+end
+
+T["matrix"]["play_from_line from paused: the landing position before resume"] = function()
+  stub_ipc()
+  pos(4.2)
+  place_cursor_on_segment(2)
+  player.play_from_line(bufnr)
+  seek_event()
+  pos(5)
+  restart_event()
+  set_paused(false)
+  pos(5.5)
+  set_paused(true)
+  eq(brief(written()), { "5-5.5@1/play" })
 end
 
 T["matrix"]["a backward seek of 0.2 s splits"] = function()
   stub_ipc()
   play(10, 11)
   player.seek_relative(session, -0.2)
-  pos(10.8)
+  seek_while_playing(11.05, 10.8)
   pos(11.3)
   set_paused(true)
-  eq(brief(written()), { "10-11@1/play", "10.8-11.3@1/play" })
+  eq(brief(written()), { "10-11.05@1/play", "10.8-11.3@1/play" })
 end
 
-T["matrix"]["a backward step without a user write splits (loop wrap)"] = function()
+T["matrix"]["a backward step with no seek event still splits"] = function()
   play(10, 11)
   pos(10.8)
   pos(11.3)
@@ -412,10 +474,12 @@ T["matrix"]["a backward step without a user write splits (loop wrap)"] = functio
   eq(brief(written()), { "10-11@1/play", "10.8-11.3@1/play" })
 end
 
-T["matrix"]["loop wrap splits"] = function()
+T["matrix"]["loop wrap (mpv seek events) splits"] = function()
   session.loop_on = true
   play(30, 33)
+  seek_event()
   pos(30)
+  restart_event()
   pos(30.5)
   set_paused(true)
   eq(brief(written()), { "30-33@1/loop", "30-30.5@1/loop" })
@@ -442,7 +506,7 @@ end
 
 T["matrix"]["speed up without a seek gives the interval to the faster span"] = function()
   play(10, 11)
-  session.speed_cache = 1.5
+  speed_obs(1.5)
   pos(11.5)
   pos(12.5)
   set_paused(true)
@@ -450,9 +514,9 @@ T["matrix"]["speed up without a seek gives the interval to the faster span"] = f
 end
 
 T["matrix"]["speed down without a seek gives the interval to the faster span"] = function()
-  session.speed_cache = 1.5
+  speed_obs(1.5)
   play(10, 11)
-  session.speed_cache = 1.0
+  speed_obs(1.0)
   pos(11.5)
   pos(12.5)
   set_paused(true)

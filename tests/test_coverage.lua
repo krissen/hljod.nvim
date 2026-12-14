@@ -202,10 +202,10 @@ end
 
 T["tracker"] = MiniTest.new_set()
 
-local function feed(tracker, positions, speed, mode, generation)
+local function feed(tracker, positions, speed, mode)
   local closed = {}
   for _, pos in ipairs(positions) do
-    for _, span_ in ipairs(coverage.track(tracker, pos, speed or 1, mode or "play", generation or 0)) do
+    for _, span_ in ipairs(coverage.track(tracker, pos, speed or 1, mode or "play")) do
       closed[#closed + 1] = span_
     end
   end
@@ -244,13 +244,34 @@ T["tracker"]["a backward step within the epsilon is jitter"] = function()
   eq(coverage.close(tracker), sp(10, 12))
 end
 
-T["tracker"]["a new position generation splits even a small forward step"] = function()
+T["tracker"]["a seek event closes at the last position and ignores positions until restart"] = function()
   local tracker = coverage.new_tracker()
-  feed(tracker, { 10, 10.5, 11 }, 1, "play", 1)
-  -- 0.8 s ahead, below the jump limit, but a seek wrote the position.
-  local closed = feed(tracker, { 11.8, 12.3 }, 1, "play", 2)
-  eq(closed, { sp(10, 11) })
-  eq(coverage.close(tracker), sp(11.8, 12.3))
+  feed(tracker, { 10, 10.05, 10.1 })
+  eq(coverage.on_seek(tracker), sp(10, 10.1))
+  -- A position in flight across the seek, then the landing and the restart.
+  eq(feed(tracker, { 10.12, 10.7 }), {})
+  coverage.on_restart(tracker)
+  eq(feed(tracker, { 10.7, 10.75 }), {})
+  eq(coverage.close(tracker), sp(10.7, 10.75))
+end
+
+T["tracker"]["a seek event with no open span closes nothing"] = function()
+  local tracker = coverage.new_tracker()
+  eq(coverage.on_seek(tracker), nil)
+end
+
+T["tracker"]["resume opens only from a position seen after the seek"] = function()
+  local tracker = coverage.new_tracker()
+  coverage.observe(tracker)
+  coverage.on_seek(tracker)
+  -- pause=false before the post-seek position: the old one is stale.
+  coverage.resume(tracker, 4.2, 1, "play")
+  eq(coverage.close(tracker), nil)
+  eq(tracker.span, nil)
+  coverage.observe(tracker)
+  coverage.resume(tracker, 5, 1, "play")
+  eq(tracker.span ~= nil, true)
+  eq(tracker.span.start, 5)
 end
 
 T["tracker"]["the limit scales with the speed"] = function()
@@ -285,17 +306,17 @@ end
 
 T["tracker"]["zero-length spans are not written"] = function()
   local tracker = coverage.new_tracker()
-  coverage.track(tracker, 10, 1, "play", 0)
+  coverage.track(tracker, 10, 1, "play")
   eq(coverage.close(tracker), nil)
-  coverage.track(tracker, 10, 1, "play", 0)
-  coverage.track(tracker, 10, 1, "play", 0)
+  coverage.track(tracker, 10, 1, "play")
+  coverage.track(tracker, 10, 1, "play")
   eq(coverage.close(tracker), nil)
 end
 
 T["tracker"]["times are rounded to milliseconds"] = function()
   local tracker = coverage.new_tracker()
-  coverage.track(tracker, 1.23456, 1, "play", 0)
-  coverage.track(tracker, 2.00049, 1, "play", 0)
+  coverage.track(tracker, 1.23456, 1, "play")
+  coverage.track(tracker, 2.00049, 1, "play")
   local closed = coverage.close(tracker)
   eq(closed.start, 1.235)
   eq(closed["end"], 2)

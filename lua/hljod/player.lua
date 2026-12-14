@@ -228,10 +228,9 @@ local function coverage_close(session)
   end
 end
 
---- Position write generation: bumped by every user action that writes the
---- position, so a span can tell a seek from playing.
-local function position_generation(session)
-  return session.property_generation and session.property_generation.position or 0
+--- The speed that labels a span.
+local function coverage_speed(session)
+  return session.speed_cache or 1.0
 end
 
 local function coverage_mode(session)
@@ -521,6 +520,7 @@ local function on_detach(session)
   session.duration = nil
   session.last_time_pos = nil
   session.paused = nil
+  session.coverage_tracker = coverage.new_tracker()
   session.coverage_spans = nil
   session.coverage_percent = nil
   session.loop_on = false
@@ -538,6 +538,7 @@ local function on_process_exit(session)
   coverage_close(session)
   -- Process state: dies with the process and is cleared with its display.
   session.paused = nil
+  session.coverage_tracker = coverage.new_tracker()
   session.loop_on = false
   session.loop_a = nil
   session.loop_b = nil
@@ -785,14 +786,9 @@ local function on_time_pos(session, data)
     return
   end
   session.last_time_pos = data
+  coverage.observe(session.coverage_tracker)
   if session.paused == false then
-    local closed = coverage.track(
-      session.coverage_tracker,
-      data,
-      session.speed_cache or 1.0,
-      coverage_mode(session),
-      position_generation(session)
-    )
+    local closed = coverage.track(session.coverage_tracker, data, coverage_speed(session), coverage_mode(session))
     for _, span in ipairs(closed) do
       coverage_record(session, span)
     end
@@ -813,14 +809,18 @@ local function on_pause(session, data)
   end
   session.paused = data
   coverage_close(session)
-  if data == false and type(session.last_time_pos) == "number" then
-    coverage.open_at(
-      session.coverage_tracker,
-      session.last_time_pos,
-      session.speed_cache or 1.0,
-      coverage_mode(session),
-      position_generation(session)
-    )
+  if data == false then
+    coverage.resume(session.coverage_tracker, session.last_time_pos, coverage_speed(session), coverage_mode(session))
+  end
+end
+
+--- Seek and playback-restart events bound spans (user seeks, play from
+--- line and A-B loop wraps all emit them).
+local function on_coverage_event(session, event_name)
+  if event_name == "seek" then
+    coverage_record(session, coverage.on_seek(session.coverage_tracker))
+  elseif event_name == "playback-restart" then
+    coverage.on_restart(session.coverage_tracker)
   end
 end
 
@@ -952,6 +952,7 @@ local function launch(session, generation, start_generation)
     if not alive() then
       return
     end
+    on_coverage_event(session, event_name)
     if event_name == "end-file" and event.reason == "error" and session.state == "connecting" then
       fail_load(event.file_error and (": " .. tostring(event.file_error)) or "")
     end

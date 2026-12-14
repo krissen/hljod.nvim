@@ -235,49 +235,92 @@ function M.close(tracker)
 end
 
 --- Open a span at pos. Any span still open is dropped, so close first.
---- generation is the position write generation of the session when the
---- span opens (nil when not tracked).
-function M.open_at(tracker, pos, speed, mode, generation)
-  tracker.span = { start = pos, last = pos, speed = speed, mode = mode, generation = generation }
+function M.open_at(tracker, pos, speed, mode)
+  tracker.span = { start = pos, last = pos, speed = speed, mode = mode }
 end
 
 --- A backward step smaller than this is jitter, not a seek.
 M.BACKWARD_EPSILON = 0.005
 
---- Feed a position observed while playing. Spans are bounded by the events
---- that happened, not by guessing from the step alone:
+--- mpv started a seek (a user seek, a play-from-line, or an A-B loop wrap):
+--- close the open span at the last position seen before the seek, and
+--- ignore positions until the seek has finished. Position events are in
+--- order on the socket, so everything seen before this call is a position
+--- from before the seek. Returns the closed span, if any.
+function M.on_seek(tracker)
+  tracker.seeking = true
+  tracker.fresh = false
+  tracker.landing = nil
+  return M.close(tracker)
+end
+
+--- mpv finished the seek (playback-restart): positions count again, and the
+--- next one opens a new span.
+function M.on_restart(tracker)
+  tracker.seeking = false
+end
+
+--- Note a numeric position from mpv, whether or not playing. After a seek
+--- the first one is a position at or after the landing, so a resume may
+--- open a span there.
+function M.observe(tracker)
+  tracker.fresh = true
+end
+
+--- Playback resumed at pos (the last position seen). A span opens only when
+--- that position is known to come after the latest seek; otherwise the next
+--- position event opens it, so a pre-seek position never starts a span.
+function M.resume(tracker, pos, speed, mode)
+  if tracker.fresh and type(pos) == "number" then
+    M.open_at(tracker, pos, speed, mode)
+  end
+end
+
+--- Feed a position observed while playing. Spans are bounded by what mpv
+--- reports: a seek event closes the open span (see on_seek), and positions
+--- during the seek only record where playback lands; the span opens there
+--- once the seek is done. Three rules remain for what mpv does
+--- not announce:
 ---
---- * a different position write generation means a user action wrote the
----   position (seek, play from line, loop toggle), so the span closes at
----   the last position seen before it and a new span opens at pos;
---- * a backward step (beyond BACKWARD_EPSILON) always closes, whatever its
----   size, because playing never moves backwards (a loop wrap is not a user
----   write);
+--- * a backward step (beyond BACKWARD_EPSILON) always closes the span,
+---   whatever its size, because playing never moves backwards;
 --- * a forward step beyond JUMP_LIMIT times the speed closes too, as a
----   safety net for a stall or a jump that nothing announced;
+---   safety net for a stall;
 --- * a speed or mode change on a continuous step shares one boundary
 ---   between the two spans: the interval between the last event of the old
 ---   span and this one is played audio, attributed to the faster of the two
 ---   speeds (the conservative choice for the listened threshold).
 ---
 --- Returns the spans closed by this event, as a list.
-function M.track(tracker, pos, speed, mode, generation)
-  local open = tracker.span
+function M.track(tracker, pos, speed, mode)
   local closed = {}
+  if tracker.seeking then
+    -- Positions during a seek: the last one is where playback lands.
+    tracker.landing = pos
+    return closed
+  end
+  local open = tracker.span
+  if tracker.landing then
+    if not open then
+      M.open_at(tracker, tracker.landing, speed, mode)
+      open = tracker.span
+    end
+    tracker.landing = nil
+  end
   local function push(span)
     if span then
       closed[#closed + 1] = span
     end
   end
   if not open then
-    M.open_at(tracker, pos, speed, mode, generation)
+    M.open_at(tracker, pos, speed, mode)
     return closed
   end
   local step = pos - open.last
-  local continuous = open.generation == generation and step >= -M.BACKWARD_EPSILON and step <= M.JUMP_LIMIT * open.speed
+  local continuous = step >= -M.BACKWARD_EPSILON and step <= M.JUMP_LIMIT * open.speed
   if not continuous then
     push(M.close(tracker))
-    M.open_at(tracker, pos, speed, mode, generation)
+    M.open_at(tracker, pos, speed, mode)
     return closed
   end
   if open.speed == speed and open.mode == mode then
@@ -291,11 +334,11 @@ function M.track(tracker, pos, speed, mode, generation)
       open.last = pos
     end
     push(M.close(tracker))
-    M.open_at(tracker, pos, speed, mode, generation)
+    M.open_at(tracker, pos, speed, mode)
   else
     local boundary = open.last
     push(M.close(tracker))
-    M.open_at(tracker, boundary, speed, mode, generation)
+    M.open_at(tracker, boundary, speed, mode)
     tracker.span.last = math.max(boundary, pos)
   end
   return closed
