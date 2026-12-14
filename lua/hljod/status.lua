@@ -23,10 +23,15 @@ function M.format(session)
   end
   local speed = session.speed_cache or 1
   local percent = math.floor(speed * 100 + 0.5)
+  local listened = ""
+  if type(session.coverage_percent) == "number" then
+    listened = string.format(" · listened %d %%", math.floor(session.coverage_percent + 0.5))
+  end
   return string.format(
-    " HLJOD %s · %d%% · %s␣ pause · %sb loop · %sh/l ±3s · %s. help ",
+    " HLJOD %s · %d%%%s · %s␣ pause · %sb loop · %sh/l ±3s · %s. help ",
     mode,
     percent,
+    listened,
     prefix,
     prefix,
     prefix,
