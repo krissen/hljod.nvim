@@ -94,8 +94,9 @@ end
 --- name: the latest user action per property wins. begin_writes
 --- bumps the generation of every property the action will write
 --- and returns a token; each chain step checks writes_live for the
---- property it is about to write and aborts silently when a newer
---- user action wrote that property in the meantime. Generations
+--- property it is about to write and stops, reporting "superseded"
+--- through chain_abort, when a newer user action wrote that
+--- property in the meantime. Generations
 --- live on the session, not the process: actions are issued while
 --- connecting (socket probe running, no process yet) and queue;
 --- belonging to the current process is callback_live's job. They
@@ -107,6 +108,27 @@ function M.writes_live(session, token, property)
     and token[property] ~= nil
     and session.property_generation ~= nil
     and session.property_generation[property] == token[property]
+end
+
+M.SUPERSEDED_ERR = "superseded"
+M.STALE_ERR = "stale"
+
+--- Guard for one step of an action chain. Returns nil when the step
+--- may proceed, otherwise the error the chain reports to its caller:
+--- mpv's own error, STALE_ERR when the process or buffer changed, or
+--- SUPERSEDED_ERR when a newer user action wrote the property. An
+--- abandoned chain never reports success.
+function M.chain_abort(session, proc, bufnr, err, token, property)
+  if err ~= nil then
+    return err
+  end
+  if not M.callback_live(session, proc, bufnr, nil) then
+    return M.STALE_ERR
+  end
+  if not M.writes_live(session, token, property) then
+    return M.SUPERSEDED_ERR
+  end
+  return nil
 end
 
 local function begin_writes(session, properties)
@@ -1031,20 +1053,37 @@ function M.stop(session_or_bufnr)
   end
 end
 
-local function require_session(session_or_bufnr)
+M.NO_SESSION_ERR = "no session"
+
+--- Report a result decided before any command is sent (a failed
+--- precondition, or toggle_pause starting a stopped player) to cb on
+--- the next tick, as dispatch does for a refused command, so a
+--- callback never runs synchronously and runs once on every path.
+local function report_later(cb, err)
+  if cb then
+    vim.schedule(function()
+      cb(err)
+    end)
+  end
+end
+
+--- The session for a session or buffer. Without one it warns and, when
+--- cb is given, reports NO_SESSION_ERR to it.
+local function require_session(session_or_bufnr, cb)
   local session = session_or_bufnr
   if type(session_or_bufnr) == "number" then
     session = M.get_session_for_buffer(session_or_bufnr)
   end
   if not session then
     notify("hljod: no session for this buffer", vim.log.levels.WARN)
+    report_later(cb, M.NO_SESSION_ERR)
   end
   return session
 end
 
 function M.toggle_pause(session_or_bufnr, cb)
   local bufnr = type(session_or_bufnr) == "number" and session_or_bufnr or nil
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return
   end
@@ -1054,16 +1093,14 @@ function M.toggle_pause(session_or_bufnr, cb)
     if target and vim.api.nvim_buf_is_valid(target) then
       M.start(target)
     end
-    if cb then
-      cb(nil)
-    end
+    report_later(cb, nil)
     return
   end
   dispatch(session, { "cycle", "pause" }, cb)
 end
 
 function M.set_pause(session_or_bufnr, paused, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "pause" })
     M.set_property(session, "pause", paused, cb)
@@ -1071,7 +1108,7 @@ function M.set_pause(session_or_bufnr, paused, cb)
 end
 
 function M.seek_absolute(session_or_bufnr, time, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "position" })
     dispatch(session, { "seek", time, "absolute+exact" }, cb)
@@ -1090,7 +1127,7 @@ local function format_delta_seconds(delta)
 end
 
 function M.seek_relative(session_or_bufnr, delta, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "position" })
     -- no-state: the seek response callback only notifies; it touches no session state
@@ -1111,7 +1148,7 @@ local function clamp_speed(factor)
 end
 
 function M.set_speed(session_or_bufnr, factor, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return false
   end
@@ -1147,7 +1184,7 @@ end
 
 --- Additive percentage-point step (100 -> 103 -> 106).
 function M.speed_step(session_or_bufnr, delta_percent, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return
   end
@@ -1196,13 +1233,8 @@ end
 
 --- Seek to the start of the segment on the cursor line and play.
 function M.play_from_line(bufnr, cb)
-  local session = require_session(bufnr)
+  local session = require_session(bufnr, cb)
   if not session then
-    if cb then
-      vim.schedule(function()
-        cb("no session")
-      end)
-    end
     return
   end
   -- plan: compute target segment without writing session state
@@ -1227,6 +1259,7 @@ function M.play_from_line(bufnr, cb)
   -- validate
   if not segment then
     notify("hljod: no segment on this line", vim.log.levels.WARN)
+    report_later(cb, "no segment")
     return
   end
   -- commit
@@ -1235,16 +1268,18 @@ function M.play_from_line(bufnr, cb)
   local bound = session.bufnr
   local token = begin_writes(session, { "position", "pause" })
   dispatch(session, { "seek", segment.start, "absolute+exact" }, function(err)
-    if not M.callback_live(session, proc, bound, err) or not M.writes_live(session, token, "pause") then
+    local abort = M.chain_abort(session, proc, bound, err, token, "pause")
+    if abort then
       if cb then
-        cb(err)
+        cb(abort)
       end
       return
     end
     M.set_property(session, "pause", false, function(err2)
-      if not M.callback_live(session, proc, bound, err2) or not M.writes_live(session, token, "pause") then
+      local abort2 = M.chain_abort(session, proc, bound, err2, token, "pause")
+      if abort2 then
         if cb then
-          cb(err2)
+          cb(abort2)
         end
         return
       end
@@ -1257,7 +1292,7 @@ end
 
 --- Seek to zero and play.
 function M.play_from_start(session_or_bufnr, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return
   end
@@ -1265,16 +1300,18 @@ function M.play_from_start(session_or_bufnr, cb)
   local bufnr = session_buffer(session)
   local token = begin_writes(session, { "position", "pause" })
   dispatch(session, { "seek", 0, "absolute+exact" }, function(err)
-    if not M.callback_live(session, proc, bufnr, err) or not M.writes_live(session, token, "pause") then
+    local abort = M.chain_abort(session, proc, bufnr, err, token, "pause")
+    if abort then
       if cb then
-        cb(err)
+        cb(abort)
       end
       return
     end
     M.set_property(session, "pause", false, function(err2)
-      if not M.callback_live(session, proc, bufnr, err2) or not M.writes_live(session, token, "pause") then
+      local abort2 = M.chain_abort(session, proc, bufnr, err2, token, "pause")
+      if abort2 then
         if cb then
-          cb(err2)
+          cb(abort2)
         end
         return
       end
@@ -1298,16 +1335,18 @@ local function set_loop_bounds(session, start_t, end_t, cb, token)
   local proc = session.process
   local bufnr = session.bufnr
   local accepted = dispatch(session, { "set_property", "ab-loop-a", start_t }, function(err1)
-    if not M.callback_live(session, proc, bufnr, err1) or not M.writes_live(session, token, "abloop") then
+    local abort1 = M.chain_abort(session, proc, bufnr, err1, token, "abloop")
+    if abort1 then
       if cb then
-        cb(err1)
+        cb(abort1)
       end
       return
     end
     dispatch(session, { "set_property", "ab-loop-b", end_t }, function(err2)
-      if not M.callback_live(session, proc, bufnr, err2) or not M.writes_live(session, token, "abloop") then
+      local abort2 = M.chain_abort(session, proc, bufnr, err2, token, "abloop")
+      if abort2 then
         if cb then
-          cb(err2)
+          cb(abort2)
         end
         return
       end
@@ -1324,11 +1363,8 @@ end
 --- mini.diff overlay on. Leaving clears the bounds in place and resumes
 --- cursor following if it is enabled. cb(err) optional.
 function M.toggle_loop(bufnr, cb)
-  local session = require_session(bufnr)
+  local session = require_session(bufnr, cb)
   if not session then
-    if cb then
-      cb("no session")
-    end
     return
   end
   local proc = session.process
@@ -1336,9 +1372,10 @@ function M.toggle_loop(bufnr, cb)
   local token = begin_writes(session, { "abloop", "position", "pause" })
   local cfg = config.current
   M.get_property(session, "time-pos", function(err, data)
-    if not M.callback_live(session, proc, bound, err) or not M.writes_live(session, token, "abloop") then
+    local abort = M.chain_abort(session, proc, bound, err, token, "abloop")
+    if abort then
       if cb then
-        cb(err)
+        cb(abort)
       end
       return
     end
@@ -1366,9 +1403,10 @@ function M.toggle_loop(bufnr, cb)
       session.loop_a = nil
       session.loop_b = nil
       dispatch(session, { "set_property", "ab-loop-b", "no" }, function(err2)
-        if not M.callback_live(session, proc, bound, err2) or not M.writes_live(session, token, "abloop") then
+        local abort2 = M.chain_abort(session, proc, bound, err2, token, "abloop")
+        if abort2 then
           if cb then
-            cb(err2)
+            cb(abort2)
           end
           return
         end
@@ -1401,23 +1439,26 @@ function M.toggle_loop(bufnr, cb)
         end_t = start_t + cfg.loop_seconds
       end
       local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
-        if not M.callback_live(session, proc, bound, err_bounds) or not M.writes_live(session, token, "position") then
+        local abort_bounds = M.chain_abort(session, proc, bound, err_bounds, token, "position")
+        if abort_bounds then
           if cb then
-            cb(err_bounds)
+            cb(abort_bounds)
           end
           return
         end
         dispatch(session, { "seek", start_t, "absolute+exact" }, function(err_seek)
-          if not M.callback_live(session, proc, bound, err_seek) or not M.writes_live(session, token, "pause") then
+          local abort_seek = M.chain_abort(session, proc, bound, err_seek, token, "pause")
+          if abort_seek then
             if cb then
-              cb(err_seek)
+              cb(abort_seek)
             end
             return
           end
           M.set_property(session, "pause", false, function(err3)
-            if not M.callback_live(session, proc, bound, err3) or not M.writes_live(session, token, "abloop") then
+            local abort3 = M.chain_abort(session, proc, bound, err3, token, "abloop")
+            if abort3 then
               if cb then
-                cb(err3)
+                cb(abort3)
               end
               return
             end
@@ -1432,9 +1473,7 @@ function M.toggle_loop(bufnr, cb)
         end)
       end, token)
       if not accepted then
-        if cb then
-          cb(NOT_RUNNING_ERR)
-        end
+        -- dispatch already reported the refusal to cb.
         return
       end
       session.loop_on = true
@@ -1450,9 +1489,10 @@ function M.toggle_loop(bufnr, cb)
       proceed(session.duration)
     else
       M.get_property(session, "duration", function(err2, duration)
-        if not M.callback_live(session, proc, bound, err2) or not M.writes_live(session, token, "abloop") then
+        local abort2 = M.chain_abort(session, proc, bound, err2, token, "abloop")
+        if abort2 then
           if cb then
-            cb(err2)
+            cb(abort2)
           end
           return
         end
@@ -1468,18 +1508,13 @@ end
 --- Shift the loop span by the configured step (default: loop_seconds).
 --- Only meaningful in loop mode; otherwise a notification and no-op.
 function M.shift_loop(bufnr, direction, cb)
-  local session = require_session(bufnr)
+  local session = require_session(bufnr, cb)
   if not session then
-    if cb then
-      cb("no session")
-    end
     return
   end
   if not session.loop_on or session.loop_a == nil or session.loop_b == nil then
     notify("hljod: loop is off (shift ignored)", vim.log.levels.WARN)
-    if cb then
-      cb("loop off")
-    end
+    report_later(cb, "loop off")
     return
   end
   local cfg = config.current
@@ -1502,23 +1537,26 @@ function M.shift_loop(bufnr, direction, cb)
     new_b = math.min(new_b, session.duration)
   end
   local accepted = set_loop_bounds(session, new_a, new_b, function(err_bounds)
-    if not M.callback_live(session, proc, bound, err_bounds) or not M.writes_live(session, token, "position") then
+    local abort_bounds = M.chain_abort(session, proc, bound, err_bounds, token, "position")
+    if abort_bounds then
       if cb then
-        cb(err_bounds)
+        cb(abort_bounds)
       end
       return
     end
     dispatch(session, { "seek", new_a, "absolute+exact" }, function(err_seek)
-      if not M.callback_live(session, proc, bound, err_seek) or not M.writes_live(session, token, "pause") then
+      local abort_seek = M.chain_abort(session, proc, bound, err_seek, token, "pause")
+      if abort_seek then
         if cb then
-          cb(err_seek)
+          cb(abort_seek)
         end
         return
       end
       M.set_property(session, "pause", false, function(err)
-        if not M.callback_live(session, proc, bound, err) or not M.writes_live(session, token, "abloop") then
+        local abort = M.chain_abort(session, proc, bound, err, token, "abloop")
+        if abort then
           if cb then
-            cb(err)
+            cb(abort)
           end
           return
         end
@@ -1533,6 +1571,7 @@ function M.shift_loop(bufnr, direction, cb)
     end)
   end, token)
   if not accepted then
+    -- dispatch already reported the refusal to cb.
     return
   end
   session.loop_a, session.loop_b = new_a, new_b
