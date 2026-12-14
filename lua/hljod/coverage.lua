@@ -50,14 +50,32 @@ function M.encode(span)
   )
 end
 
---- Append one span to the file with a single write. Returns true, or nil
---- and an error message.
+--- True when the file exists, is not empty and its last byte is not a
+--- newline: a torn write or a hand edit left a partial last line.
+local function ends_without_newline(path)
+  local stat = vim.uv.fs_stat(path)
+  if not stat or stat.size == 0 then
+    return false
+  end
+  local fd = vim.uv.fs_open(path, "r", 438)
+  if not fd then
+    return false
+  end
+  local last = vim.uv.fs_read(fd, 1, stat.size - 1)
+  vim.uv.fs_close(fd)
+  return last ~= nil and last ~= "\n"
+end
+
+--- Append one span to the file with a single write. If the file ends in a
+--- partial line, a newline is written first so the new span stays on its
+--- own line. Returns true, or nil and an error message.
 function M.append(path, span)
+  local prefix = ends_without_newline(path) and "\n" or ""
   local handle, err = io.open(path, "a")
   if not handle then
     return nil, err
   end
-  local ok, write_err = handle:write(M.encode(span) .. "\n")
+  local ok, write_err = handle:write(prefix .. M.encode(span) .. "\n")
   -- A buffered write can fail only at close (disk full, quota).
   local closed, close_err = handle:close()
   if not ok then

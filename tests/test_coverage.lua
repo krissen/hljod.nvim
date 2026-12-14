@@ -152,6 +152,19 @@ T["file"]["append writes one line per span and keeps earlier lines"] = function(
   vim.fn.delete(path)
 end
 
+T["file"]["append after a partial last line starts a new line"] = function()
+  local path = temp_file()
+  local handle = assert(io.open(path, "w"))
+  handle:write('{"start":0,"end":5,"speed":1,"mode":"play","created":"x"}\n{"start":5,"end":')
+  handle:close()
+  eq(coverage.append(path, { start = 10, ["end"] = 12, speed = 1, mode = "play", created = "x" }), true)
+  local spans, skipped = coverage.read(path)
+  eq(skipped, 1)
+  eq(#spans, 2)
+  eq(spans[2].start, 10)
+  vim.fn.delete(path)
+end
+
 T["file"]["a missing file reads as empty"] = function()
   local spans, skipped = coverage.read(temp_file())
   eq(spans, {})
