@@ -99,6 +99,13 @@ local function hint_missing_proof(bufnr, explicit)
   if (not sources.json and not sources.srt) or vim.fn.filereadable(sources.proof) == 1 then
     return false
   end
+  -- Only the clip's own srt or JSON, or the missing proofreading file
+  -- itself: any other buffer (e.g. a proofreading file named clip.txt
+  -- under files = "*.txt") must not be told to create a second one.
+  local normalized = paths.normalize(name) or name
+  if normalized ~= sources.proof and normalized ~= sources.srt and normalized ~= sources.json then
+    return false
+  end
   if explicit or not vim.b[bufnr].hljod_init_hinted then
     vim.b[bufnr].hljod_init_hinted = true
     notify(

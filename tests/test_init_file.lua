@@ -241,6 +241,17 @@ T["no hint when the proofreading file exists"] = function()
   vim.cmd("bwipeout!")
 end
 
+T["no hint for a proofreading buffer that is not named after the clip suffix"] = function()
+  local dir = helpers.fixture_dir("init-nohint-txt")
+  copy_fixture(dir, { "samtal.srt" })
+  vim.fn.writefile({ "[00:00.00] SPEAKER_00: mine" }, dir .. "/samtal.txt")
+  require("hljod.config").setup({ waveform_editor = false, files = { "*.txt" } })
+  vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/samtal.txt"))
+  hljod.attach()
+  MiniTest.expect.equality(messages():find(":HljodInit", 1, true), nil)
+  vim.cmd("bwipeout!")
+end
+
 T["automatic attach hints once per buffer, explicit attach every time"] = function()
   local dir = helpers.fixture_dir("init-hint-once")
   copy_fixture(dir, { "samtal.srt" })
