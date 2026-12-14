@@ -66,6 +66,21 @@ T["json_to_proof_lines rounds like the srt path without minute overflow"] = func
   MiniTest.expect.equality(lines, { "[01:00.00] SPEAKER_00: hello" })
 end
 
+T["json_to_proof_lines rounds sub-millisecond starts once, to centiseconds"] = function()
+  local lines = parser.json_to_proof_lines({
+    segments = {
+      { start = 1.2346, text = "a", speaker = "SPEAKER_00" },
+      { start = 2.0049, text = "b", speaker = "SPEAKER_00" },
+      { start = 3.0051, text = "c", speaker = "SPEAKER_00" },
+    },
+  })
+  MiniTest.expect.equality(lines, {
+    "[00:01.23] SPEAKER_00: a",
+    "[00:02.00] SPEAKER_00: b",
+    "[00:03.01] SPEAKER_00: c",
+  })
+end
+
 T["json_to_proof_lines takes a missing speaker from agreeing words"] = function()
   local lines = parser.json_to_proof_lines({
     segments = {

@@ -384,8 +384,8 @@ end
 
 --- Proof-format lines ("[mm:ss.cc] SPEAKER: text") from decoded WhisperX
 --- JSON ({ segments = { { start, text, speaker, words }, ... } }), one line
---- per segment with the start rounded to centiseconds exactly as
---- srt_to_proof_lines does. The JSON starts are the times the downstream
+--- per segment with the start rounded once, straight to centiseconds,
+--- and formatted as srt_to_proof_lines does. The JSON starts are the times the downstream
 --- tools match on. Segments without a numeric start or without text are
 --- skipped. Returns the list of lines (empty when there is nothing usable).
 function M.json_to_proof_lines(data)
@@ -399,8 +399,10 @@ function M.json_to_proof_lines(data)
       -- Newlines inside a segment would turn into continuation lines.
       local text = trim(segment.text:gsub("%s+", " "))
       if text ~= "" then
-        local total_ms = math.floor(segment.start * 1000 + 0.5)
-        lines[#lines + 1] = proof_line(math.floor((total_ms + 5) / 10), segment_speaker(segment), text, true)
+        -- Round the start once, straight to centiseconds: rounding to ms
+        -- first can move a sub-millisecond start (1.2346) up a centisecond.
+        local start_cs = math.floor(segment.start * 100 + 0.5)
+        lines[#lines + 1] = proof_line(start_cs, segment_speaker(segment), text, true)
       end
     end
   end
