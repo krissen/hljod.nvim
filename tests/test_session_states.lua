@@ -845,6 +845,88 @@ T["right after stop: play from line waits for the restart and plays there"] = fu
   end)
 end
 
+--- Start, then stop, leaving the old mpv exiting (restart window).
+local function enter_exit_window()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  expect_connected()
+  helpers.wait_ready(player, session)
+  player.stop(session)
+end
+
+local function counting_cb()
+  local record = { calls = 0, err = nil }
+  record.fn = function(err)
+    record.calls = record.calls + 1
+    record.err = err
+  end
+  return record
+end
+
+T["right after stop: a second play supersedes the first, which reports superseded once"] = function()
+  enter_exit_window()
+  local first, second = counting_cb(), counting_cb()
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  player.play_from_line(bufnr, first.fn)
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  player.play_from_line(bufnr, second.fn)
+  expect_playing()
+  MiniTest.expect.equality(
+    wait_until(function()
+      return first.calls >= 1 and second.calls >= 1
+    end, "both callbacks"),
+    true
+  )
+  vim.wait(300)
+  MiniTest.expect.equality(first.calls, 1)
+  MiniTest.expect.equality(first.err, player.SUPERSEDED_ERR)
+  MiniTest.expect.equality(second.calls, 1)
+  MiniTest.expect.equality(second.err, nil)
+end
+
+T["right after stop: stopping again clears a deferred play with not running"] = function()
+  enter_exit_window()
+  local pending = counting_cb()
+  player.play_from_start(session, pending.fn)
+  player.stop(session)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return pending.calls >= 1
+    end, "pending callback"),
+    true
+  )
+  vim.wait(300)
+  MiniTest.expect.equality(pending.calls, 1)
+  MiniTest.expect.equality(pending.err, NOT_RUNNING)
+  MiniTest.expect.equality(session.pending_play, nil)
+end
+
+T["right after stop: toggle_pause deferral reports superseded once too"] = function()
+  enter_exit_window()
+  local first, second = counting_cb(), counting_cb()
+  player.toggle_pause(bufnr, first.fn)
+  player.toggle_pause(bufnr, second.fn)
+  expect_playing()
+  wait_until(function()
+    return first.calls >= 1 and second.calls >= 1
+  end, "both callbacks")
+  vim.wait(300)
+  MiniTest.expect.equality(first.calls, 1)
+  MiniTest.expect.equality(first.err, player.SUPERSEDED_ERR)
+  MiniTest.expect.equality(second.calls, 1)
+end
+
+T["right after stop: play from line starts at the originally chosen segment"] = function()
+  enter_exit_window()
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  player.play_from_line(bufnr)
+  -- The cursor moves while the old mpv is still exiting.
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  expect_playing()
+  wait_property(session, "time-pos", function(v)
+    return type(v) == "number" and v >= 29.5
+  end)
+end
+
 T["idle: play with the audio file gone reports not running"] = function()
   session.audio = fixture_dir .. "/missing.mp3"
   local original_notify = vim.notify
