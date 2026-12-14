@@ -295,23 +295,22 @@ for _, source in ipairs({ "json", "srt" }) do
   for _, labeled in ipairs({ true, false }) do
     for name, text in pairs(TEXTS) do
       -- srt cue text is taken as written: an unlabeled "She said: yes" is a named speaker there.
-      if source == "srt" and not labeled and name == "colon" then
-        goto continue
-      end
-      T[string.format("proof line round trips: %s, %s, %s text", source, labeled and "labeled" or "unlabeled", name)] = function()
-        local speaker = labeled and "SPEAKER_03" or nil
-        local line = line_from(source, speaker, text)
-        local parsed = parser.parse_line(line)
-        MiniTest.expect.equality(parsed.speaker, speaker or "")
-        MiniTest.expect.equality(parsed.text, text)
-        MiniTest.expect.equality(parsed.start, 12.34)
-        MiniTest.expect.equality(#parser.unparsed_lines({ line }), 0)
-        if not labeled then
-          local segment = parser.parse_lines({ line })[1]
-          MiniTest.expect.equality(parser.cue_text(segment), text)
+      local skip = source == "srt" and not labeled and name == "colon"
+      if not skip then
+        T[string.format("proof line round trips: %s, %s, %s text", source, labeled and "labeled" or "unlabeled", name)] = function()
+          local speaker = labeled and "SPEAKER_03" or nil
+          local line = line_from(source, speaker, text)
+          local parsed = parser.parse_line(line)
+          MiniTest.expect.equality(parsed.speaker, speaker or "")
+          MiniTest.expect.equality(parsed.text, text)
+          MiniTest.expect.equality(parsed.start, 12.34)
+          MiniTest.expect.equality(#parser.unparsed_lines({ line }), 0)
+          if not labeled then
+            local segment = parser.parse_lines({ line })[1]
+            MiniTest.expect.equality(parser.cue_text(segment), text)
+          end
         end
       end
-      ::continue::
     end
   end
 end
