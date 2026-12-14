@@ -100,11 +100,11 @@ local function validate(config)
     fail("notify must be a boolean or a table of per-action booleans")
   end
   if type(config.notify) == "table" then
-    local known = { speed = true, loop = true, seek = true, follow = true }
+    local known = { speed = true, loop = true, seek = true, follow = true, compare = true }
     for key in pairs(config.notify) do
       if not known[key] then
         vim.notify(
-          "hljod: unknown notify key '" .. tostring(key) .. "' (known: speed, loop, seek, follow)",
+          "hljod: unknown notify key '" .. tostring(key) .. "' (known: speed, loop, seek, follow, compare)",
           vim.log.levels.WARN
         )
       end

@@ -180,7 +180,8 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   MiniTest.expect.equality(cursor[1], 5)
   local bstate = player.buf_state(session, bufnr)
   MiniTest.expect.equality(cursor[2], bstate.segments[5].text_col0)
-  MiniTest.expect.equality(mini_diff_overlay(), true)
+  -- Loop mode no longer turns the compare overlay on.
+  MiniTest.expect.equality(mini_diff_overlay() == true, false)
   MiniTest.expect.equality(loop_mark_rows(), { 2, 3, 4, 5 })
   local winbar = vim.api.nvim_win_get_option(0, "winbar")
   MiniTest.expect.equality(winbar:find("LOOP 00:27–00:57", 1, true) ~= nil, true)
@@ -381,6 +382,7 @@ T["loop shift moves bounds and cursor; shift while off is a no-op"] = function()
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[1], 7)
   -- D9: turning the overlay off by hand must survive a shift.
   local mini_diff = package.loaded["mini.diff"]
+  MiniTest.expect.equality(player.toggle_compare(bufnr), true)
   MiniTest.expect.equality(mini_diff_overlay(), true)
   mini_diff.toggle_overlay(bufnr)
   MiniTest.expect.equality(mini_diff_overlay(), false)

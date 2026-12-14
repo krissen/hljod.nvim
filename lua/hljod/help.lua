@@ -19,6 +19,7 @@ local ACTIONS = {
   "speed_step_up",
   "speed_step_down",
   "follow_toggle",
+  "compare_toggle",
   "stop",
   "detach",
   "help",
@@ -40,7 +41,8 @@ function M.lines()
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "A SPEAKER_xx: line inside a segment marks a speaker change; a plain line continues the segment."
-  lines[#lines + 1] = "Close with q or Esc. Loop mode also shows the machine original (mini.diff overlay)."
+  lines[#lines + 1] = "In visual mode, play from line plays the selected lines' segments once and loop loops them."
+  lines[#lines + 1] = "Close with q or Esc. The compare key shows the machine original (mini.diff overlay)."
   return lines
 end
 

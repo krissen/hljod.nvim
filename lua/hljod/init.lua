@@ -12,6 +12,19 @@ local parser = require("hljod.parser")
 
 local M = {}
 
+--- The selected line range when a visual-mode mapping runs, else nil.
+--- Leaves visual mode, so the selection does not stay highlighted after
+--- the action.
+local function visual_lines()
+  local mode = vim.fn.mode()
+  if mode ~= "v" and mode ~= "V" and mode ~= "\22" then
+    return nil
+  end
+  local a, b = vim.fn.line("v"), vim.fn.line(".")
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  return math.min(a, b), math.max(a, b)
+end
+
 local function actions_for(bufnr)
   return {
     play_pause = function()
@@ -21,7 +34,12 @@ local function actions_for(bufnr)
       player.play_from_start(bufnr)
     end,
     play_from_line = function()
-      player.play_from_line(bufnr)
+      local first, last = visual_lines()
+      if first then
+        player.play_range(bufnr, first, last)
+      else
+        player.play_from_line(bufnr)
+      end
     end,
     seek_back_3 = function()
       player.seek_relative(bufnr, -3)
@@ -45,7 +63,15 @@ local function actions_for(bufnr)
       player.speed_step(bufnr, -3)
     end,
     loop_toggle = function()
-      player.toggle_loop(bufnr)
+      local first, last = visual_lines()
+      if first then
+        player.loop_range(bufnr, first, last)
+      else
+        player.toggle_loop(bufnr)
+      end
+    end,
+    compare_toggle = function()
+      player.toggle_compare(bufnr)
     end,
     loop_shift_back = function()
       player.shift_loop(bufnr, -1)
@@ -343,6 +369,18 @@ function M.toggle_loop(bufnr, cb)
   player.toggle_loop(bufnr or vim.api.nvim_get_current_buf(), cb)
 end
 
+function M.toggle_compare(bufnr)
+  return player.toggle_compare(bufnr or vim.api.nvim_get_current_buf())
+end
+
+function M.play_range(first, last, bufnr, cb)
+  player.play_range(bufnr or vim.api.nvim_get_current_buf(), first, last, cb)
+end
+
+function M.loop_range(first, last, bufnr, cb)
+  player.loop_range(bufnr or vim.api.nvim_get_current_buf(), first, last, cb)
+end
+
 function M.shift_loop(direction, bufnr, cb)
   player.shift_loop(bufnr or vim.api.nvim_get_current_buf(), direction, cb)
 end
@@ -406,6 +444,9 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodLoopToggle", function()
     M.toggle_loop()
   end, { desc = "Toggle loop mode (seek back N, loop M)" })
+  vim.api.nvim_create_user_command("HljodCompareToggle", function()
+    M.toggle_compare()
+  end, { desc = "Toggle the machine-text compare overlay" })
   vim.api.nvim_create_user_command("HljodLoopShiftForward", function()
     M.shift_loop(1)
   end, { desc = "Shift loop span forward" })

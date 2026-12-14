@@ -240,6 +240,7 @@ T["audio switch in loop mode clears loop marks and overlay"] = function()
   end, "loop toggled on")
   MiniTest.expect.equality(session.loop_on, true)
   MiniTest.expect.equality(#loop_mark_rows(bufnr) > 0, true)
+  player.toggle_compare(bufnr)
 
   local other_audio = make_audio("other2.mp3", 30)
   local session2 = player.attach_buffer(bufnr, other_audio)
