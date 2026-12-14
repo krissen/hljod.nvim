@@ -594,6 +594,63 @@ T["compare refreshes the reference when an edit rebuilds the segment table"] = f
   MiniTest.expect.equality(line1_hunks(), 0)
 end
 
+--- Spans written to the coverage sidecar so far.
+local function coverage_spans_written()
+  local out = {}
+  if vim.fn.filereadable(session.coverage_path) ~= 1 then
+    return out
+  end
+  for _, line in ipairs(vim.fn.readfile(session.coverage_path)) do
+    out[#out + 1] = vim.json.decode(line)
+  end
+  return out
+end
+
+T["a played range is logged as listened, mode play"] = function()
+  start_ready()
+  vim.fn.delete(session.coverage_path)
+  MiniTest.expect.equality(
+    run(function(cb)
+      player.play_range(bufnr, 4, 4, cb)
+    end),
+    nil
+  )
+  poll_property("pause", function(v)
+    return v == true
+  end, 8000)
+  vim.wait(300)
+  local found = false
+  for _, span in ipairs(coverage_spans_written()) do
+    if near(span.start, 4, 0.3) and near(span["end"], 6, 0.5) and span.mode == "play" then
+      found = true
+    end
+  end
+  MiniTest.expect.equality(found, true)
+end
+
+T["a looped range is logged as listened, mode loop"] = function()
+  start_ready()
+  vim.fn.delete(session.coverage_path)
+  MiniTest.expect.equality(
+    run(function(cb)
+      player.loop_range(bufnr, 4, 4, cb)
+    end),
+    nil
+  )
+  poll_property("time-pos", function(v)
+    return type(v) == "number" and v > 5.2
+  end, 8000)
+  player.set_pause(session, true)
+  vim.wait(500)
+  local found = false
+  for _, span in ipairs(coverage_spans_written()) do
+    if span.mode == "loop" and span.start >= 3.7 and span["end"] <= 6.3 and span["end"] - span.start > 0.8 then
+      found = true
+    end
+  end
+  MiniTest.expect.equality(found, true)
+end
+
 T["diff_overlay = false keeps compare off"] = function()
   hljod.setup({
     window = false,
