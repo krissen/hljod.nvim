@@ -26,6 +26,7 @@ local eq = MiniTest.expect.equality
 
 local TIME_POS_ID = 1
 local PAUSE_ID = 2
+local SPEED_ID = 3
 
 local function pos(time)
   session.ipc.observers[TIME_POS_ID](time)
@@ -37,7 +38,7 @@ end
 
 --- mpv reports a speed (the observed property, not a request).
 local function speed_obs(value)
-  session.speed_cache = value
+  session.ipc.observers[SPEED_ID](value)
 end
 
 --- mpv's own events: a seek starts, playback restarts after it.
@@ -125,9 +126,10 @@ local T = MiniTest.new_set({
       end, "connected", 10000)
       helpers.wait_ready(player, session, { pause = true })
       wait_until(function()
-        return session.paused == true
+        return session.paused == true and session.mpv_speed ~= nil
       end, "pause and speed observed")
       session.coverage_tracker = require("hljod.coverage").new_tracker()
+      session.mpv_speed = 1.0
     end,
     post_case = function()
       if session and session.ipc then
@@ -521,6 +523,16 @@ T["matrix"]["speed down without a seek gives the interval to the faster span"] =
   pos(12.5)
   set_paused(true)
   eq(brief(written()), { "10-11.5@1.5/play", "11.5-12.5@1/play" })
+end
+
+T["matrix"]["a refused speed change does not change the span's speed"] = function()
+  stub_ipc("property unavailable")
+  play(10, 11)
+  player.set_speed(session, 2.0)
+  pos(11.5)
+  pos(12)
+  set_paused(true)
+  eq(brief(written()), { "10-12@1/play" })
 end
 
 T["matrix"]["pause and resume are unchanged"] = function()

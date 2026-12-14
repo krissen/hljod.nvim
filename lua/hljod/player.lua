@@ -15,6 +15,7 @@ M.sessions = {}
 
 local OBSERVE_TIME_POS_ID = 1
 local OBSERVE_PAUSE_ID = 2
+local OBSERVE_SPEED_ID = 3
 
 local function notify(message, level)
   vim.notify(message, level or vim.log.levels.INFO, { title = "hljod" })
@@ -228,9 +229,10 @@ local function coverage_close(session)
   end
 end
 
---- The speed that labels a span.
+--- The speed mpv reports, not the one last requested: a refused or
+--- not yet applied speed change must not label a span.
 local function coverage_speed(session)
-  return session.speed_cache or 1.0
+  return session.mpv_speed or 1.0
 end
 
 local function coverage_mode(session)
@@ -520,6 +522,7 @@ local function on_detach(session)
   session.duration = nil
   session.last_time_pos = nil
   session.paused = nil
+  session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
   session.coverage_spans = nil
   session.coverage_percent = nil
@@ -538,6 +541,7 @@ local function on_process_exit(session)
   coverage_close(session)
   -- Process state: dies with the process and is cleared with its display.
   session.paused = nil
+  session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
   session.loop_on = false
   session.loop_a = nil
@@ -814,6 +818,14 @@ local function on_pause(session, data)
   end
 end
 
+--- Speed reported by mpv. A change while playing is picked up by the next
+--- position event, which gives the two spans a shared boundary.
+local function on_speed(session, data)
+  if type(data) == "number" and data > 0 then
+    session.mpv_speed = data
+  end
+end
+
 --- Seek and playback-restart events bound spans (user seeks, play from
 --- line and A-B loop wraps all emit them).
 local function on_coverage_event(session, event_name)
@@ -981,6 +993,12 @@ local function launch(session, generation, start_generation)
           return
         end
         on_pause(session, data)
+      end)
+      client:observe(OBSERVE_SPEED_ID, "speed", function(data)
+        if not alive() then
+          return
+        end
+        on_speed(session, data)
       end)
       -- The socket can come up before the file is loaded. Fetch the
       -- duration with retries (direct client send: this fetch is part
