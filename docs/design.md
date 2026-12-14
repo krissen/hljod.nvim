@@ -166,12 +166,12 @@ hljod.nvim drives a persistent mpv process over one JSON IPC connection (`ipc.lu
 
 Requirements, as the plugin uses them (all over the one connection):
 
-1. Pushed position updates: `observe_property` on `time-pos` (`ipc.lua:244`, subscribed at `player.lua:833`), so highlighting and cursor follow react to events instead of polling.
-2. Exact seek to a segment start: `seek <t> absolute+exact` (`player.lua:1077`).
-3. Runtime speed changes with pitch preserved: `set_property speed` at any time (`player.lua:1122`) with `--audio-pitch-correction=yes` (`player.lua:376`). mpv documents that a speed above normal then inserts the scaletempo2 filter.
-4. A-B looping: `ab-loop-a` and `ab-loop-b` set as properties (`player.lua:1300`, `player.lua:1307`), cleared with `no` (`player.lua:1358`).
-5. Subtitles that follow the buffer: `sub-add` and `sub-reload` after each save so the revised srt shows (`subs.lua:99`, `subs.lua:133`, `subs.lua:189`, `subs.lua:250`), plus the machine original as a secondary subtitle through `secondary-sid` (`subs.lua:227`).
-6. Optionally a window with a waveform: `--lavfi-complex` with `showwaves` (`player.lua:380`).
+1. Pushed position updates: `observe_property` on `time-pos` (`Ipc:observe` in `ipc.lua`, subscribed in the `on_connect` handler of `launch` in `player.lua`), so highlighting and cursor follow react to events instead of polling.
+2. Exact seek to a segment start: `seek <t> absolute+exact` (`seek_absolute` in `player.lua`).
+3. Runtime speed changes with pitch preserved: `set_property speed` at any time (`set_speed` in `player.lua`) with `--audio-pitch-correction=yes` (`mpv_args` in `player.lua`). mpv documents that a speed above normal then inserts the scaletempo2 filter.
+4. A-B looping: `ab-loop-a` and `ab-loop-b` set as properties (`set_loop_bounds` in `player.lua`), cleared with `no` (`toggle_loop` in `player.lua`).
+5. Subtitles that follow the buffer: `sub-add` and `sub-reload` after each save so the revised srt shows (`on_buf_write`, `select_tracks` and `load_tracks` in `subs.lua`), plus the machine original as a secondary subtitle through `secondary-sid` (`select_tracks` in `subs.lua`).
+6. Optionally a window with a waveform: `--lavfi-complex` with `showwaves` (`mpv_args` in `player.lua`).
 
 mpv documents all of these: the JSON IPC over a unix domain socket with `observe_property` and `request_id`, the seek flags (`exact` is the default for absolute seeks), `--speed` with `--audio-pitch-correction`, `--ab-loop-a`/`--ab-loop-b`, `sub-add`/`sub-reload`, `--secondary-sid` and `--lavfi-complex`.
 
@@ -181,7 +181,7 @@ ffmpeg itself does not play audio; its player is `ffplay`. The ffplay documentat
 
 ### VLC
 
-VLC has three remote-control routes in the documentation read. The rc interface (`-I rc`, with `--rc-unix` or `--rc-host` for a socket) is a text command interface; the command list of the installed VLC 3.0.23 (`longhelp`) has `seek X` in whole seconds, `rate`, `get_time`, `strack` and `add XYZ` (add to playlist), but no A-B loop command, no secondary subtitle, no subtitle reload and no property subscription. The HTTP interface answers `requests/status.xml` or `status.json` and takes commands as GET parameters (`seek`, `rate`, `addsubtitle`, `subtitle_track`, `pl_loop` for the playlist); its README lists no event push, so position has to be polled, and no A-B loop or secondary subtitle command. The seek value is documented as seconds or a percentage, with no exact/keyframe distinction. Whether the `rate` command preserves pitch is not stated in those documents; VLC lists an `--audio-time-stretch` option, but I did not verify its default or effect in documentation, so requirement 3 is unverified for VLC.
+VLC has three remote-control routes in the documentation read. The rc interface (`-I rc`, with `--rc-unix` or `--rc-host` for a socket) is a text command interface; the command list of the installed VLC 3.0.23 (`longhelp`) has `seek X` in whole seconds, `rate`, `get_time`, `strack` and `add XYZ` (add to playlist), but no A-B loop command, no secondary subtitle, no subtitle reload and no property subscription. The HTTP interface answers `requests/status.xml` or `status.json` and takes commands as GET parameters (`seek`, `rate`, `addsubtitle`, `subtitle_track`, `pl_loop` for the playlist); its README lists no event push, so position has to be polled, and no A-B loop or secondary subtitle command. The seek value is documented as seconds or a percentage, with no exact/keyframe distinction. Whether the `rate` command preserves pitch is not stated in those documents; VLC lists an `--audio-time-stretch` option, but its default and effect are not documented in the pages read, so requirement 3 is unverified for VLC.
 
 Not verified: whether VLC 4 has a JSON or property-observing IPC. The documentation found covers the 3.0 series (the installed build is 3.0.23; the VLC download page shows 3.0.24), and no VLC 4 control documentation was found at the time of reading. Treat VLC 4 as unknown, not as lacking.
 
@@ -193,12 +193,12 @@ Not verified: whether VLC 4 has a JSON or property-observing IPC. The documentat
 
 mpv is the only required player. ffmpeg is used in two places and neither is playback:
 
-- Waveform peaks for the editor band: `waveform.lua:72` checks for `ffmpeg` on `PATH` and `waveform.lua:112` spawns it to decode to raw s16le mono. Without ffmpeg the waveform band stays empty and everything else keeps working.
+- Waveform peaks for the editor band: `compute_peaks` in `waveform.lua` checks for `ffmpeg` on `PATH` and spawns it to decode to raw s16le mono. Without ffmpeg the waveform band stays empty and everything else keeps working.
 - Test fixtures: the integration tests generate sine-tone mp3 files with `ffmpeg -f lavfi` (for example `tests/test_loop_follow.lua`), so the test suite needs ffmpeg but a user of the plugin does not.
 
 ### Sources
 
-All read on 2026-12-14. The VLC and mpv claims about the installed builds were also checked against mpv 0.42.0 and VLC 3.0.23 on the machine used for this work.
+All read on 2026-12-14. The claims were also checked against the installed builds, mpv 0.42.0 and VLC 3.0.23.
 
 - https://mpv.io/manual/stable/ (JSON IPC, `--input-ipc-server`, `observe_property`, `seek` flags, `--speed`, `--audio-pitch-correction`, `--ab-loop-a`, `sub-add`, `sub-reload`, `--secondary-sid`, `--lavfi-complex`)
 - https://ffmpeg.org/ffplay.html (options and key bindings)
