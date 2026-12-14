@@ -5,6 +5,8 @@
 -- death, after stop, and failed connect. The delayed wrapper sleeps
 -- 2 s before exec'ing the real mpv, which is what exposed the nil-ipc
 -- crash in play_from_start (player.lua:453) that headless runs hid.
+-- The play actions (play/pause, play from line, play from start) are the
+-- exception when mpv is not running: they start it and then play.
 
 local hljod = require("hljod")
 local player = require("hljod.player")
@@ -25,6 +27,9 @@ local PRISTINE = {
   "[00:40.00] SPEAKER_00: segment five",
   "[00:50.00] SPEAKER_00: segment six",
 }
+
+-- Actions that start mpv when it is not running, instead of failing.
+local PLAY_ACTIONS = { toggle_pause = true, play_from_start = true, play_from_line = true }
 
 local function run_system(command)
   local handle = io.popen(command .. " 2>/dev/null")
@@ -268,9 +273,11 @@ local T = MiniTest.new_set({
   },
 })
 
-T["idle: every action fails via callback, never raises"] = function()
+T["idle: every action but play fails via callback, never raises"] = function()
   for _, action in ipairs(actions()) do
-    expect_action_failure(action[1], action[2], action[3])
+    if not PLAY_ACTIONS[action[1]] then
+      expect_action_failure(action[1], action[2], action[3])
+    end
   end
   MiniTest.expect.equality(player.toggle_follow(bufnr), true)
   MiniTest.expect.equality(player.toggle_follow(bufnr), false)
@@ -278,9 +285,6 @@ T["idle: every action fails via callback, never raises"] = function()
   -- buffer attached, mpv never started) must not raise either.
   local keys = require("hljod.keys")
   local effective = keys.effective()
-  local pause_map = vim.fn.maparg(effective.play_pause, "n", false, true)
-  MiniTest.expect.equality(type(pause_map.callback), "function")
-  MiniTest.expect.equality(pcall(pause_map.callback), true)
   local loop_map = vim.fn.maparg(effective.loop_toggle, "n", false, true)
   MiniTest.expect.equality(type(loop_map.callback), "function")
   MiniTest.expect.equality(pcall(loop_map.callback), true)
@@ -414,7 +418,7 @@ T["connected: every action succeeds via callback"] = function()
   player.set_pause(session, true)
 end
 
-T["after mpv death: every action fails via callback, never raises"] = function()
+T["after mpv death: every action but play fails via callback, never raises"] = function()
   MiniTest.expect.equality(hljod.start(bufnr), true)
   MiniTest.expect.equality(
     wait_until(function()
@@ -474,7 +478,7 @@ T["after mpv death: every action fails via callback, never raises"] = function()
   MiniTest.expect.equality(after_save ~= nil, true)
   MiniTest.expect.equality(after_save:find("revised EDITED word", 1, true) ~= nil, true)
   for _, action in ipairs(actions()) do
-    if action[1] ~= "toggle_pause" then
+    if not PLAY_ACTIONS[action[1]] then
       expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
     end
   end
@@ -492,7 +496,7 @@ T["after mpv death: every action fails via callback, never raises"] = function()
   )
 end
 
-T["after stop: every action fails via callback, never raises"] = function()
+T["after stop: every action but play fails via callback, never raises"] = function()
   MiniTest.expect.equality(hljod.start(bufnr), true)
   MiniTest.expect.equality(
     wait_until(function()
@@ -510,7 +514,7 @@ T["after stop: every action fails via callback, never raises"] = function()
     true
   )
   for _, action in ipairs(actions()) do
-    if action[1] ~= "toggle_pause" then
+    if not PLAY_ACTIONS[action[1]] then
       expect_failure_any(action[1], action[2], dead_or_stopped_expectation(action[1], action[3]))
     end
   end
@@ -739,6 +743,92 @@ T["stop followed by start restarts after the old mpv exits"] = function()
     end, "restarted session stops"),
     true
   )
+end
+
+--- Wait until mpv is connected (it opens paused).
+local function expect_connected()
+  MiniTest.expect.equality(
+    wait_until(function()
+      session = hljod.get_session(bufnr)
+      return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
+    end),
+    true
+  )
+end
+
+--- Wait until mpv is connected and playing.
+local function expect_playing()
+  expect_connected()
+  wait_property(session, "pause", function(v)
+    return v == false
+  end)
+end
+
+local function run_play(name)
+  local by_name = {}
+  for _, action in ipairs(actions()) do
+    by_name[action[1]] = action[2]
+  end
+  local result = run_action(by_name[name])
+  MiniTest.expect.equality(result.ok, true, { fail_reason = name .. " must not raise" })
+  MiniTest.expect.equality(result.called, true, { fail_reason = name .. " must call back" })
+  MiniTest.expect.equality(result.err, nil, { fail_reason = name .. " error " .. tostring(result.err) })
+end
+
+for _, name in ipairs({ "toggle_pause", "play_from_start", "play_from_line" }) do
+  T["idle: " .. name .. " starts mpv and plays"] = function()
+    if name == "play_from_line" then
+      vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    end
+    run_play(name)
+    expect_playing()
+    if name == "play_from_line" then
+      wait_property(session, "time-pos", function(v)
+        return type(v) == "number" and v >= 19.5
+      end)
+    end
+  end
+end
+
+T["idle: the play key starts mpv and plays"] = function()
+  local keys = require("hljod.keys")
+  local pause_map = vim.fn.maparg(keys.effective().play_pause, "n", false, true)
+  MiniTest.expect.equality(type(pause_map.callback), "function")
+  MiniTest.expect.equality(pcall(pause_map.callback), true)
+  expect_playing()
+end
+
+T["after stop: play starts mpv again and plays"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  expect_connected()
+  helpers.wait_ready(player, session)
+  player.stop(session)
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.proc_dead
+    end, 5000),
+    true
+  )
+  run_play("toggle_pause")
+  expect_playing()
+end
+
+T["after mpv death: play from start starts mpv again and plays"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  expect_connected()
+  helpers.wait_ready(player, session)
+  local original_notify = vim.notify
+  vim.notify = function() end
+  os.execute("kill -9 " .. vim.fn.jobpid(session.job))
+  MiniTest.expect.equality(
+    wait_until(function()
+      return session.state == "dead" and session.proc_dead
+    end, 5000),
+    true
+  )
+  vim.notify = original_notify
+  run_play("play_from_start")
+  expect_playing()
 end
 
 return T
