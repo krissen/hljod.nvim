@@ -287,13 +287,15 @@ end
 --- One proofreading line from a start (centiseconds), a speaker and text.
 --- Without a speaker the line is "[ts] text", except that text which parse_line
 --- would read as "X: rest" gets an explicit empty label, "[ts] : text", so the
---- line parses back to speaker "" and the full text.
-local function proof_line(start_cs, speaker, text)
+--- line parses back to speaker "" and the full text, but only when guard_colon
+--- is set: JSON text is unambiguous, srt cue text is taken as written ("Anna: hi"
+--- is a named speaker there, as in older proofreading files).
+local function proof_line(start_cs, speaker, text, guard_colon)
   local stamp = format_proof_stamp(start_cs)
   if speaker and speaker ~= "" then
     return stamp .. " " .. speaker .. ": " .. text
   end
-  if text:match("^(.-):%s") then
+  if guard_colon and text:match("^(.-):%s") then
     return stamp .. " : " .. text
   end
   return stamp .. " " .. text
@@ -343,15 +345,12 @@ function M.srt_to_proof_lines(srt_text)
           -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; proofreading lines
           -- use "SPEAKER_01:". Normalize so overlay reference lines align.
           local speaker, rest = text:match("^%[(SPEAKER_%d+)%]:(.*)$")
-          if not speaker then
-            speaker, rest = text:match("^(SPEAKER_%d+):(.*)$")
-          end
           if speaker then
-            text = rest:gsub("^%s+", "")
+            text = speaker .. ":" .. rest
           end
           -- The proofreading files stamp the raw float times rounded to cs,
           -- so this aligns overlay reference lines with the buffer.
-          lines[#lines + 1] = proof_line(block_start_cs, speaker, text)
+          lines[#lines + 1] = proof_line(block_start_cs, nil, text, false)
         end
       end
     end
@@ -401,7 +400,7 @@ function M.json_to_proof_lines(data)
       local text = trim(segment.text:gsub("%s+", " "))
       if text ~= "" then
         local total_ms = math.floor(segment.start * 1000 + 0.5)
-        lines[#lines + 1] = proof_line(math.floor((total_ms + 5) / 10), segment_speaker(segment), text)
+        lines[#lines + 1] = proof_line(math.floor((total_ms + 5) / 10), segment_speaker(segment), text, true)
       end
     end
   end

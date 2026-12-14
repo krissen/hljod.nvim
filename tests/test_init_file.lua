@@ -294,6 +294,10 @@ end
 for _, source in ipairs({ "json", "srt" }) do
   for _, labeled in ipairs({ true, false }) do
     for name, text in pairs(TEXTS) do
+      -- srt cue text is taken as written: an unlabeled "She said: yes" is a named speaker there.
+      if source == "srt" and not labeled and name == "colon" then
+        goto continue
+      end
       T[string.format("proof line round trips: %s, %s, %s text", source, labeled and "labeled" or "unlabeled", name)] = function()
         local speaker = labeled and "SPEAKER_03" or nil
         local line = line_from(source, speaker, text)
@@ -307,13 +311,19 @@ for _, source in ipairs({ "json", "srt" }) do
           MiniTest.expect.equality(parser.cue_text(segment), text)
         end
       end
+      ::continue::
     end
   end
 end
 
-T["unlabeled text with a colon gets an explicit empty label, plain text does not"] = function()
+T["srt cues are taken as written (no explicit empty label)"] = function()
+  MiniTest.expect.equality(line_from("srt", nil, "Anna: hi"), "[00:12.34] Anna: hi")
+  MiniTest.expect.equality(line_from("srt", nil, "SPEAKER_01: x"), "[00:12.34] SPEAKER_01: x")
+  MiniTest.expect.equality(line_from("srt", "SPEAKER_01", "x"), "[00:12.34] SPEAKER_01: x")
+end
+
+T["unlabeled JSON text with a colon gets an explicit empty label, plain text does not"] = function()
   MiniTest.expect.equality(line_from("json", nil, TEXTS.colon), "[00:12.34] : She said: yes, really")
-  MiniTest.expect.equality(line_from("srt", nil, TEXTS.colon), "[00:12.34] : She said: yes, really")
   MiniTest.expect.equality(line_from("json", nil, TEXTS.plain), "[00:12.34] She went home")
 end
 
