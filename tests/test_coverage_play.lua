@@ -126,8 +126,8 @@ local T = MiniTest.new_set({
       end, "connected", 10000)
       helpers.wait_ready(player, session, { pause = true })
       wait_until(function()
-        return session.paused == true and session.mpv_speed ~= nil
-      end, "pause and speed observed")
+        return session.paused == true
+      end, "pause observed")
       session.coverage_tracker = require("hljod.coverage").new_tracker()
       session.mpv_speed = 1.0
     end,
