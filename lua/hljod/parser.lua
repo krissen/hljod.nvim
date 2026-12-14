@@ -284,6 +284,21 @@ local function format_proof_stamp(start_cs)
   return string.format("[%02d:%02d.%02d]", minutes, math.floor(sec_cs / 100), sec_cs % 100)
 end
 
+--- One proofreading line from a start (centiseconds), a speaker and text.
+--- Without a speaker the line is "[ts] text", except that text which parse_line
+--- would read as "X: rest" gets an explicit empty label, "[ts] : text", so the
+--- line parses back to speaker "" and the full text.
+local function proof_line(start_cs, speaker, text)
+  local stamp = format_proof_stamp(start_cs)
+  if speaker and speaker ~= "" then
+    return stamp .. " " .. speaker .. ": " .. text
+  end
+  if text:match("^(.-):%s") then
+    return stamp .. " : " .. text
+  end
+  return stamp .. " " .. text
+end
+
 --- Rebuild proof-format lines ("[mm:ss.cc] SPEAKER: text") from SRT cues,
 --- for use as the mini.diff reference text. Returns a list of lines.
 function M.srt_to_proof_lines(srt_text)
@@ -328,12 +343,15 @@ function M.srt_to_proof_lines(srt_text)
           -- SRT cues from the hljod tools carry "[SPEAKER_01]:"; proofreading lines
           -- use "SPEAKER_01:". Normalize so overlay reference lines align.
           local speaker, rest = text:match("^%[(SPEAKER_%d+)%]:(.*)$")
+          if not speaker then
+            speaker, rest = text:match("^(SPEAKER_%d+):(.*)$")
+          end
           if speaker then
-            text = speaker .. ":" .. rest
+            text = rest:gsub("^%s+", "")
           end
           -- The proofreading files stamp the raw float times rounded to cs,
           -- so this aligns overlay reference lines with the buffer.
-          lines[#lines + 1] = format_proof_stamp(block_start_cs) .. " " .. text
+          lines[#lines + 1] = proof_line(block_start_cs, speaker, text)
         end
       end
     end
@@ -383,13 +401,7 @@ function M.json_to_proof_lines(data)
       local text = trim(segment.text:gsub("%s+", " "))
       if text ~= "" then
         local total_ms = math.floor(segment.start * 1000 + 0.5)
-        local stamp = format_proof_stamp(math.floor((total_ms + 5) / 10))
-        local speaker = segment_speaker(segment)
-        if speaker then
-          lines[#lines + 1] = stamp .. " " .. speaker .. ": " .. text
-        else
-          lines[#lines + 1] = stamp .. " " .. text
-        end
+        lines[#lines + 1] = proof_line(math.floor((total_ms + 5) / 10), segment_speaker(segment), text)
       end
     end
   end
