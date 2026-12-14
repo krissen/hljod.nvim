@@ -94,8 +94,9 @@ end
 --- name: the latest user action per property wins. begin_writes
 --- bumps the generation of every property the action will write
 --- and returns a token; each chain step checks writes_live for the
---- property it is about to write and aborts silently when a newer
---- user action wrote that property in the meantime. Generations
+--- property it is about to write and stops, reporting "superseded"
+--- through chain_abort, when a newer user action wrote that
+--- property in the meantime. Generations
 --- live on the session, not the process: actions are issued while
 --- connecting (socket probe running, no process yet) and queue;
 --- belonging to the current process is callback_live's job. They
@@ -1052,20 +1053,37 @@ function M.stop(session_or_bufnr)
   end
 end
 
-local function require_session(session_or_bufnr)
+M.NO_SESSION_ERR = "no session"
+
+--- Report a result decided before any command is sent (a failed
+--- precondition, or toggle_pause starting a stopped player) to cb on
+--- the next tick, as dispatch does for a refused command, so a
+--- callback never runs synchronously and runs once on every path.
+local function report_later(cb, err)
+  if cb then
+    vim.schedule(function()
+      cb(err)
+    end)
+  end
+end
+
+--- The session for a session or buffer. Without one it warns and, when
+--- cb is given, reports NO_SESSION_ERR to it.
+local function require_session(session_or_bufnr, cb)
   local session = session_or_bufnr
   if type(session_or_bufnr) == "number" then
     session = M.get_session_for_buffer(session_or_bufnr)
   end
   if not session then
     notify("hljod: no session for this buffer", vim.log.levels.WARN)
+    report_later(cb, M.NO_SESSION_ERR)
   end
   return session
 end
 
 function M.toggle_pause(session_or_bufnr, cb)
   local bufnr = type(session_or_bufnr) == "number" and session_or_bufnr or nil
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return
   end
@@ -1075,16 +1093,14 @@ function M.toggle_pause(session_or_bufnr, cb)
     if target and vim.api.nvim_buf_is_valid(target) then
       M.start(target)
     end
-    if cb then
-      cb(nil)
-    end
+    report_later(cb, nil)
     return
   end
   dispatch(session, { "cycle", "pause" }, cb)
 end
 
 function M.set_pause(session_or_bufnr, paused, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "pause" })
     M.set_property(session, "pause", paused, cb)
@@ -1092,7 +1108,7 @@ function M.set_pause(session_or_bufnr, paused, cb)
 end
 
 function M.seek_absolute(session_or_bufnr, time, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "position" })
     dispatch(session, { "seek", time, "absolute+exact" }, cb)
@@ -1111,7 +1127,7 @@ local function format_delta_seconds(delta)
 end
 
 function M.seek_relative(session_or_bufnr, delta, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "position" })
     -- no-state: the seek response callback only notifies; it touches no session state
@@ -1132,7 +1148,7 @@ local function clamp_speed(factor)
 end
 
 function M.set_speed(session_or_bufnr, factor, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return false
   end
@@ -1168,7 +1184,7 @@ end
 
 --- Additive percentage-point step (100 -> 103 -> 106).
 function M.speed_step(session_or_bufnr, delta_percent, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return
   end
@@ -1217,13 +1233,8 @@ end
 
 --- Seek to the start of the segment on the cursor line and play.
 function M.play_from_line(bufnr, cb)
-  local session = require_session(bufnr)
+  local session = require_session(bufnr, cb)
   if not session then
-    if cb then
-      vim.schedule(function()
-        cb("no session")
-      end)
-    end
     return
   end
   -- plan: compute target segment without writing session state
@@ -1248,6 +1259,7 @@ function M.play_from_line(bufnr, cb)
   -- validate
   if not segment then
     notify("hljod: no segment on this line", vim.log.levels.WARN)
+    report_later(cb, "no segment")
     return
   end
   -- commit
@@ -1280,7 +1292,7 @@ end
 
 --- Seek to zero and play.
 function M.play_from_start(session_or_bufnr, cb)
-  local session = require_session(session_or_bufnr)
+  local session = require_session(session_or_bufnr, cb)
   if not session then
     return
   end
@@ -1351,11 +1363,8 @@ end
 --- mini.diff overlay on. Leaving clears the bounds in place and resumes
 --- cursor following if it is enabled. cb(err) optional.
 function M.toggle_loop(bufnr, cb)
-  local session = require_session(bufnr)
+  local session = require_session(bufnr, cb)
   if not session then
-    if cb then
-      cb("no session")
-    end
     return
   end
   local proc = session.process
@@ -1499,18 +1508,13 @@ end
 --- Shift the loop span by the configured step (default: loop_seconds).
 --- Only meaningful in loop mode; otherwise a notification and no-op.
 function M.shift_loop(bufnr, direction, cb)
-  local session = require_session(bufnr)
+  local session = require_session(bufnr, cb)
   if not session then
-    if cb then
-      cb("no session")
-    end
     return
   end
   if not session.loop_on or session.loop_a == nil or session.loop_b == nil then
     notify("hljod: loop is off (shift ignored)", vim.log.levels.WARN)
-    if cb then
-      cb("loop off")
-    end
+    report_later(cb, "loop off")
     return
   end
   local cfg = config.current

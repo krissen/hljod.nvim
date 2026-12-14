@@ -201,6 +201,7 @@ T["toggle_loop on then user pause before first answer: loop engages, stays pause
 
   MiniTest.expect.equality(cb_loop.called, true)
   MiniTest.expect.equality(cb_loop.err, "superseded")
+  MiniTest.expect.equality(cb_loop.count, 1)
   MiniTest.expect.equality(session.loop_on, true)
   MiniTest.expect.equality(count_where(pending, is_unpause), 0)
 end
@@ -252,6 +253,8 @@ for name, run in pairs(chained_actions) do
     answer(entry)
     MiniTest.expect.equality(first.called, true)
     MiniTest.expect.equality(first.err, "superseded")
+    vim.wait(50)
+    MiniTest.expect.equality(first.count, 1)
   end
 
   T["abandoned chain reports stale: " .. name] = function()
@@ -266,6 +269,8 @@ for name, run in pairs(chained_actions) do
     session.process = proc
     MiniTest.expect.equality(first.called, true)
     MiniTest.expect.equality(first.err, "stale")
+    vim.wait(50)
+    MiniTest.expect.equality(first.count, 1)
   end
 
   -- mpv refuses the chain's commands (not connected): the callback
@@ -294,6 +299,86 @@ for name, run in pairs(chained_actions) do
     MiniTest.expect.equality(first.count, 1)
     MiniTest.expect.equality(first.err, player.NOT_RUNNING_ERR)
   end
+end
+
+-- Preconditions that fail before any command is sent: every public
+-- action with a callback reports once, on a later tick, never
+-- synchronously. A scratch buffer has no session.
+local no_session_actions = {
+  toggle_pause = function(b, cb)
+    player.toggle_pause(b, cb)
+  end,
+  set_pause = function(b, cb)
+    player.set_pause(b, true, cb)
+  end,
+  seek_absolute = function(b, cb)
+    player.seek_absolute(b, 1, cb)
+  end,
+  seek_relative = function(b, cb)
+    player.seek_relative(b, 1, cb)
+  end,
+  set_speed = function(b, cb)
+    player.set_speed(b, 1.2, cb)
+  end,
+  speed_step = function(b, cb)
+    player.speed_step(b, 3, cb)
+  end,
+  play_from_line = function(b, cb)
+    player.play_from_line(b, cb)
+  end,
+  play_from_start = function(b, cb)
+    player.play_from_start(b, cb)
+  end,
+  toggle_loop = function(b, cb)
+    player.toggle_loop(b, cb)
+  end,
+  shift_loop = function(b, cb)
+    player.shift_loop(b, 1, cb)
+  end,
+}
+
+for name, run in pairs(no_session_actions) do
+  T["no session reports once, later: " .. name] = function()
+    local scratch = vim.api.nvim_create_buf(false, true)
+    local rec, fn = new_cb()
+    run(scratch, fn)
+    MiniTest.expect.equality(rec.called, false)
+    wait_until(function()
+      return rec.called
+    end, "callback", 2000)
+    vim.wait(50)
+    vim.api.nvim_buf_delete(scratch, { force = true })
+    MiniTest.expect.equality(rec.count, 1)
+    MiniTest.expect.equality(rec.err, "no session")
+  end
+end
+
+T["play_from_line on a line without a segment reports once, later"] = function()
+  start_connected()
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "no timestamp here" })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  local rec, fn = new_cb()
+  player.play_from_line(bufnr, fn)
+  MiniTest.expect.equality(rec.called, false)
+  wait_until(function()
+    return rec.called
+  end, "callback", 2000)
+  vim.wait(50)
+  MiniTest.expect.equality(rec.count, 1)
+  MiniTest.expect.equality(rec.err, "no segment")
+end
+
+T["shift_loop with the loop off reports once, later"] = function()
+  start_connected()
+  local rec, fn = new_cb()
+  player.shift_loop(bufnr, 1, fn)
+  MiniTest.expect.equality(rec.called, false)
+  wait_until(function()
+    return rec.called
+  end, "callback", 2000)
+  vim.wait(50)
+  MiniTest.expect.equality(rec.count, 1)
+  MiniTest.expect.equality(rec.err, "loop off")
 end
 
 return T
