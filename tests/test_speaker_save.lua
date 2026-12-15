@@ -14,7 +14,7 @@ local TWO = {
 local child_helpers = dofile("tests/child.lua")
 local make_clip, open_child = child_helpers.make_clip, child_helpers.open_child
 local lines_of, wait_mode = child_helpers.lines_of, child_helpers.wait_mode
-local cursor_of, put_cursor, finish = child_helpers.cursor_of, child_helpers.put_cursor, child_helpers.finish
+local put_cursor, finish = child_helpers.put_cursor, child_helpers.finish
 
 local T = MiniTest.new_set({
   hooks = {
