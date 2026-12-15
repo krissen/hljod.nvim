@@ -387,7 +387,7 @@ local function match_with_offset(proofs, pending)
   end
   -- hljod stops here when the first line names a segment at its own time (so a
   -- file whose first line was deleted is not read as shifted), which also refuses
-  -- a clip file whose first time happens to coincide with a segment (hljod#134,
+  -- a clip file whose first time happens to coincide with a segment (hljod#18,
   -- open). That refusal is not mirrored: the shifted match is tried in that case
   -- too, and used when it holds with a positive offset (a deleted first line gives a negative one).
   local at_own_time = false
