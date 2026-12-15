@@ -360,4 +360,59 @@ W["the keys and the commands exist"] = function()
   eq(#messages, 2)
 end
 
+-- the judgement of a line the key wrote (the notice at the end of insert mode)
+
+T["judge: a label the reader knows, a timestamp, or a blank line is left alone"] = function()
+  local base = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] Eva: Tack." }
+  local function judge(line, labels)
+    return speaker.judge({ base[1], line, base[2] }, 2, labels)
+  end
+  eq(judge("SPEAKER_01: ", nil), nil)
+  eq(judge("SPEAKER_01:", nil), nil)
+  eq(judge("SPEAKER_7: Mm.", nil), nil)
+  -- A name on a timestamped line of the buffer, or one of the clip's, counts.
+  eq(judge("Eva: Mm.", nil), nil)
+  eq(judge("Zed: Mm.", { Zed = true }), nil)
+  eq(judge("[00:03.00] SPEAKER_01: Mm.", nil), nil)
+  eq(judge("", nil), nil)
+  eq(judge("   ", nil), nil)
+  eq(speaker.judge({ "x" }, 5, nil), nil)
+end
+
+T["judge: any other label is text of the speaker above"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "", "[00:05.00] SPEAKER_00: Tack." }
+  local function judge(line, labels)
+    lines[2] = line
+    return speaker.judge(lines, 2, labels)
+  end
+  eq(judge("SPEAKER_Zed: Mm."), { lnum = 2, kind = "unknown", name = "SPEAKER_Zed" })
+  eq(judge("Zed: Mm."), { lnum = 2, kind = "unknown", name = "Zed" })
+  eq(judge("Zed: "), { lnum = 2, kind = "unknown", name = "Zed" })
+  -- Colon or space removed: no "label: " at the start.
+  eq(judge("SPEAKER_01:Mm."), { lnum = 2, kind = "missing" })
+  eq(judge("SPEAKER_01 Mm."), { lnum = 2, kind = "missing" })
+  eq(judge("SPEAKER_01Mm."), { lnum = 2, kind = "missing" })
+  eq(judge(": Mm."), { lnum = 2, kind = "missing" })
+  -- A name only the clip's files know is unknown without them.
+  eq(judge("Zed: Mm.", { Zed = true }), nil)
+end
+
+T["notice: says the line, what happens and what to do, with or without a clip"] = function()
+  local unknown = { lnum = 7, kind = "unknown", name = "Zed" }
+  local missing = { lnum = 7, kind = "missing" }
+  local with_clip = speaker.notice(unknown, true)
+  eq(with_clip:find("line 7", 1, true) ~= nil, true)
+  eq(with_clip:find('"Zed"', 1, true) ~= nil, true)
+  eq(with_clip:find("read as text of the speaker above", 1, true) ~= nil, true)
+  eq(with_clip:find("SPEAKER_nn", 1, true) ~= nil, true)
+  eq(with_clip:find('"speakers" in corrections.json', 1, true) ~= nil, true)
+  -- No clip, no corrections.json to point to.
+  local without = speaker.notice(unknown, false)
+  eq(without:find("corrections.json", 1, true), nil)
+  eq(without:find("SPEAKER_nn", 1, true) ~= nil, true)
+  local gone = speaker.notice(missing, true)
+  eq(gone:find("line 7 does not start with a speaker label", 1, true) ~= nil, true)
+  eq(gone:find("Start the line with SPEAKER_nn", 1, true) ~= nil, true)
+end
+
 return T

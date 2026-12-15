@@ -207,6 +207,58 @@ function M.plan_split(lines, lnum, col0, ctx)
   }
 end
 
+--- What the reader makes of a line that a speaker key wrote and the user then edited: nil when
+--- it is a speaker line of its own (a label the reader knows, with or without text), a blank
+--- line, or a timestamped line; else { lnum, kind, name } for a line the reader takes for text of
+--- the speaker above. kind is "unknown" (`name` is the word before the first ": ") or "missing"
+--- (there is no "label: " at the start at all, as when the colon or the space was removed).
+function M.judge(lines, lnum, labels)
+  local line = lines[lnum]
+  if not line or not parser.flat_spaces(line):match("%S") then
+    return nil
+  end
+  if parser.starts_a_speaker_line(lines, lnum, labels) then
+    return nil
+  end
+  local name = parser.split_label(line)
+  if name and name ~= "" then
+    return { lnum = lnum, kind = "unknown", name = name }
+  end
+  return { lnum = lnum, kind = "missing" }
+end
+
+--- The notice for a judged line. `clip` is true when the buffer has a clip: the clip's own
+--- speakers (the transcript's and the `speakers` of corrections.json) are then known to the
+--- reader, and a name added to `speakers` makes the file accept the line as that speaker's.
+function M.notice(problem, clip)
+  local head
+  if problem.kind == "unknown" then
+    head = string.format(
+      'line %d: "%s" is not a speaker the reader knows, so the line is read as text of the speaker above.',
+      problem.lnum,
+      problem.name
+    )
+  else
+    head = string.format(
+      'line %d does not start with a speaker label ("name: ", with the colon and the space),'
+        .. " so it is read as text of the speaker above.",
+      problem.lnum
+    )
+  end
+  local advice
+  if clip then
+    advice = " Write SPEAKER_nn or a speaker of this clip,"
+      .. ' or add the name to "speakers" in corrections.json (it is read again when you save'
+      .. " or return to this window)."
+  else
+    advice = " Write SPEAKER_nn or a speaker that has a timestamped line."
+  end
+  if problem.kind == "missing" then
+    advice = advice:gsub("^ Write", " Start the line with")
+  end
+  return head .. advice
+end
+
 -- The editing half.
 
 -- Buffers in which a speaker line is being written: the snippet is active, or its field is
@@ -226,9 +278,53 @@ end
 
 local key_namespace = vim.api.nvim_create_namespace("hljod_speaker_keys")
 
+-- The line the keys wrote, until insert mode is left: an extmark over it, which follows the line
+-- when lines are typed above or below. Once the line is deleted or undone the mark is empty (and
+-- an emptied line is blank, which gets no notice either). bufnr -> extmark id.
+local written_namespace = vim.api.nvim_create_namespace("hljod_speaker_written")
+local written = {}
+
+local function mark_written(bufnr, row)
+  local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1] or ""
+  written[bufnr] = vim.api.nvim_buf_set_extmark(bufnr, written_namespace, row - 1, 0, {
+    end_row = row - 1,
+    end_col = #line,
+    right_gravity = false,
+    end_right_gravity = true,
+  })
+end
+
+local function forget_written(bufnr)
+  written[bufnr] = nil
+  if vim.api.nvim_buf_is_valid(bufnr) then
+    vim.api.nvim_buf_clear_namespace(bufnr, written_namespace, 0, -1)
+  end
+end
+
+--- The one notice for the line the key wrote, if the reader takes it for text of the speaker
+--- above. Nothing for a line that is gone, undone or blank, nor for a label it knows.
+local function check_written(bufnr)
+  local id = written[bufnr]
+  if not id or not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, written_namespace, id, { details = true })
+  local details = mark[3]
+  if not mark[1] or not details or (details.end_row == mark[1] and details.end_col == mark[2]) then
+    return
+  end
+  local session = require("hljod.player").get_session_for_buffer(bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local problem = M.judge(lines, mark[1] + 1, session and session.clip_labels)
+  if problem then
+    notify(M.notice(problem, session ~= nil))
+  end
+end
+
 local function disarm(bufnr)
   local group = armed[bufnr]
   armed[bufnr] = nil
+  forget_written(bufnr)
   if group then
     pcall(vim.api.nvim_del_augroup_by_name, group)
   end
@@ -244,6 +340,7 @@ end
 --- typed over the field deletes it before any autocommand runs), so it is done in `on_key`. It
 --- applies to the keys typed in insert mode and select mode until insert mode is left.
 local function arm(bufnr)
+  check_written(bufnr)
   disarm(bufnr)
   local name = "HljodSpeaker" .. bufnr
   local group = vim.api.nvim_create_augroup(name, { clear = true })
@@ -262,6 +359,7 @@ local function arm(bufnr)
         -- the next field; only the mode after the dust has settled counts.
         vim.schedule(function()
           if armed[bufnr] == name and not editing_mode() then
+            pcall(check_written, bufnr)
             disarm(bufnr)
           end
         end)
@@ -339,6 +437,7 @@ local function perform(bufnr, plan)
   end
   arm(bufnr)
   expand(plan.label)
+  mark_written(bufnr, row)
 end
 
 --- Run a plan: from normal mode, insert mode is entered first and the editing runs in it.

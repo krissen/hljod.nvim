@@ -3,7 +3,7 @@
 -- hljod's conversion reads. The label can come from four places, and the reader has to know it
 -- from the same place hljod does: a timestamped line of the buffer, the machine transcript, the
 -- names of corrections.json, or be a SPEAKER_nn that nobody has. A label the reader does not
--- know is text of the speaker above, silently.
+-- know is text of the speaker above (the notice for it is in test_speaker_notice.lua).
 
 local eq = MiniTest.expect.equality
 local child_helpers = dofile("tests/child.lua")
@@ -160,13 +160,16 @@ T["the clip's labels are read at attach, at save and on focus, not at an edit"] 
 end
 
 -- A name typed over the field that nobody knows is text of the speaker above, for hljod and for
--- every reader here alike. Nothing warns about it today (see the report of #37); this pins what
--- happens so that a change, a warning or a different reading, is a decision. Over the number of a
--- SPEAKER_nn label a name makes SPEAKER_Zed, which is no label either.
+-- every reader here alike. The notice at the end of insert mode says so (test_speaker_notice.lua);
+-- the save has nothing to add. The advice in that notice is true: with the name in `speakers` of
+-- corrections.json the same line is a speaker change (scripts/crosscheck-proof.py has the case for
+-- hljod itself). Over the number of a SPEAKER_nn label a name makes SPEAKER_Zed, which is no label
+-- either.
 for index, written in ipairs({ "SPEAKER_Zed: Mm.", "Zed: Mm." }) do
   T["a name nobody knows, typed over the field, is text of the speaker above (" .. index .. ")"] = function()
     local source = SOURCES[index == 1 and 4 or 2]
-    local child = open_child(make_clip(source.lines, { machine = source.machine, corrections = source.corrections }))
+    local stem = make_clip(source.lines, { machine = source.machine, corrections = source.corrections })
+    local child = open_child(stem)
     child.type_keys(",o")
     wait_mode(child, "s")
     child.type_keys("Zed", "<Tab>", "Mm.")
@@ -174,8 +177,16 @@ for index, written in ipairs({ "SPEAKER_Zed: Mm.", "Zed: Mm." }) do
     eq(lines_of(child)[2], written)
     local parts = first_parts(child)
     eq(parts[#parts], { "SPEAKER_00", written })
+    eq(#child.lua_get("_G.notes"), 1)
+    child.lua("_G.notes = {}")
     child.lua('require("hljod.subs").warn_proof_problems(require("hljod.player").get_session_for_buffer(0), 0)')
     eq(child.lua_get("#_G.notes"), 0)
+    -- The advice: the name in corrections.json, read again on return to the window.
+    local label = written:match("^([^:]+):")
+    vim.fn.writefile({ vim.json.encode({ speakers = { [label] = label } }) }, stem .. "_corrections.json")
+    child.cmd("doautocmd FocusGained")
+    parts = first_parts(child)
+    eq(parts[#parts], { label, "Mm." })
   end
 end
 
