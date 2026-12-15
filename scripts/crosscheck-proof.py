@@ -279,6 +279,16 @@ def reply_cases():
     note = {"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "Mm.", "note": "avlyssnat"}
     return [
         ("new reply after a row [reply]", [hej, "SPEAKER_01: Mm.", vad], two, None, set()),
+        # What the new-reply key (`o`) leaves: a label and a typed reply below a line, in the
+        # middle of the file, at its end, and of more than one sentence.
+        ("new reply after the last row [reply]", [hej, vad, "SPEAKER_01: Mm."], two, None, set()),
+        (
+            "new reply of two sentences after a row [reply]",
+            [hej, "SPEAKER_01: Ja visst. Det stämmer.", vad],
+            two,
+            None,
+            set(),
+        ),
         (
             "a name for a label nobody has is refused",
             [hej],
