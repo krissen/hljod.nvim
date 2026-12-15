@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+"""Compare hljod.nvim's save warnings with transcript2pandoc.py --proof.
+
+hljod.nvim warns at save about edits the conversion refuses (lua/hljod/parser.lua,
+save_problems). This tool runs both on the same input and reports where they
+differ, so a change in hljod's rules shows up here before it shows up as a wrong
+or missing warning.
+
+Usage:
+  python3 -I scripts/crosscheck-proof.py --hljod DIR
+      built-in cases: the samtal fixture with one edit each, a synthetic
+      transcript and corrections files; exit 0 when every case agrees
+  python3 -I scripts/crosscheck-proof.py --hljod DIR --proof P --json J [--corrections C]
+      one real file: prints both verdicts, exit 0 when they agree
+  python3 -I scripts/crosscheck-proof.py --hljod DIR --fuzz N [--seed S]
+      N random edits of the samtal fixture; every warning must be a refusal and
+      every refusal hljod.nvim checks must be warned about (hljod stops at its
+      first problem, so hljod.nvim may report more)
+
+DIR is a hljod checkout (it holds transcript2pandoc.py; reading it is enough,
+nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
+hljod.nvim does not check (see docs/design.md) are reported as "not checked"
+and do not fail the run.
+"""
+
+import argparse
+import collections
+import json
+import random
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = ROOT / "tests" / "fixtures" / "samtal"
+
+# hljod's message fragment -> hljod.nvim rule. Order matters: first match wins.
+HLJOD_RULES = [
+    ("okänd talaretikett", "unknown_label"),
+    ("en tidsstämpel mitt i raden", "inline_timestamp"),
+    ("en talaretikett mitt i raden", "inline_label"),
+    ("tidsstämpeln går inte att läsa", "malformed_timestamp"),
+    ("text före första tidsstämpeln", "orphan_line"),
+    ("talaretikett utan text", "empty_label"),
+    ("inget segment i transkriptet börjar vid tidsstämpeln", "unmatched_timestamp"),
+    ("har ingen rad ovan att slås ihop med", "leading_segment_missing"),
+    ("och inget av dess ord finns kvar", "merged_segment_without_words"),
+    ("talarbytet måste börja en ny mening", "speaker_change_mid_sentence"),
+    ("meningar men maskinutskriften", "sentence_count"),
+    ("kan inte pekas ut: ett annat segment börjar inom", "ambiguous_key"),
+    ("har 'global' eller 'insert'", "corrections_global_insert"),
+    ("har tvetydiga nycklar", "corrections_ambiguous_key"),
+    ("inget segment börjar där", "corrections_orphan_note"),
+    ("saknas i korrfilen;", "empty_file"),
+]
+# Rules reported once for the whole file, not tied to a line.
+FILE_LEVEL = {
+    "empty_file",
+    "corrections_global_insert",
+    "corrections_ambiguous_key",
+    "corrections_orphan_note",
+}
+
+
+def hljod_verdict(t2p, json_path, proof_text, corrections):
+    """(rules, message): the rules hljod's refusal maps to, or an empty set."""
+    segments = t2p.load_segments_from_json(str(json_path))
+    existing = t2p.normalize_corrections(corrections) if corrections else None
+    try:
+        t2p.corrections_from_proof(segments, proof_text.split("\n"), existing)
+    except t2p.CorrectionsError as exc:
+        message = str(exc)
+        # An empty file lists every segment as "saknas i korrfilen" with no further text.
+        message_for_rules = message + ";"
+        rules = {
+            rule for fragment, rule in HLJOD_RULES if fragment in message_for_rules
+        }
+        return rules or {"not checked"}, message
+    return set(), ""
+
+
+def nvim_verdicts(manifest):
+    """hljod.nvim's save problems per case name, via nvim --headless."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        script = ROOT / "scripts" / "proof_verdict.lua"
+        run = subprocess.run(
+            [
+                "nvim",
+                "--headless",
+                "--noplugin",
+                "-u",
+                "NONE",
+                "-l",
+                str(script),
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    if run.returncode != 0:
+        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+    return json.loads(run.stdout)
+
+
+def synthetic_json():
+    """Three segments; the last two start within 0.1 s (no unique key)."""
+    return {
+        "segments": [
+            {"start": 0.0, "end": 4.0, "text": "Hej alla.", "speaker": "SPEAKER_00"},
+            {"start": 5.0, "end": 5.03, "text": "Ja visst.", "speaker": "SPEAKER_01"},
+            {
+                "start": 5.04,
+                "end": 9.0,
+                "text": "Det stämmer.",
+                "speaker": "SPEAKER_01",
+            },
+        ]
+    }
+
+
+def builtin_cases():
+    """(name, proof lines, machine json, corrections, expected rules)."""
+    raw = json.loads((FIXTURE / "samtal_raw.json").read_text(encoding="utf-8"))
+    base = (
+        (FIXTURE / "samtal_proof.txt")
+        .read_text(encoding="utf-8")
+        .rstrip("\n")
+        .split("\n")
+    )
+    synth = synthetic_json()
+    synth_base = [
+        "[00:00.00] SPEAKER_00: Hej alla.",
+        "[00:05.00] SPEAKER_01: Ja visst.",
+        "[00:05.04] SPEAKER_01: Det stämmer.",
+    ]
+
+    def edit(lines, number, new):
+        out = list(lines)
+        out[number - 1 : number] = new if isinstance(new, list) else [new]
+        return out
+
+    ts_edit = edit(
+        base, 5, "[00:10.50] SPEAKER_00: Innan dess var jag vikarie i Kristinehamn."
+    )
+    joined_time = edit(base, 2, [base[1] + " " + base[2]])
+    joined_time.pop(2)
+    return [
+        ("clean", base, raw, None, set()),
+        ("edited timestamp", ts_edit, raw, None, {"unmatched_timestamp"}),
+        (
+            "removed timestamp, text kept",
+            edit(base, 2, "Vi börjar med det praktiska."),
+            raw,
+            None,
+            set(),
+        ),
+        (
+            "removed timestamp, text rewritten",
+            edit(base, 2, "Helt annat."),
+            raw,
+            None,
+            {"merged_segment_without_words"},
+        ),
+        (
+            "deleted line",
+            base[:1] + base[2:],
+            raw,
+            None,
+            {"merged_segment_without_words"},
+        ),
+        (
+            "first line removed, all times shifted",
+            base[1:],
+            raw,
+            None,
+            {"unmatched_timestamp"},
+        ),
+        (
+            "first line removed, times as in the JSON",
+            synth_base[1:],
+            synth,
+            None,
+            {"leading_segment_missing"},
+        ),
+        ("empty file", [""], raw, None, {"empty_file"}),
+        (
+            "speaker change mid sentence",
+            edit(
+                base,
+                7,
+                [
+                    "[00:16.79] SPEAKER_00: Religionskunskap och historia,",
+                    "SPEAKER_01: och sen lite filosofi i tre ander.",
+                ],
+            ),
+            raw,
+            None,
+            {"speaker_change_mid_sentence"},
+        ),
+        (
+            "speaker change at a sentence start",
+            edit(
+                base,
+                16,
+                [
+                    "[00:49.54] SPEAKER_00: Budgeten för nya läromedel var 1,04 miljoner för hela skolan.",
+                    "SPEAKER_01: Ja,",
+                ],
+            ),
+            raw,
+            None,
+            set(),
+        ),
+        (
+            "speaker change that moves a sentence boundary",
+            edit(
+                base,
+                8,
+                [
+                    "[00:20.65] SPEAKER_00: Det finns elever.",
+                    "SPEAKER_01: Som väljer det.",
+                ],
+            ),
+            raw,
+            None,
+            {"sentence_count"},
+        ),
+        (
+            "unknown label",
+            edit(
+                base,
+                3,
+                "[00:02.84] Anna: Hur länge har du arbetat på skolan i Ängsbacka?",
+            ),
+            raw,
+            None,
+            {"unknown_label"},
+        ),
+        (
+            "explicit empty label",
+            edit(
+                base, 3, "[00:02.84] : Hur länge har du arbetat på skolan i Ängsbacka?"
+            ),
+            raw,
+            None,
+            set(),
+        ),
+        (
+            "label from corrections.json",
+            edit(
+                base,
+                3,
+                "[00:02.84] Anna: Hur länge har du arbetat på skolan i Ängsbacka?",
+            ),
+            raw,
+            {"speakers": {"Anna": "Anna"}},
+            set(),
+        ),
+        (
+            "two lines joined, timestamp inside",
+            joined_time,
+            raw,
+            None,
+            {"inline_timestamp"},
+        ),
+        (
+            "two lines joined, label inside",
+            edit(
+                base,
+                4,
+                "[00:06.74] SPEAKER_00: Sedan hösten 2018, så snart åtta år. SPEAKER_01: Hej.",
+            ),
+            raw,
+            None,
+            {"inline_label"},
+        ),
+        ("orphan line", ["Lös text"] + base, raw, None, {"orphan_line"}),
+        (
+            "malformed timestamp",
+            edit(
+                base,
+                3,
+                "[00:02,84] SPEAKER_01: Hur länge har du arbetat på skolan i Ängsbacka?",
+            ),
+            raw,
+            None,
+            {"malformed_timestamp"},
+        ),
+        ("synthetic clean", synth_base, synth, None, set()),
+        (
+            "two changed segments within 0.1 s",
+            [
+                "[00:00.00] SPEAKER_00: Hej alla.",
+                "[00:05.00] SPEAKER_01: Ja visst!",
+                "[00:05.04] SPEAKER_01: Det stämmer!",
+            ],
+            synth,
+            None,
+            {"ambiguous_key"},
+        ),
+        (
+            "one changed segment of two close ones",
+            [
+                "[00:00.00] SPEAKER_00: Hej alla.",
+                "[00:05.00] SPEAKER_01: Ja visst!",
+                "[00:05.04] SPEAKER_01: Det stämmer.",
+            ],
+            synth,
+            None,
+            {"ambiguous_key"},
+        ),
+        (
+            "corrections.json with global",
+            base,
+            raw,
+            {"global": {"a": "b"}},
+            {"corrections_global_insert"},
+        ),
+        (
+            "corrections.json with insert",
+            base,
+            raw,
+            {
+                "insert": [
+                    {
+                        "after": "00:01",
+                        "start": 1.0,
+                        "end": 2.0,
+                        "speaker": "SPEAKER_00",
+                        "text": "Hm.",
+                    }
+                ]
+            },
+            {"corrections_global_insert"},
+        ),
+        (
+            "corrections.json key naming two segments",
+            synth_base,
+            synth,
+            {"segments": {"00:05": {"note": "x"}}},
+            {"corrections_ambiguous_key"},
+        ),
+        (
+            "corrections.json note on a missing segment",
+            base,
+            raw,
+            {"segments": {"09:59": {"note": "oklart"}}},
+            {"corrections_orphan_note"},
+        ),
+        (
+            "text added to an empty segment",
+            ["[00:00.00] SPEAKER_00: Hmm."],
+            {
+                "segments": [
+                    {"start": 0.0, "end": 1.0, "text": "", "speaker": "SPEAKER_00"}
+                ]
+            },
+            None,
+            {"not checked"},
+        ),
+        (
+            "corrections.json note on an existing segment",
+            base,
+            raw,
+            {"segments": {"00:01": {"note": "oklart"}}},
+            set(),
+        ),
+    ]
+
+
+def report_case(name, expected, hljod, plugin, message, plugin_lnums, hljod_lines):
+    """Print one case; returns True when the case counts as agreeing."""
+    if hljod == {"not checked"}:
+        status = "NOT CHECKED" if not plugin else "FAIL"
+    elif hljod == plugin and (expected is None or hljod == expected):
+        status = "PASS"
+    else:
+        status = "FAIL"
+    # A line-numbered problem must point at a line hljod names.
+    for rule, lnum in plugin_lnums:
+        if (
+            lnum is not None
+            and rule not in FILE_LEVEL
+            and hljod_lines
+            and lnum not in hljod_lines
+        ):
+            status = "FAIL"
+    print(f"{status:12} {name}: hljod={sorted(hljod)} nvim={sorted(plugin)}", end="")
+    if expected is not None and hljod != expected and hljod != {"not checked"}:
+        print(f" expected={sorted(expected)}", end="")
+    print()
+    if status != "PASS":
+        print(f"             hljod says: {message[:300]}")
+    return status != "FAIL"
+
+
+def fuzz_cases(count, seed):
+    """Random edits of the fixture: (name, lines, machine json, corrections, None)."""
+    raw = json.loads((FIXTURE / "samtal_raw.json").read_text(encoding="utf-8"))
+    base = (
+        (FIXTURE / "samtal_proof.txt")
+        .read_text(encoding="utf-8")
+        .rstrip("\n")
+        .split("\n")
+    )
+    rng = random.Random(seed)
+    labels = ["SPEAKER_00", "SPEAKER_01", "Anna", ""]
+
+    def mutate(lines):
+        lines = list(lines)
+        pick = rng.randrange(len(lines))
+        kind = rng.choice(
+            [
+                "delete",
+                "strip_ts",
+                "edit_ts",
+                "word",
+                "join",
+                "split",
+                "label",
+                "punct",
+                "blank",
+                "swap",
+            ]
+        )
+        line = lines[pick]
+        match = re.match(r"^(\[[^\]]*\]) (.*)$", line)
+        if kind == "delete":
+            del lines[pick]
+        elif kind == "strip_ts" and match:
+            lines[pick] = (
+                match.group(2).split(": ", 1)[-1]
+                if rng.random() < 0.5
+                else match.group(2)
+            )
+        elif kind == "edit_ts" and match:
+            lines[pick] = (
+                f"[00:{rng.randrange(60):02d}.{rng.randrange(100):02d}] {match.group(2)}"
+            )
+        elif kind == "word":
+            words = line.split(" ")
+            index = rng.randrange(2, len(words)) if len(words) > 2 else len(words) - 1
+            action = rng.choice(["drop", "change", "add"])
+            if action == "drop":
+                del words[index]
+            elif action == "change":
+                words[index] = rng.choice(["alltså", "ja.", "nej,", "hej!", "x"])
+            else:
+                words.insert(index, rng.choice(["alltså", "ja.", "nej,", "hej!"]))
+            lines[pick] = " ".join(words)
+        elif kind == "join" and pick + 1 < len(lines):
+            lines[pick] = line + " " + lines[pick + 1]
+            del lines[pick + 1]
+        elif kind == "split":
+            words = line.split(" ")
+            if len(words) > 4:
+                cut = rng.randrange(3, len(words))
+                label = rng.choice(["", "SPEAKER_00 ", "SPEAKER_01 ", "Anna "])
+                tail = " ".join(words[cut:])
+                lines[pick : pick + 1] = [
+                    " ".join(words[:cut]),
+                    (label.strip() + ": " if label else "") + tail,
+                ]
+        elif kind == "label" and match:
+            body = match.group(2).split(": ", 1)[-1]
+            label = rng.choice(labels)
+            lines[pick] = (
+                f"{match.group(1)} {label}: {body}"
+                if label
+                else f"{match.group(1)} {body}"
+            )
+        elif kind == "punct":
+            lines[pick] = re.sub(
+                r"[.?!]+( |$)", rng.choice([" ", ", ", ". "]), line, count=1
+            )
+        elif kind == "blank":
+            lines.insert(pick, "")
+        elif kind == "swap" and pick + 1 < len(lines):
+            lines[pick], lines[pick + 1] = lines[pick + 1], lines[pick]
+        return lines
+
+    cases = []
+    for number in range(count):
+        lines = base
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            lines = mutate(lines)
+        cases.append((f"fuzz {number}", lines, raw, None, None))
+    return cases
+
+
+def fuzz_agrees(hljod, plugin):
+    """Every warning is a refusal; every checked refusal is warned about."""
+    if not hljod:
+        return not plugin
+    return hljod == {"not checked"} or hljod <= plugin
+
+
+def run_fuzz(t2p, count, seed, tmpdir):
+    """Compare on random edits; returns True when no case disagrees."""
+    cases = fuzz_cases(count, seed)
+    manifest, texts = [], {}
+    json_path = tmpdir / "fuzz.json"
+    json_path.write_text(json.dumps(cases[0][2]), encoding="utf-8")
+    for index, (name, lines, _, _, _) in enumerate(cases):
+        proof_path = tmpdir / f"fuzz{index}.txt"
+        texts[name] = "\n".join(lines) + "\n"
+        proof_path.write_text(texts[name], encoding="utf-8")
+        manifest.append(
+            {"name": name, "proof": str(proof_path), "json": str(json_path)}
+        )
+    verdicts = nvim_verdicts(manifest)
+    stats = {"accepted": 0, "refused": 0, "unchecked": 0, "disagree": 0}
+    tally = collections.Counter()
+    for name, _, _, _, _ in cases:
+        hljod, message = hljod_verdict(t2p, json_path, texts[name], None)
+        plugin = {problem["rule"] for problem in verdicts[name]}
+        if not fuzz_agrees(hljod, plugin):
+            stats["disagree"] += 1
+            print(
+                f"FAIL {name}: hljod={sorted(hljod)} nvim={sorted(plugin)}\n     hljod says: {message[:300]}"
+            )
+            print(texts[name])
+        elif not hljod:
+            stats["accepted"] += 1
+        elif hljod == {"not checked"}:
+            stats["unchecked"] += 1
+        else:
+            stats["refused"] += 1
+            tally.update(hljod)
+    print(f"fuzz seed {seed}: {count} cases, {stats}")
+    print(
+        "refusals by rule: "
+        + ", ".join(f"{rule} {n}" for rule, n in sorted(tally.items()))
+    )
+    return stats["disagree"] == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--hljod", required=True, help="hljod checkout holding transcript2pandoc.py"
+    )
+    parser.add_argument("--proof", help="one proofreading file (with --json)")
+    parser.add_argument("--json", help="machine transcript JSON for --proof")
+    parser.add_argument("--corrections", help="corrections.json for --proof")
+    parser.add_argument(
+        "--fuzz", type=int, metavar="N", help="compare on N random edits of the fixture"
+    )
+    parser.add_argument(
+        "--seed", type=int, default=1, help="seed for --fuzz (default 1)"
+    )
+    args = parser.parse_args()
+    sys.path.insert(0, args.hljod)
+    import transcript2pandoc as t2p
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        if args.fuzz:
+            sys.exit(0 if run_fuzz(t2p, args.fuzz, args.seed, tmpdir) else 1)
+        cases = []  # (name, proof text, json path, corrections dict | None, expected | None)
+        if args.proof:
+            if not args.json:
+                parser.error("--proof needs --json")
+            corrections = (
+                json.loads(Path(args.corrections).read_text(encoding="utf-8"))
+                if args.corrections
+                else None
+            )
+            cases.append(
+                (
+                    Path(args.proof).name,
+                    Path(args.proof).read_text(encoding="utf-8"),
+                    Path(args.json),
+                    corrections,
+                    None,
+                )
+            )
+        else:
+            for index, (name, lines, machine, corrections, expected) in enumerate(
+                builtin_cases()
+            ):
+                json_path = tmpdir / f"{index}.json"
+                json_path.write_text(json.dumps(machine), encoding="utf-8")
+                cases.append(
+                    (name, "\n".join(lines) + "\n", json_path, corrections, expected)
+                )
+        manifest = []
+        for index, (name, text, json_path, corrections, _) in enumerate(cases):
+            proof_path = tmpdir / f"{index}.txt"
+            proof_path.write_text(text, encoding="utf-8")
+            entry = {"name": name, "proof": str(proof_path), "json": str(json_path)}
+            if corrections:
+                corrections_path = tmpdir / f"{index}_corrections.json"
+                corrections_path.write_text(json.dumps(corrections), encoding="utf-8")
+                entry["corrections"] = str(corrections_path)
+            manifest.append(entry)
+        verdicts = nvim_verdicts(manifest)
+        ok = True
+        for name, text, json_path, corrections, expected in cases:
+            hljod, message = hljod_verdict(t2p, json_path, text, corrections)
+            problems = verdicts[name]
+            plugin = {problem["rule"] for problem in problems}
+            plugin_lnums = [
+                (problem["rule"], problem.get("lnum")) for problem in problems
+            ]
+            hljod_lines = {int(n) for n in re.findall(r"rad (\d+)", message)}
+            ok = (
+                report_case(
+                    name, expected, hljod, plugin, message, plugin_lnums, hljod_lines
+                )
+                and ok
+            )
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
