@@ -150,6 +150,20 @@ T["a file missing its first line, with the JSON's own times, loses a segment"] =
   expect.equality(with_machine(lines, SYNTH), { "leading_segment_missing@1" })
 end
 
+T["a shifted file whose first time meets another segment is not refused (hljod#134)"] = function()
+  -- hljod today stops at the plain match when the first line names a segment at its
+  -- own time; the shifted match holds here, so nothing is warned about.
+  local data = {
+    segments = {
+      { start = 100, text = "Hej.", speaker = "SPEAKER_00" },
+      { start = 105, text = "Ja.", speaker = "SPEAKER_00" },
+      { start = 0, text = "Hmm.", speaker = "SPEAKER_00" },
+    },
+  }
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_00: Ja. Hmm." }
+  expect.equality(with_machine(lines, data), {})
+end
+
 T["an empty file for a nonempty transcript is refused"] = function()
   expect.equality(with_machine({ "" }, raw), { "empty_file" })
   expect.equality(with_machine({}, { segments = {} }), {})

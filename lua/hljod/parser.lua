@@ -786,16 +786,22 @@ local function match_with_offset(proofs, pending)
   if not first or #proofs == 0 then
     return nil, plain
   end
+  -- hljod stops here when the first line names a segment at its own time (so a
+  -- file whose first line was deleted is not read as shifted), which also refuses
+  -- a clip file whose first time happens to coincide with a segment (hljod#134,
+  -- open). That refusal is not mirrored: the shifted match is tried in that case
+  -- too, and used when it holds, which a file with a deleted first line does not do in practice.
+  local at_own_time = false
   for _, seg in ipairs(pending) do
     if math.abs(seg.start - proofs[1].start) <= PROOF_TIME_TOLERANCE then
-      return nil, plain
+      at_own_time = true
     end
   end
   local shifted, shifted_problems = match_segments(proofs, pending, first.start - proofs[1].start)
   if shifted then
     return shifted
   end
-  if #shifted_problems < #plain then
+  if not at_own_time and #shifted_problems < #plain then
     return nil, shifted_problems
   end
   return nil, plain
