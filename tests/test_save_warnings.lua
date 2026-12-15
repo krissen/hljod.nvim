@@ -1,9 +1,9 @@
--- Save warnings: edits that transcript2pandoc.py --proof refuses (parser.save_problems
+-- Save warnings: edits that transcript2pandoc.py --proof refuses (proof_rules.save_problems
 -- and subs.warn_proof_problems). The cases mirror scripts/crosscheck-proof.py, which
 -- runs the same inputs through hljod's own conversion; the expectations here are what
 -- that script records for hljod. No mpv: the checks are pure.
 
-local parser = require("hljod.parser")
+local proof_rules = require("hljod.proof_rules")
 local subs = require("hljod.subs")
 local config = require("hljod.config")
 local helpers = dofile("tests/helpers.lua")
@@ -54,14 +54,14 @@ local SYNTH_LINES = {
 --- Rules (with line numbers) of the problems, as { "rule@lnum", ... }.
 local function found(lines, ctx)
   local out = {}
-  for _, problem in ipairs(parser.save_problems(lines, ctx)) do
+  for _, problem in ipairs(proof_rules.save_problems(lines, ctx)) do
     out[#out + 1] = problem.rule .. (problem.lnum and ("@" .. problem.lnum) or "")
   end
   return out
 end
 
 local function with_machine(lines, data, corrections)
-  return found(lines, { segments = parser.machine_segments(data or raw), corrections = corrections })
+  return found(lines, { segments = proof_rules.machine_segments(data or raw), corrections = corrections })
 end
 
 local expect = MiniTest.expect
@@ -71,7 +71,7 @@ local T = MiniTest.new_set({
     pre_once = function()
       raw = read_json(FIXTURE .. "/samtal_raw.json")
       base = read_lines(FIXTURE .. "/samtal_proof.txt")
-      machine = parser.machine_segments(raw)
+      machine = proof_rules.machine_segments(raw)
       config.setup({})
     end,
   },
@@ -96,7 +96,7 @@ T["a removed timestamp that keeps its words is accepted (hljod#132)"] = function
 end
 
 T["a removed timestamp with the text rewritten is refused"] = function()
-  local problems = parser.save_problems(edit(base, 2, "Helt annat."), { segments = machine })
+  local problems = proof_rules.save_problems(edit(base, 2, "Helt annat."), { segments = machine })
   expect.equality(#problems, 1)
   expect.equality(problems[1].rule, "merged_segment_without_words")
   expect.equality(problems[1].lnum, 1)
@@ -229,7 +229,7 @@ T["a speaker change needs as many sentences as the words end"] = function()
       { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00", words = { { word = "Hej" }, { word = "Ja." } } },
     },
   }
-  local problems = parser.save_problems(lines, { segments = parser.machine_segments(data) })
+  local problems = proof_rules.save_problems(lines, { segments = proof_rules.machine_segments(data) })
   expect.equality(#problems, 1)
   expect.equality(problems[1].rule, "split_word_sentences")
   expect.equality(problems[1].text, 2)
@@ -292,7 +292,7 @@ end
 T["lines unparsed_lines reports are not reported twice"] = function()
   local lines = { "orphan", unpack(base) }
   expect.equality(found(lines, { segments = machine }), {})
-  local problems = parser.save_problems(lines, { segments = machine, include_reported = true })
+  local problems = proof_rules.save_problems(lines, { segments = machine, include_reported = true })
   expect.equality(problems[1].rule, "orphan_line")
   -- And while such a line stays, the later rules wait, as in hljod.
   lines = edit(lines, 5, "[00:10.50] SPEAKER_00: Innan dess var jag vikarie i Kristinehamn.")
@@ -301,7 +301,7 @@ end
 
 T["two changed segments that start within 0.1 s have no unique key"] = function()
   local lines = { SYNTH_LINES[1], "[00:05.00] SPEAKER_01: Ja visst!", "[00:05.04] SPEAKER_01: Det stämmer!" }
-  local problems = parser.save_problems(lines, { segments = parser.machine_segments(SYNTH) })
+  local problems = proof_rules.save_problems(lines, { segments = proof_rules.machine_segments(SYNTH) })
   expect.equality(#problems, 2)
   expect.equality(problems[1].rule, "ambiguous_key")
   expect.equality(problems[1].lnum, 2)
@@ -326,8 +326,10 @@ T["a corrections key that names two segments is refused, one that names one is n
 end
 
 T["a note under a corrections key that names no segment is refused"] = function()
-  local problems =
-    parser.save_problems(base, { segments = machine, corrections = { segments = { ["09:59"] = { note = "oklart" } } } })
+  local problems = proof_rules.save_problems(
+    base,
+    { segments = machine, corrections = { segments = { ["09:59"] = { note = "oklart" } } } }
+  )
   expect.equality(#problems, 1)
   expect.equality(problems[1].rule, "corrections_orphan_note")
   expect.equality(problems[1].key, "09:59")
@@ -379,23 +381,23 @@ T["every rule has wording"] = function()
   }
   for _, rule in ipairs(rules) do
     local text =
-      parser.save_problem_text({ rule = rule, lnum = 3, at = "00:01", label = "Anna", key = "00:05", count = 2 })
+      proof_rules.save_problem_text({ rule = rule, lnum = 3, at = "00:01", label = "Anna", key = "00:05", count = 2 })
     expect.equality(text ~= rule and #text > 20, true)
   end
 end
 
 T["machine_segments reads a list or an object, and fills in missing speakers"] = function()
   local segments =
-    parser.machine_segments({ { start = 61.4, ["end"] = 62, text = " hej ", speaker = vim.NIL }, { text = "x" } })
+    proof_rules.machine_segments({ { start = 61.4, ["end"] = 62, text = " hej ", speaker = vim.NIL }, { text = "x" } })
   expect.equality(segments[1].time, "01:01")
   expect.equality(segments[1].speaker, "UNKNOWN")
   expect.equality(segments[1].text, "hej")
   expect.equality(segments[2].start, nil)
   expect.equality(segments[2].time, "")
-  expect.equality(#parser.machine_segments({ segments = { { start = 1 } } }), 1)
+  expect.equality(#proof_rules.machine_segments({ segments = { { start = 1 } } }), 1)
   -- Python's round(): halves go to the even second.
-  expect.equality(parser.machine_segments({ { start = 0.5 }, { start = 1.5 }, { start = 2.5 } })[3].time, "00:02")
-  expect.equality(parser.machine_segments({ { start = 3600 } })[1].time, "01:00:00")
+  expect.equality(proof_rules.machine_segments({ { start = 0.5 }, { start = 1.5 }, { start = 2.5 } })[3].time, "00:02")
+  expect.equality(proof_rules.machine_segments({ { start = 3600 } })[1].time, "01:00:00")
 end
 
 -- subs.warn_proof_problems / on_buf_write: reading the files next to the clip.

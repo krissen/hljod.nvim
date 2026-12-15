@@ -3,6 +3,7 @@
 local atomic = require("hljod.atomic")
 local config = require("hljod.config")
 local parser = require("hljod.parser")
+local proof_rules = require("hljod.proof_rules")
 local paths = require("hljod.paths")
 
 local M = {}
@@ -100,7 +101,7 @@ local function machine_segments(session, json_path)
     return cache.segments
   end
   local data = read_json_file(json_path)
-  local segments = data and parser.machine_segments(data) or nil
+  local segments = data and proof_rules.machine_segments(data) or nil
   if segments and #segments == 0 then
     segments = nil
   end
@@ -136,7 +137,7 @@ end
 
 --- Warn about edits that transcript2pandoc.py --proof refuses (never blocks the
 --- save). One message per problem, with the line number and what to do; the rule
---- set lives in parser.save_problems. Lines that unparsed_lines already warns
+--- set lives in proof_rules.save_problems. Lines that unparsed_lines already warns
 --- about are not repeated.
 function M.warn_proof_problems(session, bufnr)
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -151,7 +152,7 @@ function M.warn_proof_problems(session, bufnr)
       segments = sources.json and machine_segments(session, sources.json) or nil,
       corrections = corrections_path and corrections_file(session, corrections_path) or nil,
     }
-    return parser.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), ctx)
+    return proof_rules.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), ctx)
   end)
   if not ok then
     if not session.save_check_failed then
@@ -169,7 +170,7 @@ function M.warn_proof_problems(session, bufnr)
       break
     end
     local where = problem.lnum and ("line " .. problem.lnum) or "the file"
-    notify("hljod: --proof refuses " .. where .. ": " .. parser.save_problem_text(problem), vim.log.levels.WARN)
+    notify("hljod: --proof refuses " .. where .. ": " .. proof_rules.save_problem_text(problem), vim.log.levels.WARN)
   end
 end
 

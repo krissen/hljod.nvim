@@ -3,13 +3,14 @@
 --   nvim --headless --noplugin -u NONE -l scripts/proof_verdict.lua <manifest.json>
 -- The manifest is a JSON list of { name, proof, json?, corrections? } with file
 -- paths; the output is a JSON object name -> list of { lnum?, rule } as
--- parser.save_problems returns them, with the lines unparsed_lines reports at save
+-- proof_rules.save_problems returns them, with the lines unparsed_lines reports at save
 -- kept in so they can be compared (corrections: nil or unreadable means the
 -- rules that need it are skipped, as at save).
 local here = debug.getinfo(1, "S").source:sub(2)
 local root = vim.fn.fnamemodify(here, ":p:h:h")
 package.path = root .. "/lua/?.lua;" .. package.path
 local parser = require("hljod.parser")
+local proof_rules = require("hljod.proof_rules")
 
 local function read_json(path)
   if not path then
@@ -49,10 +50,10 @@ for _, case in ipairs(manifest) do
   end
   local data = read_json(case.json)
   local ctx = {
-    segments = data and parser.machine_segments(data) or nil,
+    segments = data and proof_rules.machine_segments(data) or nil,
     corrections = read_json(case.corrections),
     include_reported = true,
   }
-  out[case.name] = parser.save_problems(lines, ctx)
+  out[case.name] = proof_rules.save_problems(lines, ctx)
 end
 io.stdout:write(vim.json.encode(out) .. "\n")
