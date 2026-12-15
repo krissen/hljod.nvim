@@ -256,7 +256,8 @@ T["every default suffix is reachable without Shift or Option on a Swedish Mac ke
   -- Allowed suffixes on a Swedish Mac keyboard: lowercase a-z, digits,
   -- <Space>, <CR>, and the unshifted punctuation . , - + (plus/minus
   -- are unshifted on Swedish layout; ? needs Shift and [ ] need Option,
-  -- so they are not allowed here).
+  -- so they are not allowed here). The one shifted suffix is N
+  -- (prev_unreviewed), the Vim pair of n.
   local allowed_punct = { ["."] = true, [","] = true, ["-"] = true, ["+"] = true }
   config.setup({})
   local prefix = config.current.keys_prefix
@@ -268,6 +269,7 @@ T["every default suffix is reachable without Shift or Option on a Swedish Mac ke
       or allowed_punct[suffix] == true
       or (suffix:match("^[a-z]$") ~= nil)
       or (suffix:match("^[0-9]$") ~= nil)
+      or (action == "prev_unreviewed" and suffix == "N")
     MiniTest.expect.equality(ok, true, { fail_reason = action .. " suffix " .. suffix .. " needs Shift/Option" })
   end
 end

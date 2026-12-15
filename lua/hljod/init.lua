@@ -104,6 +104,12 @@ local function actions_for(bufnr)
     annotate_display = function()
       annotate.toggle_display(bufnr)
     end,
+    next_unreviewed = function()
+      player.goto_unreviewed(bufnr, 1, vim.v.count1)
+    end,
+    prev_unreviewed = function()
+      player.goto_unreviewed(bufnr, -1, vim.v.count1)
+    end,
     help = function()
       help.open()
     end,
@@ -430,6 +436,25 @@ function M.toggle_follow(bufnr)
   return player.toggle_follow(bufnr or vim.api.nvim_get_current_buf())
 end
 
+--- Jump to the next (direction 1) or previous (-1) unreviewed segment.
+function M.goto_unreviewed(direction, count)
+  return player.goto_unreviewed(vim.api.nvim_get_current_buf(), direction, count or 1)
+end
+
+--- :HljodNextUnreviewed / :HljodPrevUnreviewed [count]. A count is a
+--- positive whole number; anything else is refused with a message.
+local function unreviewed_command(direction, arg)
+  local count = 1
+  if arg ~= "" then
+    count = tonumber(arg)
+    if not count or count < 1 or count ~= math.floor(count) then
+      vim.notify("hljod: count must be a positive whole number", vim.log.levels.WARN, { title = "hljod" })
+      return
+    end
+  end
+  M.goto_unreviewed(direction, count)
+end
+
 local function create_commands()
   vim.api.nvim_create_user_command("HljodStart", function()
     M.start()
@@ -515,6 +540,12 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodHelp", function()
     M.help()
   end, { desc = "Show hljod key help" })
+  vim.api.nvim_create_user_command("HljodNextUnreviewed", function(opts)
+    unreviewed_command(1, opts.args)
+  end, { nargs = "?", desc = "Move to the next unreviewed segment (wraps; optional count)" })
+  vim.api.nvim_create_user_command("HljodPrevUnreviewed", function(opts)
+    unreviewed_command(-1, opts.args)
+  end, { nargs = "?", desc = "Move to the previous unreviewed segment (wraps; optional count)" })
   vim.api.nvim_create_user_command("HljodFollowToggle", function()
     M.toggle_follow()
   end, { desc = "Toggle cursor following the audio" })

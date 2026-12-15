@@ -26,6 +26,8 @@ local ACTIONS = {
   "annotate_edit",
   "annotate_delete",
   "annotate_display",
+  "next_unreviewed",
+  "prev_unreviewed",
   "stop",
   "detach",
   "help",
