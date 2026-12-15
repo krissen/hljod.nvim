@@ -175,6 +175,35 @@ T["unreviewed jump: the winbar share sees the current segments"] = function()
   eq(#session.segments, 9)
 end
 
+T["start after an edit and a reload: the jump and the winbar share agree"] = function()
+  -- Edit with no TextChanged, then the save path (:HljodStart after :e!
+  -- runs write_revised) rewrites the session's table. The share must be
+  -- recomputed from the current buffer, as the jump's own derive is.
+  local stem = fixture_dir .. "/tone"
+  assert(require("hljod.coverage").append(stem .. "_coverage.jsonl", {
+    start = 0,
+    ["end"] = 10,
+    speed = 1.0,
+    mode = "play",
+    created = "2026-12-15T00:00:00Z",
+  }))
+  session.coverage_spans = nil
+  player.rebuild_table(session, bufnr)
+  -- Deleting segment 2 stretches segment 1 to 20 s: no longer listened.
+  vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, {})
+  require("hljod.subs").write_revised(session, bufnr)
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  player.goto_unreviewed(bufnr, 1, 1)
+  local coverage = require("hljod.coverage")
+  local fresh =
+    coverage.derive(parser.parse_lines(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)), session.coverage_spans, {
+      max_speed = require("hljod.config").current.coverage_max_speed,
+      duration = session.duration,
+      last_seconds = require("hljod.config").current.srt_last_seconds,
+    })
+  eq(math.abs(session.coverage_percent - fresh.percent) < 1e-9, true)
+end
+
 T["follow toggle: the cursor goes to the line of the playing time"] = function()
   seek_paused(25)
   session.follow_cursor = false
