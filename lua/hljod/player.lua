@@ -1193,7 +1193,9 @@ local function launch(session, generation, start_generation)
 end
 
 --- Start mpv for the session attached to bufnr. Returns true when a start
---- was initiated (connection completes asynchronously), false on refusal.
+--- was initiated (connection completes asynchronously) or deferred until a
+--- stopped mpv has exited, false on refusal (with a notice), including a
+--- dead session whose mpv is still exiting.
 function M.start(bufnr)
   local session = M.get_session_for_buffer(bufnr) or M.attach_buffer(bufnr)
   if not session then
@@ -1207,6 +1209,12 @@ function M.start(bufnr)
       -- Previous mpv still exiting: start again once it has died
       -- (cleanup_session honours restart_pending).
       session.restart_pending = true
+    elseif session.state == "dead" then
+      -- The socket is gone but the old mpv has not exited yet (crash,
+      -- failed load or connect error before on_exit): nothing can be
+      -- started until it has, and no restart is deferred.
+      notify("hljod: mpv is still shutting down; start again when it has exited", vim.log.levels.WARN)
+      return false
     end
     return true
   end
@@ -1331,7 +1339,11 @@ local function start_for_play(session, bufnr, rerun, cb)
   if not (target and vim.api.nvim_buf_is_valid(target)) then
     return nil
   end
-  M.start(target)
+  if not M.start(target) then
+    -- Refused (a dead mpv still exiting, mpv or the audio missing):
+    -- start has told the user why; the action reports not running.
+    return nil
+  end
   if session.state == "connecting" then
     return "started"
   end
