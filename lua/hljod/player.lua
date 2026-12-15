@@ -211,18 +211,30 @@ function M.buf_state(session, bufnr)
   return nil
 end
 
---- Recompute the listened share from the loaded spans and the segments.
-local function coverage_recompute(session)
+--- The per-segment status of the bound buffer's coverage, derived with
+--- the same inputs for the winbar share and for the jump to unreviewed
+--- segments, so the two cannot disagree. Only closed spans count (the
+--- span being listened to is counted once it closes). nil when no
+--- coverage is loaded.
+local function coverage_derive(session)
   if not session.bufnr or not session.coverage_spans then
-    session.coverage_percent = nil
-    return
+    return nil
   end
   local cfg = config.current
-  local result = coverage.derive(session.segments or {}, session.coverage_spans, {
+  return coverage.derive(session.segments or {}, session.coverage_spans, {
     max_speed = cfg.coverage_max_speed,
     duration = session.duration,
     last_seconds = cfg.srt_last_seconds,
   })
+end
+
+--- Recompute the listened share from the loaded spans and the segments.
+local function coverage_recompute(session)
+  local result = coverage_derive(session)
+  if not result then
+    session.coverage_percent = nil
+    return
+  end
   session.coverage_percent = result.percent
   status.update(session)
 end
@@ -2058,6 +2070,50 @@ end
 
 --- Flip cursor following for a buffer's session. Returns the new state.
 --- Enabling syncs the cursor to the currently heard line immediately.
+--- Move the cursor to the next (direction 1) or previous (-1) segment
+--- that is not yet listened to, `count` unreviewed segments on, wrapping
+--- past either end with a notice. The cursor moves; the player is not
+--- touched. Without a session for the buffer there is no coverage to
+--- read: a notice, no error and no movement. Returns the target line, or
+--- nil when the cursor did not move.
+function M.goto_unreviewed(bufnr, direction, count)
+  local session = M.get_session_for_buffer(bufnr)
+  if not session or session.bufnr ~= bufnr then
+    notify("hljod: no coverage for this buffer (not attached to a recording)", vim.log.levels.WARN)
+    return nil
+  end
+  coverage_load(session)
+  local result = coverage_derive(session)
+  if not result then
+    notify("hljod: no coverage loaded for this buffer", vim.log.levels.WARN)
+    return nil
+  end
+  local win = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_buf(win) ~= bufnr then
+    win = vim.fn.bufwinid(bufnr)
+    if win == -1 then
+      return nil
+    end
+  end
+  local segments = session.segments or {}
+  local lnum = vim.api.nvim_win_get_cursor(win)[1]
+  local current = coverage.segment_at_line(segments, lnum)
+  local target, wrapped = coverage.unreviewed_target(result, current, direction, count)
+  if not target then
+    notify("hljod: every segment is listened to", vim.log.levels.INFO)
+    return nil
+  end
+  local target_lnum = segments[target].lnum
+  vim.api.nvim_win_set_cursor(win, { target_lnum, 0 })
+  if wrapped then
+    notify(
+      direction > 0 and "hljod: search hit BOTTOM, continuing at TOP" or "hljod: search hit TOP, continuing at BOTTOM",
+      vim.log.levels.WARN
+    )
+  end
+  return target_lnum
+end
+
 function M.toggle_follow(bufnr)
   local session = require_session(bufnr)
   if not session then
