@@ -377,6 +377,206 @@ T["an unchanged segment with a speaker change in a clean file passes"] = functio
   expect.equality(found(lines, { segments = machine }), {})
 end
 
+-- Advice: every warning names an action that removes hljod's refusal. Each case
+-- shows the refused input, applies the advised action and shows the warning gone;
+-- scripts/crosscheck-proof.py has the advised variants for hljod itself.
+
+local function all_problems(lines, data, corrections)
+  local out = {}
+  local ctx =
+    { segments = proof_rules.machine_segments(data or raw), corrections = corrections, include_reported = true }
+  for _, problem in ipairs(proof_rules.save_problems(lines, ctx)) do
+    out[#out + 1] = problem.rule .. (problem.lnum and ("@" .. problem.lnum) or "")
+  end
+  return out
+end
+
+T["advice: a joined timestamp is split before it"] = function()
+  local joined = { base[1], base[2] .. " " .. base[3], unpack(base, 4) }
+  expect.equality(all_problems(joined), { "inline_timestamp@2" })
+  expect.equality(all_problems(base), {})
+end
+
+T["advice: a joined speaker label is split before it or removed"] = function()
+  local data = {
+    segments = {
+      { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00", words = { { word = "Hej." }, { word = "Ja." } } },
+    },
+  }
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej. SPEAKER_01: Ja." }, data), { "inline_label@1" })
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja." }, data), {})
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej. Ja." }, data), {})
+end
+
+T["advice: an unknown label is replaced by a speaker, ': ', or named in corrections.json"] = function()
+  local refused = edit(base, 3, "[00:02.84] Anna: Hur länge har du arbetat på skolan i Ängsbacka?")
+  expect.equality(all_problems(refused), { "unknown_label@3" })
+  expect.equality(
+    all_problems(edit(base, 3, "[00:02.84] SPEAKER_01: Hur länge har du arbetat på skolan i Ängsbacka?")),
+    {}
+  )
+  expect.equality(all_problems(edit(base, 3, "[00:02.84] : Hur länge har du arbetat på skolan i Ängsbacka?")), {})
+  expect.equality(all_problems(refused, nil, { speakers = { Anna = "Anna" } }), {})
+end
+
+T["advice: unparsed lines are fixed or removed"] = function()
+  local malformed = edit(base, 3, "[00:02,84] SPEAKER_01: Hur länge har du arbetat på skolan i Ängsbacka?")
+  expect.equality(all_problems(malformed), { "malformed_timestamp@3" })
+  expect.equality(all_problems(base), {})
+  expect.equality(all_problems({ "orphan", unpack(base) }), { "orphan_line@1" })
+  expect.equality(all_problems({ base[1], "SPEAKER_01:", unpack(base, 2) }), { "empty_label@2" })
+end
+
+T["advice: an edited timestamp, missing lines and an empty file are restored"] = function()
+  local edited = edit(base, 5, "[00:10.50] SPEAKER_00: Innan dess var jag vikarie i Kristinehamn.")
+  expect.equality(all_problems(edited), { "unmatched_timestamp@5" })
+  expect.equality(all_problems(base), {})
+  expect.equality(all_problems({ SYNTH_LINES[2], SYNTH_LINES[3] }, SYNTH), { "leading_segment_missing@1" })
+  expect.equality(all_problems(SYNTH_LINES, SYNTH), {})
+  expect.equality(all_problems({ "" }), { "empty_file" })
+end
+
+T["advice: a rewritten merged segment is restored or keeps its timestamp"] = function()
+  expect.equality(all_problems(edit(base, 2, "Helt annat.")), { "merged_segment_without_words@1" })
+  expect.equality(all_problems(base), {})
+  expect.equality(all_problems(edit(base, 2, "[00:01.24] SPEAKER_01: Helt annat.")), {})
+end
+
+T["advice: a mid-sentence speaker change is moved to a sentence start or removed"] = function()
+  local mid = edit(base, 16, {
+    "[00:49.54] SPEAKER_00: Budgeten för nya läromedel var 1,04 miljoner för hela",
+    "SPEAKER_01: skolan. Ja,",
+  })
+  expect.equality(all_problems(mid), { "speaker_change_mid_sentence@17" })
+  expect.equality(
+    all_problems(edit(base, 16, {
+      "[00:49.54] SPEAKER_00: Budgeten för nya läromedel var 1,04 miljoner för hela skolan.",
+      "SPEAKER_01: Ja,",
+    })),
+    {}
+  )
+  local one_sentence = edit(base, 7, {
+    "[00:16.79] SPEAKER_00: Religionskunskap och historia,",
+    "SPEAKER_01: och sen lite filosofi i tre ander.",
+  })
+  expect.equality(all_problems(one_sentence), { "speaker_change_mid_sentence@8" })
+  expect.equality(all_problems(base), {})
+  -- Ending the sentence instead moves the sentence count: that is not the advice.
+  local ended = edit(base, 7, {
+    "[00:16.79] SPEAKER_00: Religionskunskap och historia.",
+    "SPEAKER_01: och sen lite filosofi i tre ander.",
+  })
+  expect.equality(all_problems(ended), { "sentence_count@7" })
+end
+
+T["advice: a changed sentence count is restored by removing the speaker change"] = function()
+  local refused = edit(base, 8, { "[00:20.65] SPEAKER_00: Det finns elever.", "SPEAKER_01: Som väljer det." })
+  expect.equality(all_problems(refused), { "sentence_count@8" })
+  expect.equality(all_problems(base), {})
+end
+
+T["advice: a segment that cannot be named gets its edits restored"] = function()
+  local both = { SYNTH_LINES[1], "[00:05.00] SPEAKER_01: Ja visst!", "[00:05.04] SPEAKER_01: Det stämmer!" }
+  expect.equality(all_problems(both, SYNTH), { "ambiguous_key@2", "ambiguous_key@3" })
+  -- Restoring only the other segment does not help (the key still names both).
+  expect.equality(
+    all_problems({ SYNTH_LINES[1], "[00:05.00] SPEAKER_01: Ja visst!", SYNTH_LINES[3] }, SYNTH),
+    { "ambiguous_key@2" }
+  )
+  expect.equality(
+    all_problems({ SYNTH_LINES[1], "[00:05.00] SPEAKER_01: Ja visst!", SYNTH_LINES[3] }, SYNTH)[1],
+    "ambiguous_key@2"
+  )
+  -- Restoring the changed segment's edits does.
+  expect.equality(all_problems(SYNTH_LINES, SYNTH), {})
+  -- A merged member: restore its timestamp line and text.
+  local merged = { SYNTH_LINES[1], "[00:05.00] SPEAKER_01: Ja visst. Det stämmer." }
+  local member = proof_rules.save_problems(merged, { segments = proof_rules.machine_segments(SYNTH) })[1]
+  expect.equality(member.kind, "merged")
+  expect.equality(proof_rules.save_problem_text(member):find("restore its timestamp line", 1, true) ~= nil, true)
+  local edited = proof_rules.save_problems(both, { segments = proof_rules.machine_segments(SYNTH) })[1]
+  local text = proof_rules.save_problem_text(edited)
+  expect.equality(text:find("restore your edits", 1, true) ~= nil, true)
+  expect.equality(text:find("leave one of the two", 1, true), nil)
+end
+
+T["advice: global and insert rules are moved into the file"] = function()
+  expect.equality(all_problems(base, nil, { global = { a = "b" } }), { "corrections_global_insert" })
+  expect.equality(all_problems(base, nil, {}), {})
+end
+
+T["advice: an ambiguous corrections key is split by decimal keys or its rule removed"] = function()
+  -- 5.04 and 5.4 share MM:SS but have different decimals: one key each works.
+  local data = {
+    segments = {
+      { start = 0, text = "Hej.", speaker = "SPEAKER_00" },
+      { start = 5.04, text = "Ja.", speaker = "SPEAKER_01" },
+      { start = 5.4, text = "Nej.", speaker = "SPEAKER_01" },
+    },
+  }
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.04] SPEAKER_01: Ja.", "[00:05.40] SPEAKER_01: Nej." }
+  local problems = proof_rules.save_problems(
+    lines,
+    { segments = proof_rules.machine_segments(data), corrections = { segments = { ["00:05"] = { note = "x" } } } }
+  )
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].distinct, true)
+  expect.equality(proof_rules.save_problem_text(problems[1]):find("00:05.0, 00:05.4", 1, true) ~= nil, true)
+  expect.equality(
+    all_problems(lines, data, { segments = { ["00:05.0"] = { note = "x" }, ["00:05.4"] = { note = "y" } } }),
+    {}
+  )
+  -- Within the same 0.1 s no key can: the advice is to remove the rule.
+  problems = proof_rules.save_problems(
+    SYNTH_LINES,
+    { segments = proof_rules.machine_segments(SYNTH), corrections = { segments = { ["00:05"] = { note = "x" } } } }
+  )
+  expect.equality(problems[1].distinct, false)
+  expect.equality(proof_rules.save_problem_text(problems[1]):find("remove the rule", 1, true) ~= nil, true)
+  expect.equality(all_problems(SYNTH_LINES, SYNTH, { segments = {} }), {})
+end
+
+T["advice: added text, a speaker change without words or a repeated sentence are removed"] = function()
+  local empty = { segments = { { start = 0, text = "", speaker = "SPEAKER_00" } } }
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hmm." }, empty), { "text_added_to_empty@1" })
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00:" }, empty), {})
+  local plain = { segments = { { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00" } } }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja." }, plain),
+    { "split_without_words@1" }
+  )
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej. Ja." }, plain), {})
+  local words = { { word = "Hej" }, { word = "Ja." } }
+  local counted = { segments = { { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00", words = words } } }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja." }, counted),
+    { "split_word_sentences@1" }
+  )
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej. Ja." }, counted), {})
+  local twice = {
+    segments = {
+      {
+        start = 0,
+        text = "Ja. Nej. Ja.",
+        speaker = "SPEAKER_00",
+        words = { { word = "Ja." }, { word = "Nej." }, { word = "Ja." } },
+      },
+    },
+  }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Ja.", "SPEAKER_01: Nej. Ja." }, twice),
+    { "split_repeated_sentence@1" }
+  )
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Ja. Nej. Ja." }, twice), {})
+end
+
+T["advice: a note under a key that names no segment gets the key corrected or is removed"] = function()
+  local lost = { segments = { ["09:59"] = { note = "oklart" } } }
+  expect.equality(all_problems(base, nil, lost), { "corrections_orphan_note" })
+  expect.equality(all_problems(base, nil, { segments = { ["00:01"] = { note = "oklart" } } }), {})
+  expect.equality(all_problems(base, nil, { segments = {} }), {})
+end
+
 T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",
