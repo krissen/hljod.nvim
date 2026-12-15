@@ -1012,6 +1012,44 @@ T["the label and the text keep their own characters when a Unicode space follows
   expect.equality(problems[1].label, "Bo\194\160Ek")
 end
 
+T["a name in speakers for a label no segment has is refused, and the advice removes it"] = function()
+  local data = { segments = { machine_seg(0, "Hej alla.") } }
+  local names = { speakers = { SPEAKER_00 = "Anna", SPEAKER_02 = "Eva" } }
+  local problems = proof_rules.save_problems(
+    { HEJ },
+    { segments = proof_rules.machine_segments(data), corrections = names }
+  )
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "corrections_unknown_speaker")
+  expect.equality(problems[1].labels, { "SPEAKER_02" })
+  local text = proof_rules.save_problem_text(problems[1])
+  expect.equality(
+    text:find("SPEAKER_02", 1, true) ~= nil and text:find("remove the name from `speakers`", 1, true) ~= nil,
+    true
+  )
+  -- Advice 1: the name removed.
+  expect.equality(all_problems({ HEJ }, data, { speakers = { SPEAKER_00 = "Anna" } }), {})
+  -- Advice 2: a line with that label restored, as a new reply, a speaker change or a label.
+  expect.equality(all_problems({ HEJ, "SPEAKER_02: Mm." }, data, names), {})
+  local two = { segments = { machine_seg(0, "Hej. Alla.") } }
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_02: Alla." }, two, names), {})
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_02: Hej alla." }, data, names), {})
+  -- A label of the transcript counts even when the file left its only segment out by a merge.
+  local merged = { segments = { machine_seg(0, "Hej alla."), machine_seg(5, "Ja visst.", "SPEAKER_01") } }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Hej alla. Ja visst." }, merged, { speakers = { SPEAKER_01 = "Bo" } }),
+    {}
+  )
+  -- The last step: any other problem of the file comes first and hides it.
+  expect.equality(all_problems({ HEJ, "[00:09.00] SPEAKER_00: Okej." }, data, names), { "unmatched_timestamp@2" })
+  -- Several labels are listed together, in order.
+  local both = proof_rules.save_problems({ HEJ }, {
+    segments = proof_rules.machine_segments(data),
+    corrections = { speakers = { SPEAKER_03 = "A", SPEAKER_02 = "B" } },
+  })
+  expect.equality(both[1].labels, { "SPEAKER_02", "SPEAKER_03" })
+end
+
 T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",
@@ -1035,6 +1073,7 @@ T["every rule has wording"] = function()
     "corrections_ambiguous_key",
     "corrections_orphan_note",
     "corrections_orphan_insert_note",
+    "corrections_unknown_speaker",
   }
   for _, rule in ipairs(rules) do
     local text =

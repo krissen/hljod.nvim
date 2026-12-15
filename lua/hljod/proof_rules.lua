@@ -1208,6 +1208,7 @@ function M.save_problems(lines, ctx)
   local found = {}
   local splits = {} -- rows with a speaker change, for the word checks at the end
   local replies = {} -- the new replies of the file, for the notes of the existing inserts
+  local labels = {} -- the speaker labels of the segments the file leaves, for corrections.speakers
   local judged_all = true
 
   -- Speaker labels the conversion accepts: the transcript's and the corrections
@@ -1343,6 +1344,9 @@ function M.save_problems(lines, ctx)
                 for _, reply in ipairs(new_replies) do
                   replies[#replies + 1] = { anchor = group[#group], text = reply.text }
                 end
+                for _, run in ipairs(all_runs) do
+                  labels[run.speaker] = true
+                end
               end
             end
           end
@@ -1434,6 +1438,27 @@ function M.save_problems(lines, ctx)
       if problem then
         found[#found + 1] = problem
       end
+    end
+  end
+
+  -- hljod: apply_corrections, after the inserts: a name in `speakers` for a label that
+  -- no segment has, neither the transcript's nor one the file leaves (a new reply or a
+  -- speaker change counts). It is the last step, so it is reached only when no
+  -- earlier step found anything.
+  if nothing_found() and machine and corrections and type(corrections.speakers) == "table" then
+    local machine_labels = {}
+    for _, seg in ipairs(machine) do
+      machine_labels[seg.speaker] = true
+    end
+    local unknown = {}
+    for label in pairs(corrections.speakers) do
+      if type(label) == "string" and not machine_labels[label] and not labels[label] then
+        unknown[#unknown + 1] = label
+      end
+    end
+    if #unknown > 0 then
+      table.sort(unknown)
+      found[#found + 1] = { rule = "corrections_unknown_speaker", labels = unknown }
     end
   end
 
@@ -1545,6 +1570,10 @@ function M.save_problem_text(problem)
         .. "' with the reply '"
         .. tostring(problem.reply)
         .. "', which the proofreading file no longer has; restore the reply line under that segment, or remove the note",
+      corrections_unknown_speaker = "corrections.json names the speaker label "
+        .. table.concat(problem.labels or {}, ", ")
+        .. " in `speakers`, which no segment has any more (hljod: talaretiketter finns inte i transkriptet);"
+        .. " restore a line with that label, or remove the name from `speakers`",
       corrections_orphan_note = "corrections.json key '"
         .. tostring(problem.key)
         .. "' names no segment but carries a note ("
