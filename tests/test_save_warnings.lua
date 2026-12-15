@@ -958,6 +958,60 @@ T["a long row with a speaker change copies its word list without unpack"] = func
   expect.equality(all_problems({ "[00:00.00] SPEAKER_00: w9000.", "SPEAKER_01: Ja." }, data), {})
 end
 
+-- Python's \s is Unicode: hljod reads a label or a timestamp followed by a no-break space
+-- (or any other Unicode space) as it reads one followed by a space.
+
+T["a Unicode space after a label or a timestamp reads as a space"] = function()
+  local nbsp = "\194\160"
+  -- A: a reply written with a no-break space is a reply, not a third sentence.
+  local data = { segments = { machine_seg(0, "Hej alla. Vad sa du?") } }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00:" .. nbsp .. "Mm." }, data),
+    {}
+  )
+  -- B: the note of an untimed insert is carried to the reply with a no-break space.
+  local note = { after = "00:00", untimed = true, speaker = "SPEAKER_01", text = "Mm.", note = "avlyssnat" }
+  expect.equality(
+    all_problems(
+      { HEJ, "SPEAKER_01:" .. nbsp .. "Mm." },
+      { segments = { machine_seg(0, "Hej alla.") } },
+      { insert = { note } }
+    ),
+    {}
+  )
+  -- C: a cut sentence is still a speaker change that is refused.
+  expect.equality(
+    all_problems(
+      { "[00:00.00] SPEAKER_00: Vi ses", "SPEAKER_01:" .. nbsp .. "Mm." },
+      { segments = { machine_seg(0, "Vi ses sen igen") } }
+    ),
+    { "speaker_change_mid_sentence@2" }
+  )
+  -- Other Unicode spaces, also after the timestamp, and inside the text.
+  expect.equality(
+    all_problems(
+      { "[00:00.00]\227\128\128SPEAKER_00:\227\128\128Hej\226\128\131alla.", "SPEAKER_01:\226\128\137Mm." },
+      { segments = { machine_seg(0, "Hej alla.") } }
+    ),
+    {}
+  )
+  -- An empty label followed by a Unicode space is an empty label line.
+  expect.equality(
+    all_problems({ HEJ, "SPEAKER_01:" .. nbsp }, { segments = { machine_seg(0, "Hej alla.") } }),
+    { "empty_label@2" }
+  )
+end
+
+T["the label and the text keep their own characters when a Unicode space follows the label"] = function()
+  -- An unknown label with a no-break space is reported with the label as written.
+  local problems = proof_rules.save_problems(
+    { "[00:00.00] Bo\194\160Ek:\194\160Hej alla." },
+    { segments = proof_rules.machine_segments({ segments = { machine_seg(0, "Hej alla.") } }) }
+  )
+  expect.equality(problems[1].rule, "unknown_label")
+  expect.equality(problems[1].label, "Bo\194\160Ek")
+end
+
 T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",

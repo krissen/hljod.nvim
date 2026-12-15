@@ -35,6 +35,24 @@ local function py_spaces(text)
   )
 end
 
+-- The same text with every Unicode space written as as many ASCII spaces as it has
+-- bytes, so a Lua pattern ("%s", "%S") sees what Python's \s and \S see and its
+-- positions still index the original line, whose bytes stay as they were.
+local function padded_spaces(text)
+  if not text:find("[\28-\31\194\225\226\227]") then
+    return text
+  end
+  return (
+    text
+      :gsub("\194[\133\160]", "  ")
+      :gsub("\225\154\128", "   ")
+      :gsub("\226\128[\128-\138\168\169\175]", "   ")
+      :gsub("\226\129\159", "   ")
+      :gsub("\227\128\128", "   ")
+      :gsub("[\28-\31]", " ")
+  )
+end
+
 local function py_split(text)
   local words = {}
   for word in py_spaces(text):gmatch("%S+") do
@@ -406,13 +424,23 @@ local function parse_proof(lines, known, strict)
   end
 
   for lnum, raw in ipairs(lines) do
+    -- `line` is what the file says; `flat` is the same bytes with Unicode spaces as
+    -- ASCII ones, for matching only, so the text and the label keep their characters.
     local line = parser.normalize_line(raw)
+    local flat = padded_spaces(line)
     if #py_split(line) > 0 then
-      local minutes, seconds, fraction, rest = line:match("^%[(%d+):(%d+)%.(%d+)%]%s+(.*)$")
+      local minutes, seconds, fraction, at = flat:match("^%[(%d+):(%d+)%.(%d+)%]%s+()")
       if minutes then
         local start = tonumber(minutes) * 60 + tonumber(seconds) + tonumber("0." .. fraction)
-        local label, text = rest:match("^(.-):%s+(.*)$")
-        local empty = rest:match("^(.-):%s*$")
+        local rest = line:sub(at)
+        local flat_rest = flat:sub(at)
+        local colon, text_at = flat_rest:match("^.-():%s+()")
+        local label, text
+        if colon then
+          label, text = rest:sub(1, colon - 1), rest:sub(text_at)
+        end
+        local empty_end = flat_rest:match("^.-():%s*$")
+        local empty = empty_end and rest:sub(1, empty_end - 1)
         local speaker
         local problem
         if label and label == "" then
@@ -435,12 +463,17 @@ local function parse_proof(lines, known, strict)
           segments[#segments + 1] = {
             lnum = lnum,
             start = start,
-            parts = { { lnum = lnum, speaker = speaker, text = (text:gsub("[ \t]+$", "")) } },
+            parts = { { lnum = lnum, speaker = speaker, text = py_strip(text) } },
           }
         end
       else
-        local empty = line:match("^(.-):%s*$")
-        local labelled, rest_text = line:match("^(.-):%s+(.*)$")
+        local empty_end = flat:match("^.-():%s*$")
+        local empty = empty_end and line:sub(1, empty_end - 1)
+        local colon, text_at = flat:match("^.-():%s+()")
+        local labelled, rest_text
+        if colon then
+          labelled, rest_text = line:sub(1, colon - 1), line:sub(text_at)
+        end
         if line:match("^%[%d") then
           broken_line({ lnum = lnum, rule = "malformed_timestamp", category = "malformed" })
         elseif #segments == 0 then
