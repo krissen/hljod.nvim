@@ -22,6 +22,129 @@ T["parse_line without speaker keeps the whole rest as text"] = function()
   MiniTest.expect.equality(segment.text, "just text here")
 end
 
+T["a Unicode space after the timestamp or the label is a space, as in Python's \\s"] = function()
+  local nbsp = "\194\160"
+  local segment = parser.parse_line("[01:23.45]" .. nbsp .. "SPEAKER_00:" .. nbsp .. "hello" .. nbsp .. "world")
+  MiniTest.expect.equality(segment.start, 83.45)
+  MiniTest.expect.equality(segment.speaker, "SPEAKER_00")
+  -- The text keeps its own characters and its column is a byte column of the line.
+  MiniTest.expect.equality(segment.text, "hello" .. nbsp .. "world")
+  MiniTest.expect.equality(segment.text_col0, #("[01:23.45]" .. nbsp .. "SPEAKER_00:" .. nbsp))
+  MiniTest.expect.equality(parser.parse_line("[00:01.00]\227\128\128: x").speaker, "")
+  -- A line of Unicode spaces only is blank.
+  MiniTest.expect.equality(#parser.unparsed_lines({ "[00:01.00] SPEAKER_00: a", nbsp .. nbsp }), 0)
+end
+
+T["a speaker change line and an empty label with a no-break space keep their meaning"] = function()
+  local nbsp = "\194\160"
+  local lines = { "[00:01.00] SPEAKER_00: Hej.", "SPEAKER_01:" .. nbsp .. "Mm.", "SPEAKER_00:" .. nbsp }
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments[1].parts, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_01")
+  MiniTest.expect.equality(segments[1].parts[2].text, "Mm.")
+  MiniTest.expect.equality(segments[1].parts[2].text_col0, #("SPEAKER_01:" .. nbsp))
+  MiniTest.expect.equality(parser.unparsed_lines(lines), { { lnum = 3, category = "empty" } })
+  -- A timestamp followed by a no-break space is a timestamp, not a malformed line.
+  MiniTest.expect.equality(parser.unparsed_lines({ "[00:01.00]" .. nbsp .. "SPEAKER_00: Hej." }), {})
+end
+
+-- Writer and reader go through the same helpers (parser.split_label and friends): the proofreading
+-- lines made from JSON read back as the same speaker and text, whatever Unicode space the text
+-- has, and the untouched file is accepted by the save warnings.
+local proof_rules = require("hljod.proof_rules")
+
+local function unicode_spaces()
+  local set = {
+    "\194\133",
+    "\194\160",
+    "\225\154\128",
+    "\226\128\168",
+    "\226\128\169",
+    "\226\128\175",
+    "\226\129\159",
+    "\227\128\128",
+    "\28",
+    "\29",
+    "\30",
+    "\31",
+  }
+  for last = 128, 138 do
+    set[#set + 1] = "\226\128" .. string.char(last)
+  end
+  return set
+end
+
+-- Python's str.strip(), written out here so that the expectation does not use the helper
+-- under test.
+local function py_strip(text)
+  local spaces = unicode_spaces()
+  spaces[#spaces + 1] = " "
+  local changed = true
+  while changed do
+    changed = false
+    for _, space in ipairs(spaces) do
+      if text:sub(1, #space) == space then
+        text, changed = text:sub(#space + 1), true
+      end
+      if #text >= #space and text:sub(-#space) == space then
+        text, changed = text:sub(1, -#space - 1), true
+      end
+    end
+  end
+  return text
+end
+
+local function generated(texts, speaker)
+  local segments = { { start = 0, text = "Hej alla.", speaker = "SPEAKER_00" } }
+  for index, text in ipairs(texts) do
+    segments[#segments + 1] = { start = index * 5, text = text, speaker = speaker }
+  end
+  return { segments = segments }
+end
+
+T["JSON text with a Unicode space reads back as written by the proofreading lines"] = function()
+  local failures = {}
+  for _, space in ipairs(unicode_spaces()) do
+    local texts = {
+      "Note:" .. space .. "hello", -- after a colon in text that has no label
+      "Note:" .. space .. "hello" .. space, -- and at the end
+      space .. "hello", -- at the start
+      "hello" .. space, -- at the end
+      "hello" .. space .. "world", -- inside
+      "SPEAKER_01:", -- a bare label and colon
+      "Anna:" .. space, -- a name and a colon, then only a space
+      space, -- alone
+    }
+    for _, speaker in ipairs({ "SPEAKER_00", "SPEAKER_01", "", false }) do
+      local data = generated(texts, speaker or nil)
+      local lines = parser.json_to_proof_lines(data)
+      local parsed = parser.parse_lines(lines)
+      local expected = { { speaker = "SPEAKER_00", text = "Hej alla." } }
+      for _, text in ipairs(texts) do
+        local clean = py_strip((text:gsub("%s+", " ")))
+        if clean ~= "" then
+          expected[#expected + 1] = { speaker = speaker or "", text = clean }
+        end
+      end
+      local got = {}
+      for _, segment in ipairs(parsed) do
+        got[#got + 1] = { speaker = segment.speaker, text = segment.text }
+      end
+      if not vim.deep_equal(got, expected) then
+        failures[#failures + 1] =
+          string.format("U+%04X speaker %s reads back differently", vim.fn.char2nr(space), tostring(speaker))
+      end
+      -- The untouched file is accepted.
+      local problems = proof_rules.save_problems(lines, { segments = proof_rules.machine_segments(data) })
+      if #problems > 0 then
+        failures[#failures + 1] =
+          string.format("U+%04X speaker %s warns: %s", vim.fn.char2nr(space), tostring(speaker), problems[1].rule)
+      end
+    end
+  end
+  MiniTest.expect.equality(failures, {})
+end
+
 T["parse_line rejects non-segment lines"] = function()
   MiniTest.expect.equality(parser.parse_line(""), nil)
   MiniTest.expect.equality(parser.parse_line("plain text"), nil)

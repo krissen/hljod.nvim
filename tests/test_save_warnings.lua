@@ -222,11 +222,8 @@ T["without the JSON a word before a colon on a timestamped line is not a speaker
     }),
     { "unknown_label@3" }
   )
-  -- SPEAKER_00-style labels still decide without it.
-  expect.equality(
-    found({ "[00:00.00] SPEAKER_00: Vi pratade om saker och", "SPEAKER_01: det var bra." }, {}),
-    { "speaker_change_mid_sentence@2" }
-  )
+  -- A speaker change is not judged without it: the line may be a new reply.
+  expect.equality(found({ "[00:00.00] SPEAKER_00: Vi pratade om saker och", "SPEAKER_01: det var bra." }, {}), {})
 end
 
 T["an empty file for a nonempty transcript is refused"] = function()
@@ -240,8 +237,8 @@ T["a speaker change must start a sentence"] = function()
     "SPEAKER_01: och sen lite filosofi i tre ander.",
   })
   expect.equality(found(lines, { segments = machine }), { "speaker_change_mid_sentence@8" })
-  -- The label's own line decides, so the rule runs without machine data too.
-  expect.equality(found(lines, {}), { "speaker_change_mid_sentence@8" })
+  -- Without the JSON the line may be a new reply (hljod#21), so nothing is said.
+  expect.equality(found(lines, {}), {})
 end
 
 T["a speaker change at a sentence start is accepted"] = function()
@@ -382,6 +379,12 @@ T["corrections.json with global or insert rules is refused"] = function()
   expect.equality(with_machine(base, nil, { global = { a = "b" } }), { "corrections_global_insert" })
   expect.equality(with_machine(base, nil, { insert = { { text = "Hm." } } }), { "corrections_global_insert" })
   expect.equality(with_machine(base, nil, { global = {}, insert = {} }), {})
+  -- An insert with times is refused; one with "untimed": true is replaced by the file.
+  local timed = { after = "00:00", start = 1, ["end"] = 2, speaker = "SPEAKER_00", text = "Hm." }
+  local untimed = { after = "00:00", untimed = true, speaker = "SPEAKER_00", text = "Hm." }
+  expect.equality(with_machine(base, nil, { insert = { timed } }), { "corrections_global_insert" })
+  expect.equality(with_machine(base, nil, { insert = { untimed, timed } }), { "corrections_global_insert" })
+  expect.equality(with_machine(base, nil, { insert = { untimed } }), {})
 end
 
 T["a corrections key that names two segments is refused, one that names one is not"] = function()
@@ -621,6 +624,432 @@ T["advice: a note under a key that names no segment gets the key corrected or is
   expect.equality(all_problems(base, nil, { segments = {} }), {})
 end
 
+-- New replies (hljod#21, krissen/hljod@99b2589): a line without a timestamp and with a
+-- speaker label is a reply the machine missed when the text above it already has all of
+-- the machine's words, and otherwise a speaker change. The cases mirror
+-- scripts/crosscheck-proof.py (reply_cases), which records them for hljod itself.
+
+local function machine_seg(start, text, speaker)
+  local words = {}
+  for word in text:gmatch("%S+") do
+    words[#words + 1] = { word = word }
+  end
+  return { start = start, ["end"] = start + 1, text = text, speaker = speaker or "SPEAKER_00", words = words }
+end
+
+local HEJ = "[00:00.00] SPEAKER_00: Hej alla."
+local VAD = "[00:05.00] SPEAKER_00: Vad sa du?"
+local TWO = { segments = { machine_seg(0, "Hej alla."), machine_seg(5, "Vad sa du?") } }
+local CLOSE = {
+  segments = {
+    machine_seg(0, "Hej alla."),
+    machine_seg(5, "Ja visst.", "SPEAKER_01"),
+    machine_seg(5.04, "Det stämmer.", "SPEAKER_01"),
+  },
+}
+
+local function one_row(text, lines)
+  return all_problems(lines, { segments = { machine_seg(0, text) } })
+end
+
+T["a new reply under a row is accepted"] = function()
+  expect.equality(all_problems({ HEJ, "SPEAKER_01: Mm.", VAD }, TWO), {})
+  -- The text above may end in the middle of a sentence when it has all the machine's words.
+  expect.equality(
+    one_row(
+      "Det är nog så, men jag vet inte",
+      { "[00:00.00] SPEAKER_00: Det är nog så, men jag vet inte", "SPEAKER_01: Okej." }
+    ),
+    {}
+  )
+  -- Words are compared without case and punctuation.
+  expect.equality(one_row("Hej, alla!", { "[00:00.00] SPEAKER_00: hej alla", "SPEAKER_01: Mm." }), {})
+end
+
+T["a repeated last word that was cut down does not make the reply a speaker change"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Jag tror det", "SPEAKER_01: Mm." }
+  expect.equality(one_row("Jag tror det det", lines), {})
+  expect.equality(one_row("Jag tror det men", lines), { "speaker_change_mid_sentence@2" })
+end
+
+T["cut words are named, and leaving them in lets the line through as a new reply"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Vi sågs sen", "SPEAKER_01: Ja." }
+  local data = { segments = { machine_seg(0, "Vi sågs sen igår på torget.") } }
+  local problems = proof_rules.save_problems(lines, { segments = proof_rules.machine_segments(data) })
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "speaker_change_mid_sentence")
+  expect.equality(problems[1].hint, { lnum = 2, words = { "igår", "på", "torget" } })
+  local text = proof_rules.save_problem_text(problems[1])
+  expect.equality(text:find("igår på torget", 1, true) ~= nil, true)
+  expect.equality(
+    text:find("leave those words in the text above it and it passes as a new reply", 1, true) ~= nil,
+    true
+  )
+  -- The advice: the words stay above the line.
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Vi sågs sen igår på torget.", "SPEAKER_01: Ja." }, data),
+    {}
+  )
+  -- The old advice still holds: the label at a sentence start, or the speaker change removed.
+  local sentences = { segments = { machine_seg(0, "Vi sågs. Sen igår på torget.") } }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Vi sågs sen", "SPEAKER_01: Ja." }, sentences)[1],
+    "speaker_change_mid_sentence@2"
+  )
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Vi sågs. Sen igår på torget." }, sentences), {})
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Vi sågs.", "SPEAKER_01: Sen igår på torget." }, sentences),
+    {}
+  )
+end
+
+T["a reply whose words were taken away above is not new"] = function()
+  local data = { segments = { machine_seg(0, "Ja nej. Det är bra") } }
+  local lines = { "[00:00.00] SPEAKER_00: Det är bra", "SPEAKER_01: Ja nej." }
+  local problems = proof_rules.save_problems(lines, { segments = proof_rules.machine_segments(data) })
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "speaker_change_mid_sentence")
+  expect.equality(problems[1].hint, { lnum = 2, words = { "ja", "nej" } })
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Ja nej. Det är bra", "SPEAKER_01: Ja nej." }, data), {})
+end
+
+T["the hint is added to every refusal of the row"] = function()
+  -- Cut words and a changed sentence count: the row is refused for the count, with the hint.
+  local data = { segments = { machine_seg(0, "Vi sågs. Sen igår på torget.") } }
+  local lines = { "[00:00.00] SPEAKER_00: Vi sågs.", "SPEAKER_01: Ja. Nej." }
+  local problems = proof_rules.save_problems(lines, { segments = proof_rules.machine_segments(data) })
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "sentence_count")
+  expect.equality(problems[1].hint.words, { "sen", "igår", "på", "torget" })
+  expect.equality(proof_rules.save_problem_text(problems[1]):find("sen igår på torget", 1, true) ~= nil, true)
+end
+
+T["a reply in the middle of a row changes its sentence count"] = function()
+  local data = { segments = { machine_seg(0, "Hej alla. Vad sa du?") } }
+  local lines = { HEJ, "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?" }
+  expect.equality(all_problems(lines, data), { "sentence_count@1" })
+end
+
+T["several replies in a row, after a merged segment and after a rewrite are accepted"] = function()
+  expect.equality(all_problems({ HEJ, "SPEAKER_01: Mm.", "SPEAKER_00: Ja.", "SPEAKER_01: Okej.", VAD }, TWO), {})
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "SPEAKER_01: Mm." }, TWO), {})
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hejsan alla.", "SPEAKER_01: Mm.", VAD }, TWO), {})
+end
+
+T["a reply needs a key for the last segment of its row"] = function()
+  local lines = { HEJ, "[00:05.00] SPEAKER_01: Ja visst.", "SPEAKER_00: Mm.", "[00:05.04] SPEAKER_01: Det stämmer." }
+  local problems = proof_rules.save_problems(lines, { segments = proof_rules.machine_segments(CLOSE) })
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "ambiguous_key")
+  expect.equality(problems[1].kind, "insert")
+  expect.equality(problems[1].lnum, 2)
+  local text = proof_rules.save_problem_text(problems[1])
+  expect.equality(text:find("remove the new reply", 1, true) ~= nil, true)
+  -- The advice: the reply removed.
+  expect.equality(
+    all_problems({ HEJ, "[00:05.00] SPEAKER_01: Ja visst.", "[00:05.04] SPEAKER_01: Det stämmer." }, CLOSE),
+    {}
+  )
+  -- The last segment of a merged row counts, even when it gets no other rule.
+  local merged = { HEJ, "[00:05.00] SPEAKER_01: Ja visst. Det stämmer.", "SPEAKER_00: Mm." }
+  expect.equality(all_problems(merged, CLOSE), { "ambiguous_key@2" })
+  -- A reply after a segment with a key of its own is fine.
+  expect.equality(
+    all_problems(
+      { HEJ, "SPEAKER_00: Mm.", "[00:05.00] SPEAKER_01: Ja visst.", "[00:05.04] SPEAKER_01: Det stämmer." },
+      CLOSE
+    ),
+    {}
+  )
+end
+
+T["words are compared as Python's \\w and casefold() do"] = function()
+  local bare = proof_rules.bare_words
+  -- Expected values are what hljod's _bare_words gives (scripts/crosscheck-proof.py --chars
+  -- compares every code point).
+  expect.equality(bare("Åsa ÅSA åsa"), { "åsa", "åsa", "åsa" })
+  expect.equality(bare("Straße STRASSE"), { "strasse", "strasse" })
+  expect.equality(bare("a\204\138sa Åsa"), { "asa", "åsa" })
+  expect.equality(bare("x_y x-y"), { "x_y", "xy" })
+  expect.equality(bare("”ja” – …"), { "ja", "–", "…" })
+  expect.equality(bare("1,04 ²"), { "104", "²" })
+  expect.equality(bare("İstanbul ΑΣ ς Ж"), { "i\204\135stanbul", "ασ", "σ", "ж" })
+  expect.equality(bare("ﬁsk ǅ"), { "fisk", "ǆ" })
+  expect.equality(bare("\194\173 ***"), { "\194\173", "***" })
+  -- The words of a text are split like Python's str.split().
+  expect.equality(bare("a\194\160b  c"), { "a", "b", "c" })
+end
+
+T["Swedish capitals and ß fold as casefold does when the repeated word is compared"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Vi vet STRASSE", "SPEAKER_01: Mm." }
+  expect.equality(one_row("Vi vet Straße Straße", lines), {})
+  -- A decomposed å is another word: its ring is a combining mark, which \w does not keep.
+  expect.equality(
+    one_row("Vi vet Åsa Åsa", { "[00:00.00] SPEAKER_00: Vi vet A\204\138sa", "SPEAKER_01: Mm." }),
+    { "speaker_change_mid_sentence@2" }
+  )
+  expect.equality(
+    one_row(
+      "x_y \226\128\147 x_y x_y",
+      { "[00:00.00] SPEAKER_00: \226\128\156x_y\226\128\157 \226\128\147 x_y", "SPEAKER_01: Mm." }
+    ),
+    {}
+  )
+end
+
+T["every problem of the file is listed in one run"] = function()
+  local data = {
+    segments = {
+      machine_seg(0, "Hej alla."),
+      machine_seg(5, "Ja visst. Och så vidare", "SPEAKER_01"),
+      machine_seg(9, "Vad sa du? Nej. Vad"),
+      machine_seg(12, "Okej."),
+    },
+  }
+  local lines = {
+    "[00:00.00] Anna: Hej alla.",
+    "[00:05.00] SPEAKER_01: Ja visst. Och så vidare",
+    "SPEAKER_00: Mm.",
+    "[00:09.00] SPEAKER_00: Vad sa du",
+    "SPEAKER_01: Nej.",
+    "[00:12.00] SPEAKER_00: Okej.",
+    "[00:30.00] SPEAKER_00: Tid utan segment.",
+  }
+  expect.equality(
+    all_problems(lines, data),
+    { "unknown_label@1", "speaker_change_mid_sentence@5", "unmatched_timestamp@7" }
+  )
+end
+
+T["rows hljod does not judge are not judged here"] = function()
+  local data = { segments = { machine_seg(0, "Hej alla."), machine_seg(5, "Vad sa du?"), machine_seg(9, "Okej.") } }
+  -- The file starts with a line that cannot be read: it has no first segment and no time
+  -- offset, so nothing else is judged.
+  expect.equality(
+    all_problems({ "[00:00,00] SPEAKER_00: Hej alla.", "[00:05.00] SPEAKER_00: Vad sa", "SPEAKER_01: du?" }, data),
+    { "malformed_timestamp@1" }
+  )
+  -- A timestamped first line with an unknown label is a segment: the other rows are judged.
+  local second =
+    { "[00:00.00] Anna: Hej alla.", "[00:05.00] SPEAKER_00: Vad sa", "SPEAKER_01: du?", "[00:09.00] SPEAKER_00: Okej." }
+  expect.equality(all_problems(second, data), { "unknown_label@1", "speaker_change_mid_sentence@3" })
+  -- A row with a line that cannot be read is not judged, the others are.
+  expect.equality(
+    all_problems({
+      "[00:00.00] SPEAKER_00: Hej alla. [00:01.00] igen",
+      "[00:05.00] SPEAKER_00: Vad sa",
+      "SPEAKER_01: du?",
+      "[00:09.00] SPEAKER_00: Okej.",
+    }, data),
+    { "inline_timestamp@1", "speaker_change_mid_sentence@3" }
+  )
+  -- The row right above a line that matched nothing seems to have taken in its segment.
+  local lines = {
+    "[00:00.00] SPEAKER_00: Hej",
+    "SPEAKER_01: Mm",
+    "[00:05.00] SPEAKER_00: Vad sa",
+    "SPEAKER_01: du?",
+    "[00:09.50] SPEAKER_00: Okej.",
+  }
+  expect.equality(
+    all_problems(
+      lines,
+      { segments = { machine_seg(0, "Hej alla."), machine_seg(5, "Vad sa du?"), machine_seg(9, "Okej.") } }
+    ),
+    { "speaker_change_mid_sentence@2", "unmatched_timestamp@5" }
+  )
+end
+
+T["a speaker change is not judged without the JSON, since the line may be a new reply"] = function()
+  expect.equality(found({ "[00:00.00] SPEAKER_00: Vi sågs sen", "SPEAKER_01: Ja." }, {}), {})
+end
+
+T["a note on an untimed insert whose reply is gone is refused"] = function()
+  local note = { after = "00:00", untimed = true, speaker = "SPEAKER_01", text = "Mm.", note = "avlyssnat" }
+  local bare_note = { after = "00:00", untimed = true, speaker = "SPEAKER_01", text = "Mm." }
+  local with_reply = { HEJ, "SPEAKER_01: Mm.", VAD }
+  local without = { HEJ, VAD }
+  local problems = proof_rules.save_problems(
+    without,
+    { segments = proof_rules.machine_segments(TWO), corrections = { insert = { note } } }
+  )
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "corrections_orphan_insert_note")
+  local text = proof_rules.save_problem_text(problems[1])
+  expect.equality(text:find("avlyssnat", 1, true) ~= nil and text:find("'00:00'", 1, true) ~= nil, true)
+  -- The advice: restore the reply under the segment, or remove the note.
+  expect.equality(all_problems(with_reply, TWO, { insert = { note } }), {})
+  expect.equality(all_problems(without, TWO, { insert = { bare_note } }), {})
+  expect.equality(all_problems(without, TWO, {}), {})
+  -- The same text after another segment does not take the note, and another reply there does not either.
+  expect.equality(
+    all_problems({ HEJ, "SPEAKER_01: Okej.", VAD }, TWO, { insert = { note } }),
+    { "corrections_orphan_insert_note" }
+  )
+  expect.equality(
+    all_problems({ HEJ, VAD, "SPEAKER_01: Mm." }, TWO, { insert = { note } }),
+    { "corrections_orphan_insert_note" }
+  )
+  -- Two replies with the same text are taken in order, each by one note.
+  local twice = { insert = { note, note } }
+  expect.equality(all_problems({ HEJ, "SPEAKER_01: Mm.", "SPEAKER_00: Mm.", VAD }, TWO, twice), {})
+  expect.equality(all_problems(with_reply, TWO, twice), { "corrections_orphan_insert_note" })
+  -- Notes are carried only when nothing else is wrong with the file.
+  expect.equality(
+    all_problems({ HEJ, "[00:05.50] SPEAKER_00: Vad sa du?" }, TWO, { insert = { note } }),
+    { "unmatched_timestamp@2" }
+  )
+end
+
+T["advice: an insert with times is removed, an untimed one may stay"] = function()
+  local timed = { after = "00:00", start = 1, ["end"] = 2, speaker = "SPEAKER_00", text = "Hm." }
+  local untimed = { after = "00:00", untimed = true, speaker = "SPEAKER_00", text = "Hm." }
+  local problems = proof_rules.save_problems(base, { segments = machine, corrections = { insert = { timed } } })
+  expect.equality(problems[1].rule, "corrections_global_insert")
+  local text = proof_rules.save_problem_text(problems[1])
+  expect.equality(text:find("untimed", 1, true) ~= nil, true)
+  expect.equality(all_problems(base, nil, { insert = {} }), {})
+  expect.equality(all_problems(base, nil, { insert = { untimed } }), {})
+end
+
+T["a row too long to judge is not judged, and the checks that wait for it wait"] = function()
+  -- 700 machine segments of ten words joined into one row by removed timestamps; the
+  -- second member loses all its words, which would be refused for a short row.
+  local function file(count)
+    local segments, lines = {}, {}
+    for index = 1, count do
+      local words = {}
+      for word = 1, 10 do
+        words[word] = "w" .. index .. "x" .. word
+      end
+      local text = table.concat(words, " ") .. "."
+      segments[index] = machine_seg(index * 5, text)
+      local shown = index == 2 and "helt annat" or text
+      lines[index] = index == 1 and (string.format("[00:05.00] SPEAKER_00: %s", shown)) or shown
+    end
+    return lines, { segments = segments }
+  end
+  local lines, data = file(30)
+  expect.equality(all_problems(lines, data), { "merged_segment_without_words@1" })
+  lines, data = file(700)
+  expect.equality(all_problems(lines, data), {})
+  -- An orphan note would be reported for a short file, and waits when a row was not judged.
+  local corrections = { segments = { ["09:59"] = { note = "oklart" } } }
+  expect.equality(all_problems(base, nil, corrections), { "corrections_orphan_note" })
+  local long_lines, long_data = file(700)
+  long_lines[2] = "w2x1 w2x2 w2x3 w2x4 w2x5 w2x6 w2x7 w2x8 w2x9 w2x10."
+  expect.equality(all_problems(long_lines, long_data, corrections), {})
+end
+
+T["a long row with a speaker change copies its word list without unpack"] = function()
+  local words, tokens = {}, {}
+  for index = 1, 9000 do
+    words[index] = "w" .. index
+    tokens[index] = { word = "w" .. index }
+  end
+  words[9000] = "w9000."
+  tokens[9000] = { word = "w9000." }
+  local data = {
+    segments = {
+      { start = 0, text = table.concat(words, " "), speaker = "SPEAKER_00", words = tokens },
+      machine_seg(5, "Ja."),
+    },
+  }
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: w9000.", "SPEAKER_01: Ja." }, data), {})
+end
+
+-- Python's \s is Unicode: hljod reads a label or a timestamp followed by a no-break space
+-- (or any other Unicode space) as it reads one followed by a space.
+
+T["a Unicode space after a label or a timestamp reads as a space"] = function()
+  local nbsp = "\194\160"
+  -- A: a reply written with a no-break space is a reply, not a third sentence.
+  local data = { segments = { machine_seg(0, "Hej alla. Vad sa du?") } }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00:" .. nbsp .. "Mm." }, data),
+    {}
+  )
+  -- B: the note of an untimed insert is carried to the reply with a no-break space.
+  local note = { after = "00:00", untimed = true, speaker = "SPEAKER_01", text = "Mm.", note = "avlyssnat" }
+  expect.equality(
+    all_problems(
+      { HEJ, "SPEAKER_01:" .. nbsp .. "Mm." },
+      { segments = { machine_seg(0, "Hej alla.") } },
+      { insert = { note } }
+    ),
+    {}
+  )
+  -- C: a cut sentence is still a speaker change that is refused.
+  expect.equality(
+    all_problems(
+      { "[00:00.00] SPEAKER_00: Vi ses", "SPEAKER_01:" .. nbsp .. "Mm." },
+      { segments = { machine_seg(0, "Vi ses sen igen") } }
+    ),
+    { "speaker_change_mid_sentence@2" }
+  )
+  -- Other Unicode spaces, also after the timestamp, and inside the text.
+  expect.equality(
+    all_problems(
+      { "[00:00.00]\227\128\128SPEAKER_00:\227\128\128Hej\226\128\131alla.", "SPEAKER_01:\226\128\137Mm." },
+      { segments = { machine_seg(0, "Hej alla.") } }
+    ),
+    {}
+  )
+  -- An empty label followed by a Unicode space is an empty label line.
+  expect.equality(
+    all_problems({ HEJ, "SPEAKER_01:" .. nbsp }, { segments = { machine_seg(0, "Hej alla.") } }),
+    { "empty_label@2" }
+  )
+end
+
+T["the label and the text keep their own characters when a Unicode space follows the label"] = function()
+  -- An unknown label with a no-break space is reported with the label as written.
+  local problems = proof_rules.save_problems(
+    { "[00:00.00] Bo\194\160Ek:\194\160Hej alla." },
+    { segments = proof_rules.machine_segments({ segments = { machine_seg(0, "Hej alla.") } }) }
+  )
+  expect.equality(problems[1].rule, "unknown_label")
+  expect.equality(problems[1].label, "Bo\194\160Ek")
+end
+
+T["a name in speakers for a label no segment has is refused, and the advice removes it"] = function()
+  local data = { segments = { machine_seg(0, "Hej alla.") } }
+  local names = { speakers = { SPEAKER_00 = "Anna", SPEAKER_02 = "Eva" } }
+  local problems = proof_rules.save_problems(
+    { HEJ },
+    { segments = proof_rules.machine_segments(data), corrections = names }
+  )
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "corrections_unknown_speaker")
+  expect.equality(problems[1].labels, { "SPEAKER_02" })
+  local text = proof_rules.save_problem_text(problems[1])
+  expect.equality(
+    text:find("SPEAKER_02", 1, true) ~= nil and text:find("remove the name from `speakers`", 1, true) ~= nil,
+    true
+  )
+  -- Advice 1: the name removed.
+  expect.equality(all_problems({ HEJ }, data, { speakers = { SPEAKER_00 = "Anna" } }), {})
+  -- Advice 2: a line with that label restored, as a new reply, a speaker change or a label.
+  expect.equality(all_problems({ HEJ, "SPEAKER_02: Mm." }, data, names), {})
+  local two = { segments = { machine_seg(0, "Hej. Alla.") } }
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_02: Alla." }, two, names), {})
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_02: Hej alla." }, data, names), {})
+  -- A label of the transcript counts even when the file left its only segment out by a merge.
+  local merged = { segments = { machine_seg(0, "Hej alla."), machine_seg(5, "Ja visst.", "SPEAKER_01") } }
+  expect.equality(
+    all_problems({ "[00:00.00] SPEAKER_00: Hej alla. Ja visst." }, merged, { speakers = { SPEAKER_01 = "Bo" } }),
+    {}
+  )
+  -- The last step: any other problem of the file comes first and hides it.
+  expect.equality(all_problems({ HEJ, "[00:09.00] SPEAKER_00: Okej." }, data, names), { "unmatched_timestamp@2" })
+  -- Several labels are listed together, in order.
+  local both = proof_rules.save_problems({ HEJ }, {
+    segments = proof_rules.machine_segments(data),
+    corrections = { speakers = { SPEAKER_03 = "A", SPEAKER_02 = "B" } },
+  })
+  expect.equality(both[1].labels, { "SPEAKER_02", "SPEAKER_03" })
+end
+
 T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",
@@ -643,6 +1072,8 @@ T["every rule has wording"] = function()
     "corrections_global_insert",
     "corrections_ambiguous_key",
     "corrections_orphan_note",
+    "corrections_orphan_insert_note",
+    "corrections_unknown_speaker",
   }
   for _, rule in ipairs(rules) do
     local text =
@@ -698,10 +1129,11 @@ T["the save check warns once per problem with the line number"] = function()
   local messages = capture_notify(function()
     subs.warn_proof_problems({}, bufnr)
   end)
-  -- The unknown label stops the parse before the timestamps are matched.
-  expect.equality(#messages, 1)
+  -- hljod lists the unknown label and the timestamp that matches nothing together.
+  expect.equality(#messages, 2)
   expect.equality(messages[1]:find("line 3", 1, true) ~= nil, true)
   expect.equality(messages[1]:find("Anna", 1, true) ~= nil, true)
+  expect.equality(messages[2]:find("line 5", 1, true) ~= nil, true)
   vim.cmd("bwipeout! " .. bufnr)
 end
 

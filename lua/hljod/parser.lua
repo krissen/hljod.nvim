@@ -23,6 +23,72 @@ function M.normalize_line(line)
   return (line:gsub("\r+$", ""))
 end
 
+--- The line with every Unicode space (no-break, em, ideographic ... and the control
+--- characters 0x1c-0x1f, all of them spaces to Python's \s, which hljod's conversion
+--- reads the file with) written as as many ASCII spaces as it has bytes. A Lua pattern
+--- with "%s" then sees what the conversion sees, and its positions index the original.
+function M.flat_spaces(line)
+  if not line:find("[\28-\31\194\225\226\227]") then
+    return line
+  end
+  return (
+    line
+      :gsub("\194[\133\160]", "  ")
+      :gsub("\225\154\128", "   ")
+      :gsub("\226\128[\128-\138\168\169\175]", "   ")
+      :gsub("\226\129\159", "   ")
+      :gsub("\227\128\128", "   ")
+      :gsub("[\28-\31]", " ")
+  )
+end
+
+--- The line syntax in one place, on the line as the file has it: the reader (parse_line,
+--- parse_lines, unparsed_lines, proof_rules) and the writer (proof_line, below) all go
+--- through these, so what one writes the other reads back the same. Each works on
+--- flat_spaces(text) and cuts its parts from the original text, so Unicode spaces count
+--- as spaces for the syntax and the text keeps its own characters. They return nil when
+--- the text does not have the syntax. Positions are 1-based byte positions.
+
+--- "[mm:ss.cc]" followed by a space: minutes, seconds, fraction (strings) and the rest of
+--- the line after the spaces.
+function M.split_timestamp(line)
+  local minutes, seconds, fraction, at = M.flat_spaces(line):match("^%[(%d+):(%d+)%.(%d+)%]%s+()")
+  if minutes then
+    return minutes, seconds, fraction, line:sub(at), at
+  end
+  return nil
+end
+
+--- "label: text" (the first colon followed by a space): label, text and the position of
+--- the text. The label may be empty and the text may be empty.
+function M.split_label(text)
+  local colon, at = M.flat_spaces(text):match("^.-():%s+()")
+  if colon then
+    return text:sub(1, colon - 1), text:sub(at), at
+  end
+  return nil
+end
+
+--- "label:" with nothing after the colon but spaces: the label.
+function M.empty_label(text)
+  local colon = M.flat_spaces(text):match("^.-():%s*$")
+  if colon then
+    return text:sub(1, colon - 1)
+  end
+  return nil
+end
+
+--- The text without the spaces at its ends (Python's str.strip()).
+function M.strip(text)
+  text = tostring(text)
+  local flat = M.flat_spaces(text)
+  local first = flat:match("^%s*()")
+  if first > #flat then
+    return ""
+  end
+  return text:sub(first, flat:match("()%s*$") - 1)
+end
+
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
 --- text_col0 is the 0-based byte column where the text part starts.
 function M.parse_line(line)
@@ -30,23 +96,27 @@ function M.parse_line(line)
     return nil
   end
   line = M.normalize_line(line)
-  local minutes, seconds, fraction, rest = line:match("^%[(%d+):(%d+)%.(%d+)%]%s+(.*)$")
+  local minutes, seconds, fraction, rest, at = M.split_timestamp(line)
   if not minutes then
     return nil
   end
-  local speaker, text = rest:match("^(.-):%s+(.*)$")
-  if not speaker then
+  local speaker, text, text_at = M.split_label(rest)
+  local col = at - 1
+  if speaker then
+    col = col + text_at - 1
+  else
     speaker = ""
     text = rest
   end
   -- Trailing whitespace is not syntax; strip it from the parsed reply.
-  text = text:gsub("[ \t]+$", "")
+  local kept = M.strip(text)
   local start = tonumber(minutes) * 60 + tonumber(seconds) + tonumber("0." .. fraction)
+  -- Leading spaces are the separator's (the label's colon takes all of them).
   return {
     start = start,
     speaker = speaker,
-    text = text,
-    text_col0 = #line - #text,
+    text = kept,
+    text_col0 = col,
   }
 end
 
@@ -62,15 +132,15 @@ local function known_speakers(lines)
 end
 
 local function speaker_label_of(line, known)
-  local label, text = line:match("^(.-):%s+(.+)$")
-  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
+  local label, text = M.split_label(line)
+  if label and text ~= "" and (known[label] or label:match("^SPEAKER_%d+$")) then
     return label, text
   end
   return nil
 end
 
 local function empty_speaker_label(line, known)
-  local label = line:match("^(.-):%s*$")
+  local label = M.empty_label(line)
   if label and (known[label] or label:match("^SPEAKER_%d+$")) then
     return label
   end
@@ -99,7 +169,7 @@ function M.parse_lines(lines)
       }
       segments[#segments + 1] = segment
       current = segment
-    elseif current and line:match("%S") then
+    elseif current and M.flat_spaces(line):match("%S") then
       local speaker, text = speaker_label_of(line, known)
       if speaker then
         current.parts[#current.parts + 1] = {
@@ -133,7 +203,9 @@ function M.unparsed_lines(lines)
   for i, line in ipairs(lines) do
     if M.parse_line(line) then
       seen_segment = true
-    elseif line:match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known)) then
+    elseif
+      M.flat_spaces(line):match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known))
+    then
       local category = "orphan"
       if line:match("^%[%d") then
         category = "malformed"
@@ -290,12 +362,15 @@ end
 --- line parses back to speaker "" and the full text, but only when guard_colon
 --- is set: JSON text is unambiguous, srt cue text is taken as written ("Anna: hi"
 --- is a named speaker there, as in older proofreading files).
-local function proof_line(start_cs, speaker, text, guard_colon)
+local function proof_line(start_cs, speaker, text, guard_colon, labels)
   local stamp = format_proof_stamp(start_cs)
   if speaker and speaker ~= "" then
     return stamp .. " " .. speaker .. ": " .. text
   end
-  if guard_colon and text:match("^(.-):%s") then
+  -- The reader's own split decides (a Unicode space after the colon counts), and so does
+  -- a text that is only a speaker's label and a colon.
+  local empty = M.empty_label(text)
+  if guard_colon and (M.split_label(text) or (empty and (labels[empty] or empty:match("^SPEAKER_%d+$")))) then
     return stamp .. " : " .. text
   end
   return stamp .. " " .. text
@@ -350,7 +425,7 @@ function M.srt_to_proof_lines(srt_text)
           end
           -- The proofreading files stamp the raw float times rounded to cs,
           -- so this aligns overlay reference lines with the buffer.
-          lines[#lines + 1] = proof_line(block_start_cs, nil, text, false)
+          lines[#lines + 1] = proof_line(block_start_cs, nil, text, false, {})
         end
       end
     end
@@ -358,9 +433,7 @@ function M.srt_to_proof_lines(srt_text)
   return lines
 end
 
-local function trim(text)
-  return (tostring(text):gsub("^%s+", ""):gsub("%s+$", ""))
-end
+local trim = M.strip
 
 --- Speaker of a WhisperX segment: its own label, otherwise the speaker of
 --- its words when they all agree, otherwise nil (the line then carries no
@@ -394,6 +467,15 @@ function M.json_to_proof_lines(data)
   if type(segments) ~= "table" then
     return lines
   end
+  local labels = {}
+  for _, segment in ipairs(segments) do
+    if type(segment) == "table" then
+      local speaker = segment_speaker(segment)
+      if speaker then
+        labels[speaker] = true
+      end
+    end
+  end
   for _, segment in ipairs(segments) do
     if
       type(segment) == "table"
@@ -408,7 +490,7 @@ function M.json_to_proof_lines(data)
         -- Round the start once, straight to centiseconds: rounding to ms
         -- first can move a sub-millisecond start (1.2346) up a centisecond.
         local start_cs = math.floor(segment.start * 100 + 0.5)
-        lines[#lines + 1] = proof_line(start_cs, segment_speaker(segment), text, true)
+        lines[#lines + 1] = proof_line(start_cs, segment_speaker(segment), text, true, labels)
       end
     end
   end
