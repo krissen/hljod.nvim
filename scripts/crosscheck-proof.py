@@ -400,6 +400,121 @@ def builtin_cases():
             set(),
         ),
         (
+            "advice: a rewritten merged segment keeps its timestamp",
+            edit(base, 2, "[00:01.24] SPEAKER_01: Helt annat."),
+            raw,
+            None,
+            set(),
+        ),
+        (
+            "speaker change inside a sentence of a segment with two",
+            edit(
+                base,
+                16,
+                [
+                    "[00:49.54] SPEAKER_00: Budgeten för nya läromedel var 1,04 miljoner för hela",
+                    "SPEAKER_01: skolan. Ja,",
+                ],
+            ),
+            raw,
+            None,
+            {"speaker_change_mid_sentence"},
+        ),
+        (
+            "ending the sentence before a speaker change moves the sentence count",
+            edit(
+                base,
+                7,
+                [
+                    "[00:16.79] SPEAKER_00: Religionskunskap och historia.",
+                    "SPEAKER_01: och sen lite filosofi i tre ander.",
+                ],
+            ),
+            raw,
+            None,
+            {"sentence_count"},
+        ),
+        (
+            "advice: the speaker change removed (words, repeated sentence)",
+            ["[00:00.00] SPEAKER_00: Ja. Nej. Ja."],
+            {
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "text": "Ja. Nej. Ja.",
+                        "speaker": "SPEAKER_00",
+                        "words": [{"word": "Ja."}, {"word": "Nej."}, {"word": "Ja."}],
+                    }
+                ]
+            },
+            None,
+            set(),
+        ),
+        (
+            "advice: the speaker change removed (no word timestamps)",
+            ["[00:00.00] SPEAKER_00: Hej. Ja."],
+            {"segments": [{"start": 0.0, "text": "Hej. Ja.", "speaker": "SPEAKER_00"}]},
+            None,
+            set(),
+        ),
+        (
+            "advice: a joined label removed",
+            ["[00:00.00] SPEAKER_00: Hej. Ja."],
+            {
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "text": "Hej. Ja.",
+                        "speaker": "SPEAKER_00",
+                        "words": [{"word": "Hej."}, {"word": "Ja."}],
+                    }
+                ]
+            },
+            None,
+            set(),
+        ),
+        (
+            "corrections key naming two segments with different decimals",
+            [
+                "[00:00.00] SPEAKER_00: Hej.",
+                "[00:05.04] SPEAKER_01: Ja.",
+                "[00:05.40] SPEAKER_01: Nej.",
+            ],
+            {
+                "segments": [
+                    {"start": 0.0, "text": "Hej.", "speaker": "SPEAKER_00"},
+                    {"start": 5.04, "text": "Ja.", "speaker": "SPEAKER_01"},
+                    {"start": 5.4, "text": "Nej.", "speaker": "SPEAKER_01"},
+                ]
+            },
+            {"segments": {"00:05": {"note": "x"}}},
+            {"corrections_ambiguous_key"},
+        ),
+        (
+            "advice: one decimal key per segment",
+            [
+                "[00:00.00] SPEAKER_00: Hej.",
+                "[00:05.04] SPEAKER_01: Ja.",
+                "[00:05.40] SPEAKER_01: Nej.",
+            ],
+            {
+                "segments": [
+                    {"start": 0.0, "text": "Hej.", "speaker": "SPEAKER_00"},
+                    {"start": 5.04, "text": "Ja.", "speaker": "SPEAKER_01"},
+                    {"start": 5.4, "text": "Nej.", "speaker": "SPEAKER_01"},
+                ]
+            },
+            {"segments": {"00:05.0": {"note": "x"}, "00:05.4": {"note": "y"}}},
+            set(),
+        ),
+        (
+            "within 0.1 s no corrections key names one segment",
+            synth_base,
+            synth,
+            {"segments": {"00:05.0": {"note": "x"}}},
+            {"corrections_ambiguous_key"},
+        ),
+        (
             "speaker change in a segment without word timestamps",
             ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja."],
             {"segments": [{"start": 0.0, "text": "Hej. Ja.", "speaker": "SPEAKER_00"}]},
