@@ -561,6 +561,75 @@ T["commands"]["a range selects the lines"] = function()
   eq(only().obj.target.selector.value, "t=5,20")
 end
 
+T["commands"]["a single address selects that line's segment, never the cursor or the playback point"] = function()
+  session.last_time_pos = 12.5
+  cursor(1)
+  vim.cmd("3HljodTag x")
+  eq(only().obj.target.selector.value, "t=5,10")
+  vim.fn.delete(sidecar)
+  vim.cmd(".HljodComment y")
+  eq(only().obj.target.selector.value, "t=0,5")
+  vim.fn.delete(sidecar)
+  cursor(4)
+  vim.cmd(".HljodBookmark")
+  eq(only().obj.target.selector.value, "t=10,20")
+  vim.fn.delete(sidecar)
+  cursor(1)
+  vim.cmd("4HljodBookmark")
+  eq(only().obj.target.selector.value, "t=10,20")
+end
+
+T["commands"]["a single address beats an active loop"] = function()
+  session.loop_on, session.loop_a, session.loop_b = true, 1, 2
+  cursor(1)
+  vim.cmd("5HljodTag x")
+  eq(only().obj.target.selector.value, "t=20,30")
+end
+
+T["commands"]["a two-line range gives the span of both segments, for each command"] = function()
+  session.last_time_pos = 1
+  cursor(1)
+  vim.cmd("3,4HljodTag x")
+  vim.cmd("3,4HljodComment y")
+  vim.cmd("3,4HljodBookmark")
+  local list = stored()
+  eq(#list, 3)
+  for _, annotation in ipairs(list) do
+    eq(annotation.obj.target.selector.value, "t=5,20", annotation.obj.motivation)
+  end
+end
+
+T["commands"]["without a range the cursor, loop or position rules still apply"] = function()
+  session.last_time_pos = 12.5
+  cursor(3)
+  vim.cmd("HljodBookmark")
+  vim.cmd("HljodTag x")
+  local values = {}
+  for _, annotation in ipairs(stored()) do
+    values[annotation.obj.motivation] = annotation.obj.target.selector.value
+  end
+  eq(values, { bookmarking = "t=12.5", tagging = "t=5,10" })
+end
+
+T["commands"]["a range on a line without a segment is refused with a message"] = function()
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "" })
+  session.last_time_pos = 12.5
+  vim.cmd("1HljodTag x")
+  vim.cmd("1HljodComment y")
+  vim.cmd("1HljodBookmark")
+  eq(vim.fn.filereadable(sidecar), 0)
+  eq(notified("no segment on the selected lines"), true)
+end
+
+T["commands"]["only the capture commands take a range"] = function()
+  for name, command in pairs(vim.api.nvim_get_commands({})) do
+    if name:match("^Hljod") then
+      local captures = name == "HljodTag" or name == "HljodComment" or name == "HljodBookmark"
+      eq(command.range ~= nil, captures, name)
+    end
+  end
+end
+
 T["config"] = MiniTest.new_set()
 
 T["config"]["rejects bad annotation settings"] = function()

@@ -493,7 +493,7 @@ local function create_commands()
   local function annotation_command(name, motivation, desc)
     vim.api.nvim_create_user_command(name, function(opts)
       local range = {}
-      if opts.range == 2 then
+      if opts.range > 0 then
         range = { first = opts.line1, last = opts.line2 }
       end
       range.value = opts.args ~= "" and opts.args or nil
