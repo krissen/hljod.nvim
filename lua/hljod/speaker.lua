@@ -342,9 +342,10 @@ end
 -- being typed over. bufnr -> augroup name.
 local armed = {}
 
+--- Insert, replace or select mode is on right now. The one-key normal mode of `<C-o>` is not
+--- (`mode()` says "n" there), nor is a mapping that has typed <Esc>.
 local function editing_mode()
-  local mode = vim.fn.mode()
-  return mode:match("^[iRsS\19]") ~= nil or mode:match("^ni") ~= nil
+  return vim.fn.mode():match("^[iRsS\19]") ~= nil
 end
 
 --- True from the moment a speaker line is put in until insert mode is left: cursor following
@@ -442,15 +443,17 @@ local function normalise_written(bufnr, lnum, session)
   if not replacement then
     return
   end
+  -- Where the cursor is, before the edit: Neovim moves a cursor on the line itself when text is
+  -- put in before it, and in `<C-o>` differently from normal mode, so the position is set
+  -- explicitly afterwards (a cursor after the label stays on its character, one inside it stays).
+  local on_line = vim.api.nvim_get_current_buf() == bufnr and vim.api.nvim_win_get_cursor(0)[1] == lnum
+  local col = on_line and vim.api.nvim_win_get_cursor(0)[2] or nil
   vim.api.nvim_buf_call(bufnr, function()
     pcall(vim.cmd, "undojoin")
     vim.api.nvim_buf_set_text(bufnr, lnum - 1, 0, lnum - 1, #label, { replacement })
   end)
-  if vim.api.nvim_get_current_buf() == bufnr then
-    local cursor = vim.api.nvim_win_get_cursor(0)
-    if cursor[1] == lnum and cursor[2] >= #label then
-      pcall(vim.api.nvim_win_set_cursor, 0, { lnum, cursor[2] + #replacement - #label })
-    end
+  if col then
+    pcall(vim.api.nvim_win_set_cursor, 0, { lnum, col >= #label and col + #replacement - #label or col })
   end
 end
 
@@ -463,6 +466,12 @@ local function typing_in_label(bufnr, lnum)
   local label = parser.split_label(line) or parser.empty_label(line)
   if not label then
     return true
+  end
+  -- A number can only get another digit while insert or select mode is on. After an <Esc> in a
+  -- mapping, or in a command run through <C-o>, it cannot (typing goes on after the save with
+  -- the label as it is written, see the notes in design.md), and a save that quits has to write it.
+  if not editing_mode() then
+    return false
   end
   if vim.api.nvim_get_current_buf() == bufnr and vim.fn.mode():match("^[sS\19]") then
     return true

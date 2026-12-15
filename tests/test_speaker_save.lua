@@ -172,18 +172,86 @@ T["save: to another file name has the normalised label too, and :wall from the b
   eq(lines_of(child)[2], "SPEAKER_01: Mm.")
 end
 
-T["save: the number still selected is written as typed, and settled when insert mode is left"] = function()
-  local stem = make_clip(TWO)
-  local child = child_for("builtin", stem)
-  start(child, "o")
-  -- Typing "1" has left select mode; the cursor is in the number field.
-  child.cmd("silent write")
-  eq(disk_lines(stem)[2]:match("^[^:]+"), "SPEAKER_1")
-  child.keys("2")
-  eq(lines_of(child)[2]:match("^[^:]+"), "SPEAKER_12")
-  child.jump()
-  finish(child)
-  eq(lines_of(child)[2], "SPEAKER_12: ")
+-- Every way to save and leave, with the cursor in the number and after <Tab>. The invariant: when
+-- the buffer is left or closed, or insert mode was left before the save (a mapping with <Esc>,
+-- a command run through <C-o>), the file has the number as the clip writes it. Only a save that
+-- fires while insert mode really is on (an autosave) with the cursor still in the number writes it
+-- as typed: the number may get another digit. Real mappings are used for the <Esc> flows.
+
+local FLOWS = {
+  { name = "<Esc>:w<CR> in a mapping", keys = "<C-s>", quits = false, insert_after = false },
+  { name = "<Esc>:wq<CR> in a mapping", keys = "<C-q>", quits = true },
+  { name = "<C-o>:w", keys = "<C-o>:write<CR>", quits = false, insert_after = true },
+  { name = "<C-o>:wq", keys = "<C-o>:wq<CR>", quits = true },
+  { name = "<C-o>ZZ", keys = "<C-o>ZZ", quits = true },
+  { name = "an autosave in insert mode", autosave = true, quits = false, insert_after = true },
+}
+
+for _, engine in ipairs({ "builtin", "luasnip" }) do
+  for _, action in ipairs({ "o", "i" }) do
+    for _, where in ipairs({ "cursor in the number", "after Tab" }) do
+      for _, flow in ipairs(FLOWS) do
+        T[string.format("flows: %s, %s, %s, %s", flow.name, where, action, engine)] = function()
+          local stem = make_clip(TWO)
+          local child = child_for(engine, stem)
+          child.cmd("inoremap <C-s> <Esc>:write<CR>")
+          child.cmd("inoremap <C-q> <Esc>:wq<CR>")
+          local srt = srt_path(child)
+          start(child, action)
+          if where == "after Tab" then
+            child.jump()
+          end
+          if flow.autosave then
+            child.cmd("silent write")
+          else
+            child.keys(flow.keys)
+          end
+          local settled = not (flow.autosave and where == "cursor in the number")
+          local want = settled and "SPEAKER_01" or "SPEAKER_1"
+          eq(disk_lines(stem)[2]:match("^[^:]+"), want, { fail_reason = "the file" })
+          -- A split's text is in the srt under its label; an empty reply has no text there at all.
+          if action == "i" then
+            eq(srt_of(srt):find("[" .. want .. "]: Jag heter Anna.", 1, true) ~= nil, true, { fail_reason = "the srt" })
+          else
+            eq(srt_of(srt):find("[SPEAKER_1]", 1, true), nil, { fail_reason = "the srt" })
+          end
+          if flow.quits then
+            return
+          end
+          -- Just after the save the buffer is what the file has.
+          eq(child.lua_get("vim.bo.modified"), false, { fail_reason = "modified after the save" })
+          if flow.insert_after then
+            wait_mode(child, "i")
+            finish(child)
+          end
+          -- Insert mode left: the label is settled, and what the file has was settled too unless it
+          -- was written as typed, which leaves the buffer modified.
+          eq(lines_of(child)[2]:match("^[^:]+"), "SPEAKER_01")
+          eq(child.lua_get("vim.bo.modified"), not settled, { fail_reason = "modified after leaving" })
+          child.keys("u")
+          eq(lines_of(child), TWO, { fail_reason = "one u" })
+        end
+      end
+    end
+  end
+end
+
+T["flows: a second digit after a save from inside the number"] = function()
+  for _, engine in ipairs({ "builtin", "luasnip" }) do
+    local stem = make_clip(TWO)
+    local child = child_for(engine, stem)
+    start(child, "o")
+    child.keys("<C-o>:write<CR>")
+    wait_mode(child, "i")
+    child.keys("2")
+    local label = lines_of(child)[2]
+    -- The save wrote SPEAKER_01 and the cursor stayed after it, so the digit is added to it: the
+    -- label is SPEAKER_012, which is what it says (a speaker nobody has, kept as typed).
+    eq(label:match("^[^:]+"), "SPEAKER_012", { fail_reason = engine })
+    child.jump()
+    finish(child)
+    eq(lines_of(child)[2], "SPEAKER_012: ", { fail_reason = engine })
+  end
 end
 
 return T
