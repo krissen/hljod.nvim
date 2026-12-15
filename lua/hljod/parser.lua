@@ -89,6 +89,25 @@ function M.strip(text)
   return text:sub(first, flat:match("()%s*$") - 1)
 end
 
+--- The words of a line from byte `from` (1-based, default 1), as { first, last } byte positions
+--- (1-based, inclusive), split where Python's str.split() splits: on every space the syntax
+--- counts, Unicode ones too, so a word never contains one and the cut at a word keeps the
+--- line's own characters.
+function M.word_spans(line, from)
+  from = from or 1
+  local spans = {}
+  for first, after in M.flat_spaces(line):sub(from):gmatch("()%S+()") do
+    spans[#spans + 1] = { first + from - 1, after + from - 2 }
+  end
+  return spans
+end
+
+--- The digits of a label of the form SPEAKER_00 (the labels the format always recognises), or
+--- nil for any other label.
+function M.speaker_digits(label)
+  return label:match("^SPEAKER_(%d+)$")
+end
+
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
 --- text_col0 is the 0-based byte column where the text part starts.
 function M.parse_line(line)
@@ -133,7 +152,7 @@ end
 
 local function speaker_label_of(line, known)
   local label, text = M.split_label(line)
-  if label and text ~= "" and (known[label] or label:match("^SPEAKER_%d+$")) then
+  if label and text ~= "" and (known[label] or M.speaker_digits(label)) then
     return label, text
   end
   return nil
@@ -141,7 +160,7 @@ end
 
 local function empty_speaker_label(line, known)
   local label = M.empty_label(line)
-  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
+  if label and (known[label] or M.speaker_digits(label)) then
     return label
   end
   return nil

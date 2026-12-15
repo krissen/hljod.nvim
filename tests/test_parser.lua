@@ -578,4 +578,26 @@ T["parse_line preserves empty speaker utterance (syntax space after colon)"] = f
   MiniTest.expect.equality(segments[1].parts[2].text, "fortsatt rad")
 end
 
+T["word_spans cuts words at the spaces the syntax counts, bytes untouched"] = function()
+  local nbsp = "\194\160"
+  local line = "[00:01.00] SPEAKER_00: Hej " .. nbsp .. "du\227\128\128där\28x"
+  local words = {}
+  for _, span in ipairs(parser.word_spans(line, #"[00:01.00] SPEAKER_00: " + 1)) do
+    words[#words + 1] = line:sub(span[1], span[2])
+  end
+  MiniTest.expect.equality(words, { "Hej", "du", "där", "x" })
+  MiniTest.expect.equality(parser.word_spans("   "), {})
+  MiniTest.expect.equality(parser.word_spans("ab cd"), { { 1, 2 }, { 4, 5 } })
+  MiniTest.expect.equality(parser.word_spans("ab cd", 2), { { 2, 2 }, { 4, 5 } })
+end
+
+T["speaker_digits names the SPEAKER_nn labels only"] = function()
+  MiniTest.expect.equality(parser.speaker_digits("SPEAKER_00"), "00")
+  MiniTest.expect.equality(parser.speaker_digits("SPEAKER_007"), "007")
+  MiniTest.expect.equality(parser.speaker_digits("SPEAKER_"), nil)
+  MiniTest.expect.equality(parser.speaker_digits("SPEAKER_1a"), nil)
+  MiniTest.expect.equality(parser.speaker_digits("Anna"), nil)
+  MiniTest.expect.equality(parser.speaker_digits(""), nil)
+end
+
 return T
