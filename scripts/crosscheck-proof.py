@@ -65,6 +65,7 @@ HLJOD_RULES = [
     ("segmentet saknar text i transkriptet", "text_added_to_empty"),
     ("saknar ordtidsstämplar", "split_without_words"),
     ("meningar men orden", "split_word_sentences"),
+    ("talaretiketter finns inte i transkriptet", "corrections_unknown_speaker"),
 ]
 # Rules whose text has a number in it (a sentence that occurs twice, three times ...).
 HLJOD_PATTERNS = [(re.compile(r"finns \d+ gånger; tvetydigt"), "split_repeated_sentence")]
@@ -75,6 +76,7 @@ FILE_LEVEL = {
     "corrections_ambiguous_key",
     "corrections_orphan_note",
     "corrections_orphan_insert_note",
+    "corrections_unknown_speaker",
 }
 # hljod names no line for these (the segment is named by its time, or the file is the
 # subject).
@@ -91,6 +93,7 @@ STOPS = {"corrections_global_insert", "corrections_ambiguous_key"}
 LATE = {
     "corrections_orphan_note",
     "corrections_orphan_insert_note",
+    "corrections_unknown_speaker",
     "split_without_words",
     "split_word_sentences",
     "split_repeated_sentence",
@@ -253,6 +256,55 @@ def reply_cases():
     note = {"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "Mm.", "note": "avlyssnat"}
     return [
         ("new reply after a row [reply]", [hej, "SPEAKER_01: Mm.", vad], two, None, set()),
+        (
+            "a name for a label nobody has is refused",
+            [hej],
+            machine((0.0, "Hej alla.")),
+            {"speakers": {"SPEAKER_00": "Anna", "SPEAKER_02": "Eva"}},
+            {"corrections_unknown_speaker"},
+        ),
+        (
+            "advice: the name removed from speakers",
+            [hej],
+            machine((0.0, "Hej alla.")),
+            {"speakers": {"SPEAKER_00": "Anna"}},
+            set(),
+        ),
+        (
+            "advice: a reply with the label restored [reply]",
+            [hej, "SPEAKER_02: Mm."],
+            machine((0.0, "Hej alla.")),
+            {"speakers": {"SPEAKER_00": "Anna", "SPEAKER_02": "Eva"}},
+            set(),
+        ),
+        (
+            "a speaker change to the named label counts as having it",
+            ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_02: Alla."],
+            machine((0.0, "Hej. Alla.")),
+            {"speakers": {"SPEAKER_02": "Eva"}},
+            set(),
+        ),
+        (
+            "a timestamped line with the named label counts as having it",
+            ["[00:00.00] SPEAKER_02: Hej alla."],
+            machine((0.0, "Hej alla.")),
+            {"speakers": {"SPEAKER_02": "Eva"}},
+            set(),
+        ),
+        (
+            "the label of a segment merged away is not left by the file",
+            ["[00:00.00] SPEAKER_00: Hej alla. Ja visst."],
+            machine((0.0, "Hej alla."), (5.0, "Ja visst.", "SPEAKER_01")),
+            {"speakers": {"SPEAKER_01": "Bo"}},
+            set(),
+        ),
+        (
+            "a name for a label nobody has waits for the problems of the file",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "[00:09.00] SPEAKER_00: Okej."],
+            machine((0.0, "Hej alla.")),
+            {"speakers": {"SPEAKER_02": "Eva"}},
+            {"unmatched_timestamp"},
+        ),
         (
             "a no-break space after a label: the line is a reply [reply]",
             ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00:\u00a0Mm."],
@@ -1099,11 +1151,14 @@ def random_inserts(rng, segments):
     the file and some do not. Timed inserts and global rules come from
     synthetic_corrections.
     """
-    if rng.random() < 0.7:
-        return None
+    names = {}
+    if rng.random() < 0.3:
+        # Names for labels the transcript has, and for ones only an edit can bring.
+        for label in rng.sample(["SPEAKER_00", "SPEAKER_01", "SPEAKER_02", "SPEAKER_02", "SPEAKER_03"], 2):
+            names[label] = "Namn " + label[-1]
     starts = [seg["start"] for seg in segments if seg.get("start") is not None]
-    if not starts:
-        return None
+    if rng.random() < 0.7 or not starts:
+        return {"speakers": names} if names else None
     inserts = []
     for _ in range(rng.choice([1, 1, 2])):
         start = round(rng.choice(starts))
@@ -1116,7 +1171,7 @@ def random_inserts(rng, segments):
         if rng.random() < 0.7:
             entry["note"] = "n"
         inserts.append(entry)
-    return {"insert": inserts}
+    return {"insert": inserts, **({"speakers": names} if names else {})}
 
 
 def fuzz_samtal_cases(count, seed):
@@ -1207,7 +1262,7 @@ def fuzz_samtal_cases(count, seed):
             )
         elif kind == "reply":
             # A reply the machine missed, after any line.
-            label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+            label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01", "SPEAKER_02"])
             lines.insert(pick + 1, f"{label}: {rng.choice(REPLIES)}")
         elif kind == "cuttail":
             # The last words of a line go, and somebody else's words follow: said
@@ -1215,7 +1270,7 @@ def fuzz_samtal_cases(count, seed):
             words = line.split(" ")
             if len(words) > 4:
                 cut = len(words) - rng.randint(1, min(4, len(words) - 3))
-                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01", "SPEAKER_02"])
                 tail = " ".join(words[cut:]) if rng.random() < 0.5 else rng.choice(REPLIES)
                 lines[pick : pick + 1] = [" ".join(words[:cut]), f"{label}: {tail}"]
         elif kind == "malform" and match:
@@ -1396,20 +1451,20 @@ def synthetic_edit(rng, lines):
                     rest = rest.replace(".", "", 1)
                 lines[pick : pick + 1] = [" ".join(words[:cut]), label + rest]
         elif kind == "reply":
-            label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+            label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01", "SPEAKER_02"])
             lines.insert(pick + 1, f"{label}: {rng.choice(REPLIES + VOCAB)}")
         elif kind == "cuttail":
             words = line.split(" ")
             if len(words) > 2:
                 cut = len(words) - rng.randint(1, len(words) - 2)
-                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01", "SPEAKER_02"])
                 tail = " ".join(words[cut:]) if rng.random() < 0.4 else rng.choice(REPLIES)
                 lines[pick : pick + 1] = [" ".join(words[:cut]), f"{label}: {tail}"]
         elif kind == "dedup":
             # A repeated last word cut down to one, and a reply after it.
             words = line.split(" ")
             if len(words) > 2 and words[-1].casefold() == words[-2].casefold():
-                label = rng.choice(["SPEAKER_00", "SPEAKER_01"])
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"])
                 lines[pick : pick + 1] = [" ".join(words[:-1]), f"{label}: {rng.choice(REPLIES)}"]
         elif kind == "dotreply":
             # Two sentences read as one, its last words rewritten, and a reply: a
@@ -1419,7 +1474,7 @@ def synthetic_edit(rng, lines):
                 words[-1] = rng.choice(["x", "y.", "Okej."])
                 text = " ".join(words)
                 text = re.sub(r"(?<=\S)[.?!]( )", r"\1", text, count=1)
-                label = rng.choice(["SPEAKER_00", "SPEAKER_01"])
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"])
                 lines[pick : pick + 1] = [text, f"{label}: {rng.choice(REPLIES)}"]
         elif kind == "delete":
             del lines[pick]
@@ -1523,6 +1578,8 @@ def run_fuzz(t2p, count, seed, source, tmpdir):
             if inserts:
                 reached["accepted with new replies"] += 1
                 reached["new replies accepted"] += inserts
+            if corrections and corrections.get("speakers"):
+                reached["accepted with names in speakers"] += 1
         elif rules == {"not checked"}:
             stats["unchecked"] += 1
         else:
