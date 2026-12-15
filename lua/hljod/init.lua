@@ -10,6 +10,7 @@ local waveform = require("hljod.waveform")
 local winstate = require("hljod.winstate")
 local paths = require("hljod.paths")
 local parser = require("hljod.parser")
+local speaker = require("hljod.speaker")
 
 local M = {}
 
@@ -109,6 +110,12 @@ local function actions_for(bufnr)
     end,
     prev_unreviewed = function()
       player.goto_unreviewed(bufnr, -1, vim.v.count1)
+    end,
+    speaker_reply = function()
+      speaker.new_reply(bufnr)
+    end,
+    speaker_split = function()
+      speaker.split(bufnr)
     end,
     help = function()
       help.open()
@@ -441,6 +448,16 @@ function M.goto_unreviewed(direction, count)
   return player.goto_unreviewed(vim.api.nvim_get_current_buf(), direction, count or 1)
 end
 
+--- A new reply below the cursor line, for the speaker who is not the current one.
+function M.speaker_reply()
+  return speaker.new_reply(vim.api.nvim_get_current_buf())
+end
+
+--- Split the cursor line between words; the rest goes to the other speaker.
+function M.speaker_split()
+  return speaker.split(vim.api.nvim_get_current_buf())
+end
+
 --- :HljodNextUnreviewed / :HljodPrevUnreviewed [count]. A count is a
 --- positive whole number; anything else is refused with a message.
 local function unreviewed_command(direction, arg)
@@ -546,6 +563,12 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodPrevUnreviewed", function(opts)
     unreviewed_command(-1, opts.args)
   end, { nargs = "?", desc = "Move to the previous unreviewed segment (wraps; optional count)" })
+  vim.api.nvim_create_user_command("HljodSpeakerReply", function()
+    M.speaker_reply()
+  end, { desc = "New reply below the cursor line, for the other speaker" })
+  vim.api.nvim_create_user_command("HljodSpeakerSplit", function()
+    M.speaker_split()
+  end, { desc = "Split the cursor line here; the rest goes to the other speaker" })
   vim.api.nvim_create_user_command("HljodFollowToggle", function()
     M.toggle_follow()
   end, { desc = "Toggle cursor following the audio" })

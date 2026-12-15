@@ -40,6 +40,7 @@ M.defaults = {
   keys_prefix = "<localleader>",
   keys = {},
   keys_modes = { "n" },
+  snippet_engine = "builtin",
 }
 
 M.current = vim.deepcopy(M.defaults)
@@ -150,6 +151,9 @@ local function validate(config)
   end
   if type(config.keys_modes) ~= "table" then
     fail("keys_modes must be a table")
+  end
+  if config.snippet_engine ~= "builtin" and config.snippet_engine ~= "luasnip" then
+    fail('snippet_engine must be "builtin" or "luasnip"')
   end
   if type(config.proof_suffix) ~= "string" or config.proof_suffix == "" then
     fail("proof_suffix must be a non-empty string")
