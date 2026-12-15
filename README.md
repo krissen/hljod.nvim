@@ -71,6 +71,26 @@ The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stac
 
 Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodHelp` (floating key table).
 
+### Save warnings
+
+Saving the proofreading file warns about edits that `transcript2pandoc.py --proof` (hljod) refuses when it turns the file into `corrections.json`, so you learn it at the edit and not when the document is built. The warning never blocks the save and does not change the revised subtitle. There is one message per problem, with the line number and what to do.
+
+What is warned about, as hljod's conversion refuses it:
+
+- a timestamp that was edited, so that no segment of the machine transcript starts there;
+- a segment whose timestamp was removed and whose words are all gone from the line above (`--proof` cannot tell it from a deleted line; a removed timestamp that keeps its words is fine);
+- a segment missing at the start of the file, or an empty file for a nonempty transcript;
+- a speaker change (a line starting with a speaker label) where the text before it does not end in `.`, `?` or `!`, and a speaker change in a segment whose sentence count no longer matches the machine transcript or its word timestamps, in a segment without word timestamps, or on a sentence that occurs twice in the segment;
+- text added to a segment that has none in the transcript;
+- an unknown speaker label on a timestamped line (a label counts only if it is a speaker of the transcript JSON, a speaker named in `corrections.json`, or `SPEAKER_00`-style; write `[00:01.00] : text` for text without a speaker);
+- a timestamp or a speaker label inside a line, which two lines joined with `J` leave behind;
+- two segments that start within 0.1 s of each other when one of them is changed, so that no unique key names it;
+- in the `corrections.json` next to the clip: `global` or `insert` rules, a key that names several segments, and a note under a key that names no segment.
+
+Malformed timestamps, lines before the first timestamp and empty speaker labels are warned about by the older warning and not repeated.
+
+The checks that need the machine transcript use `<clip>_raw.json` or `<clip>.json` next to the file, the one `--proof` reads. Without it only the rules that the file decides on its own run (a timestamp or a speaker label inside a line, a speaker change in the middle of a sentence). The `corrections.json` is read when exactly one of `<clip>_corrections.json` and `corrections.json` sits next to the clip; a missing file skips the rules that need it, and an unreadable one warns once. An edit that `--proof` cannot pin down because the same words recur in one speaker's part of a segment is not checked; `docs/design.md` lists them. `scripts/crosscheck-proof.py` runs the same files through hljod's own conversion and compares the verdicts.
+
 ## Coverage
 
 While you listen, hljod.nvim logs which parts of the recording were played, so that a long transcript can show how much of it has actually been heard. The log is a sidecar file next to the proofreading file, `<clip>_coverage.jsonl` (JSON Lines, one object per played span, appended and never rewritten):

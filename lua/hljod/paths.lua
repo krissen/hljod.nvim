@@ -85,4 +85,21 @@ function M.find_sources(dir, stem, proof_suffix)
   }
 end
 
+--- The corrections file next to a clip: `<stem>_corrections.json`, or
+--- `corrections.json` in the same directory. Nil when neither exists, and nil
+--- when both do (which one hljod reads is up to its command line).
+function M.find_corrections(dir, stem)
+  local found = {}
+  for _, name in ipairs({ stem .. "_corrections.json", "corrections.json" }) do
+    local path = dir .. "/" .. name
+    if vim.fn.filereadable(path) == 1 then
+      found[#found + 1] = M.normalize(path) or path
+    end
+  end
+  if #found == 1 then
+    return found[1]
+  end
+  return nil
+end
+
 return M
