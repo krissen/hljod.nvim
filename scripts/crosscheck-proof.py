@@ -381,6 +381,25 @@ def builtin_cases():
             {"merged_segment_without_words"},
         ),
         (
+            "a long line keeps its popular word (difflib autojunk=False)",
+            [
+                "[00:00.00] SPEAKER_00: ja "
+                + " ".join(
+                    word
+                    for i in range(1, 251)
+                    for word in ([f"f{i}", "ja"] if i % 40 == 0 else [f"f{i}"])
+                )
+            ],
+            {
+                "segments": [
+                    {"start": 0.0, "text": "u v w", "speaker": "SPEAKER_00"},
+                    {"start": 5.0, "text": "ja", "speaker": "SPEAKER_00"},
+                ]
+            },
+            None,
+            set(),
+        ),
+        (
             "speaker change in a segment without word timestamps",
             ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja."],
             {"segments": [{"start": 0.0, "text": "Hej. Ja.", "speaker": "SPEAKER_00"}]},

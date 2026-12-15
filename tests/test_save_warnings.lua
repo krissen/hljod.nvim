@@ -129,6 +129,27 @@ T["a merged segment's word that difflib aligns elsewhere still counts as gone"] 
   expect.equality(with_machine({ "[00:00.00] SPEAKER_00: p x y z" }, data), { "merged_segment_without_words@1" })
 end
 
+T["a long line keeps its popular word as a match (difflib autojunk=False)"] = function()
+  -- The merged segment's only word, "ja", occurs more than 1% of a 200+ word line, so
+  -- SequenceMatcher(autojunk=True) would ignore it and refuse. hljod uses autojunk=False
+  -- (transcript2pandoc.py _diff_pieces); scripts/crosscheck-proof.py has the same case.
+  local filler = {}
+  for index = 1, 250 do
+    filler[#filler + 1] = "f" .. index
+    if index % 40 == 0 then
+      filler[#filler + 1] = "ja"
+    end
+  end
+  local data = {
+    segments = {
+      { start = 0, text = "u v w", speaker = "SPEAKER_00" },
+      { start = 5, text = "ja", speaker = "SPEAKER_00" },
+    },
+  }
+  local line = "[00:00.00] SPEAKER_00: ja " .. table.concat(filler, " ")
+  expect.equality(with_machine({ line }, data), {})
+end
+
 T["text added to a segment without text is refused"] = function()
   local data = { segments = { { start = 0, text = "", speaker = "SPEAKER_00" } } }
   expect.equality(with_machine({ "[00:00.00] SPEAKER_00: Hmm." }, data), { "text_added_to_empty@1" })
