@@ -549,13 +549,17 @@ end
 
 --- hljod: _segment_key. True when no corrections key names `seg` alone: the time
 --- column (MM:SS) and the start to 0.1 s (MM:SS.s) both also match another segment.
-local function key_is_ambiguous(seg, all)
+local function decimal_key(seg)
   local hours = math.floor(round1(seg.start) / 3600)
   local rest = round1(seg.start) - hours * 3600
   local minutes = math.floor(rest / 60)
   local seconds = rest - minutes * 60
   local decimal = string.format("%02d:%04.1f", minutes, seconds)
-  local candidates = { seg.time, hours > 0 and string.format("%02d:", hours) .. decimal or decimal }
+  return hours > 0 and string.format("%02d:", hours) .. decimal or decimal
+end
+
+local function key_is_ambiguous(seg, all)
+  local candidates = { seg.time, decimal_key(seg) }
   for _, key in ipairs(candidates) do
     local count, only = 0, nil
     for _, other in ipairs(all) do
@@ -772,10 +776,10 @@ function M.save_problems(lines, ctx)
                   or table.concat(py_split(row.base), " ") ~= table.concat(py_split(row.new_text), " ")
                   or #split > 0
                 if changed then
-                  ruled[#ruled + 1] = { seg = seg, lnum = proof.lnum }
+                  ruled[#ruled + 1] = { seg = seg, lnum = proof.lnum, kind = "edit" }
                 end
                 for index = 2, #group do
-                  ruled[#ruled + 1] = { seg = group[index], lnum = proof.lnum }
+                  ruled[#ruled + 1] = { seg = group[index], lnum = proof.lnum, kind = "merged" }
                 end
                 if #split > 0 then
                   splits[#splits + 1] = { lnum = proof.lnum, group = group, new_text = row.new_text, split = split }
@@ -786,32 +790,12 @@ function M.save_problems(lines, ctx)
         end
       end
       if machine then
-        -- hljod: _segment_key. A segment note of the existing file keeps a rule on its segment.
-        local existing = corrections and type(corrections.segments) == "table" and corrections.segments or {}
-        for key, rule in pairs(existing) do
-          if type(rule) == "table" and type(rule.note) == "string" and rule.note ~= "" then
-            -- A key naming several segments is refused before any segment is keyed.
-            local named = 0
-            for _, seg in ipairs(machine) do
-              if start_matches(seg, key) then
-                named = named + 1
-              end
-            end
-            for _, triple in ipairs(triples) do
-              for _, member in ipairs({ triple.seg, unpack(triple.merged) }) do
-                if named == 1 and start_matches(member, key) then
-                  ruled[#ruled + 1] = { seg = member, lnum = triple.proof.lnum }
-                end
-              end
-            end
-          end
-        end
         local keyed = {}
         for _, entry in ipairs(ruled) do
           if not keyed[entry.seg] then
             keyed[entry.seg] = true
             if key_is_ambiguous(entry.seg, machine) then
-              found[#found + 1] = { lnum = entry.lnum, rule = "ambiguous_key", at = entry.seg.time }
+              found[#found + 1] = { lnum = entry.lnum, rule = "ambiguous_key", at = entry.seg.time, kind = entry.kind }
             end
           end
         end
@@ -838,7 +822,31 @@ function M.save_problems(lines, ctx)
       end
       -- hljod: corrections_from_proof, a key of the existing file naming several segments.
       if count > 1 then
-        found[#found + 1] = { rule = "corrections_ambiguous_key", key = key, count = count }
+        -- hljod only says "ange MM:SS.s"; that helps only when the decimal keys differ.
+        local decimal_keys, distinct = {}, true
+        for _, seg in ipairs(machine) do
+          if start_matches(seg, key) then
+            local decimal = seg.start ~= nil and decimal_key(seg) or nil
+            local named = 0
+            for _, other in ipairs(machine) do
+              if decimal and start_matches(other, decimal) then
+                named = named + 1
+              end
+            end
+            if named == 1 then
+              decimal_keys[#decimal_keys + 1] = decimal
+            else
+              distinct = false
+            end
+          end
+        end
+        found[#found + 1] = {
+          rule = "corrections_ambiguous_key",
+          key = key,
+          count = count,
+          distinct = distinct,
+          decimal_keys = decimal_keys,
+        }
       elseif speech == 0 and matched then
         -- hljod: corrections_from_proof, a rule whose key names no segment takes its notes with it.
         local notes = rule_notes(rule)
@@ -870,64 +878,86 @@ function M.save_problems(lines, ctx)
   return found
 end
 
+local function ambiguous_key_text(problem)
+  local named = "the segment at "
+    .. tostring(problem.at)
+    .. " cannot be named in corrections.json (another segment starts within 0.1 s); "
+  if problem.kind == "merged" then
+    return named .. "restore its timestamp line and leave its text as it was"
+  end
+  -- Leaving only the other segment unchanged does not help: the key still names both.
+  return named
+    .. "restore your edits to it (text, speaker, speaker change); changing the other segment back does not help"
+end
+
+local function ambiguous_corrections_text(problem)
+  local head = "corrections.json key '"
+    .. tostring(problem.key)
+    .. "' names "
+    .. tostring(problem.count)
+    .. " segments; "
+  if problem.distinct then
+    return head .. "use one key per segment: " .. table.concat(problem.decimal_keys, ", ")
+  end
+  return head .. "they start within 0.1 s, so no key can name them apart: remove the rule under that key"
+end
+
 --- One-line wording for a save_problems entry (without its line number).
 function M.save_problem_text(problem)
   local rule = problem.rule
-  local texts = {
-    inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line or remove the timestamp",
-    inline_label = "a speaker label ("
-      .. tostring(problem.label)
-      .. ":) stands inside the line (two lines joined?); a label is only read first on a line",
-    unknown_label = "'"
-      .. tostring(problem.label)
-      .. "' is not a speaker of the transcript; write ': ' first on the line if the text has no speaker",
-    malformed_timestamp = "the timestamp does not parse",
-    orphan_line = "text before the first timestamp",
-    empty_label = "a speaker label without text",
-    unmatched_timestamp = "no segment of the transcript starts at this timestamp; restore the original timestamp",
-    leading_segment_missing = "the segment at "
-      .. tostring(problem.at)
-      .. " is missing before this line and has no line above to join; restore its line",
-    empty_file = "the file has no timestamped lines but the transcript has "
-      .. tostring(problem.count)
-      .. " segments; restore the lines",
-    merged_segment_without_words = "the segment at "
-      .. tostring(problem.at)
-      .. " lost its timestamp and none of its words is left under this line, so it cannot be told from a deleted"
-      .. " line; restore the line, or keep the timestamp if the text should go or be rewritten completely",
-    speaker_change_mid_sentence = "a speaker change must start a new sentence, but the text before it does not"
-      .. " end in . ? or !; end the sentence or move the label",
-    sentence_count = "the segment has " .. tostring(problem.new) .. " sentences but the transcript has " .. tostring(
-      problem.old
-    ) .. "; a speaker change inside a segment needs the sentence boundaries to stay as they were",
-    ambiguous_key = "the segment at "
-      .. tostring(problem.at)
-      .. " cannot be named: another segment starts within 0.1 s; leave one of the two unchanged",
-    corrections_global_insert = "corrections.json has 'global' or 'insert' rules, which --proof cannot combine"
-      .. " with a proofreading file; move them into the file and remove them there",
-    corrections_ambiguous_key = "corrections.json key '" .. tostring(problem.key) .. "' names " .. tostring(
-      problem.count
-    ) .. " segments; use MM:SS.s",
-    text_added_to_empty = "the transcript has no text in this segment, so text cannot be added to it;"
-      .. " keep it empty or restore the original",
-    split_without_words = "a speaker change in this segment needs its word timestamps, and the transcript JSON has none"
-      .. " for it (or for a segment merged into it); remove the speaker change",
-    split_word_sentences = "the text has "
-      .. tostring(problem.text)
-      .. " sentences but the word timestamps "
-      .. tostring(problem.words)
-      .. "; a speaker change needs the sentence ends to match them",
-    split_repeated_sentence = "the sentence '"
-      .. tostring(problem.sentence)
-      .. "' occurs "
-      .. tostring(problem.count)
-      .. " times in the segment, so a speaker change cannot point at one of them; reword one or drop the speaker change",
-    corrections_orphan_note = "corrections.json key '"
-      .. tostring(problem.key)
-      .. "' names no segment but carries a note ("
-      .. tostring(problem.note)
-      .. "); remove the rule or restore the timestamp",
-  }
+  local texts =
+    {
+      inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line before it, or remove the timestamp",
+      inline_label = "a speaker label ("
+        .. tostring(problem.label)
+        .. ":) stands inside the line (two lines joined?); split the line before the label, or remove the label",
+      unknown_label = "'"
+        .. tostring(problem.label)
+        .. "' is not a speaker of the transcript; use a speaker of the transcript, or write ': ' first on the line"
+        .. " if the text has no speaker",
+      malformed_timestamp = "the timestamp does not parse; write it as [mm:ss.cc] followed by a space",
+      orphan_line = "text before the first timestamp; move it under a timestamped line or remove it",
+      empty_label = "a speaker label without text; add the text or remove the label",
+      unmatched_timestamp = "no segment of the transcript starts at this timestamp; restore the original timestamp",
+      leading_segment_missing = "the segment at "
+        .. tostring(problem.at)
+        .. " is missing before this line and has no line above to join; restore its line above this one",
+      empty_file = "the file has no timestamped lines but the transcript has "
+        .. tostring(problem.count)
+        .. " segments; restore the lines (one timestamped line per segment)",
+      merged_segment_without_words = "the segment at "
+        .. tostring(problem.at)
+        .. " lost its timestamp and none of its words is left under this line, so it cannot be told from a deleted"
+        .. " line; restore the line, or keep the timestamp if the text should go or be rewritten completely",
+      speaker_change_mid_sentence = "a speaker change must start a new sentence, but the text before it does not"
+        .. " end in . ? or !; move the label to the start of a sentence, or remove the speaker change",
+      sentence_count = "the segment has "
+        .. tostring(problem.new)
+        .. " sentences but the transcript has "
+        .. tostring(problem.old)
+        .. "; with a speaker change the segment must keep its sentence count: restore the sentence ends, or remove the speaker change",
+      ambiguous_key = ambiguous_key_text(problem),
+      corrections_global_insert = "corrections.json has 'global' or 'insert' rules, which --proof cannot combine"
+        .. " with a proofreading file; make those changes as edits in the proofreading file and remove them from corrections.json",
+      corrections_ambiguous_key = ambiguous_corrections_text(problem),
+      text_added_to_empty = "the transcript has no text in this segment, so text cannot be added to it;"
+        .. " keep it empty or restore the original",
+      split_without_words = "a speaker change in this segment needs its word timestamps, and the transcript JSON has none"
+        .. " for it (or for a segment merged into it); remove the speaker change",
+      split_word_sentences = "the text has "
+        .. tostring(problem.text)
+        .. " sentences but the word timestamps "
+        .. tostring(problem.words)
+        .. "; with a speaker change the text must have as many sentences as the word timestamps: restore the sentence ends, or remove the speaker change",
+      split_repeated_sentence = "the sentence '" .. tostring(problem.sentence) .. "' occurs " .. tostring(
+        problem.count
+      ) .. " times in the segment, so a speaker change cannot point at one of them; remove the speaker change",
+      corrections_orphan_note = "corrections.json key '"
+        .. tostring(problem.key)
+        .. "' names no segment but carries a note ("
+        .. tostring(problem.note)
+        .. "); change the key to the start of the segment it belongs to, or remove the note",
+    }
   return texts[rule] or rule
 end
 
