@@ -7,7 +7,10 @@
 -- removed (every segment merged), times that match no segment, a new reply under every
 -- row (3000 rows with one reply each), and every timestamp but the first removed with the
 -- alternating speaker labels kept (one row of 3000 segments with 3000 speaker runs: the
--- reply search of that row is over its limit and the row is not judged).
+-- reply search of that row is over its limit and the row is not judged). The limit
+-- (ROW_CELLS) bounds one row and not the save, so the last two scenarios keep a
+-- timestamp on every 499th and every 50th segment, with the labels kept: rows just under
+-- the limit, one after the other, and many short ones.
 local here = debug.getinfo(1, "S").source:sub(2)
 package.path = vim.fn.fnamemodify(here, ":p:h:h") .. "/lua/?.lua;" .. package.path
 local rules = require("hljod.proof_rules")
@@ -48,6 +51,8 @@ local names = {
   "no match",
   "one new reply per row",
   "merged, labels kept",
+  "rows of 499, labels kept",
+  "rows of 50, labels kept",
 }
 local scenarios = {}
 for _, name in ipairs(names) do
@@ -59,6 +64,10 @@ for i = 1, count do
   scenarios["merge all but the first"][i] = i == 1 and line(i, true) or segs[i].text
   scenarios["no match"][i] = line(i, true, nil, 0.5 * i)
   scenarios["merged, labels kept"][i] = i == 1 and line(i, true) or (segs[i].speaker .. ": " .. segs[i].text)
+  scenarios["rows of 499, labels kept"][i] = (i - 1) % 499 == 0 and line(i, true)
+    or (segs[i].speaker .. ": " .. segs[i].text)
+  scenarios["rows of 50, labels kept"][i] = (i - 1) % 50 == 0 and line(i, true)
+    or (segs[i].speaker .. ": " .. segs[i].text)
   local lines = scenarios["one new reply per row"]
   lines[#lines + 1] = line(i, true)
   lines[#lines + 1] = (i % 2 == 0 and "SPEAKER_00" or "SPEAKER_01") .. ": Mm."
