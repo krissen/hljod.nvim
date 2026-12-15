@@ -28,12 +28,12 @@ end
 
 local manifest_path = arg[1]
 if not manifest_path then
-  io.stderr:write("usage: nvim --headless --noplugin -u NONE -l scripts/proof_verdict.lua <manifest.json>\n")
+  vim.api.nvim_err_writeln("usage: nvim --headless --noplugin -u NONE -l scripts/proof_verdict.lua <manifest.json>")
   os.exit(2)
 end
 local manifest = read_json(manifest_path)
 if type(manifest) ~= "table" then
-  io.stderr:write("cannot read manifest " .. manifest_path .. "\n")
+  vim.api.nvim_err_writeln("cannot read manifest " .. manifest_path)
   os.exit(2)
 end
 local out = {}
@@ -56,4 +56,4 @@ for _, case in ipairs(manifest) do
   }
   out[case.name] = proof_rules.save_problems(lines, ctx)
 end
-io.stdout:write(vim.json.encode(out) .. "\n")
+io.write(vim.json.encode(out) .. "\n")
