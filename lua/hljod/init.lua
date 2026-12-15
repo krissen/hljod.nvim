@@ -1,4 +1,5 @@
 -- hljod.nvim: proofread a proofreading transcript while mpv plays the recording.
+local annotate = require("hljod.annotate")
 local config = require("hljod.config")
 local keys = require("hljod.keys")
 local player = require("hljod.player")
@@ -82,6 +83,27 @@ local function actions_for(bufnr)
     follow_toggle = function()
       player.toggle_follow(bufnr)
     end,
+    annotate_bookmark = function()
+      local first, last = visual_lines()
+      annotate.add(bufnr, "bookmarking", { first = first, last = last })
+    end,
+    annotate_tag = function()
+      local first, last = visual_lines()
+      annotate.add(bufnr, "tagging", { first = first, last = last })
+    end,
+    annotate_comment = function()
+      local first, last = visual_lines()
+      annotate.add(bufnr, "commenting", { first = first, last = last })
+    end,
+    annotate_edit = function()
+      annotate.edit(bufnr)
+    end,
+    annotate_delete = function()
+      annotate.delete(bufnr)
+    end,
+    annotate_display = function()
+      annotate.toggle_display(bufnr)
+    end,
     help = function()
       help.open()
     end,
@@ -89,6 +111,7 @@ local function actions_for(bufnr)
       player.stop(bufnr)
     end,
     detach = function()
+      annotate.on_detach(bufnr)
       player.detach_buffer(bufnr, true)
     end,
   }
@@ -248,6 +271,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
     return M.start(buf)
   end
   keys.apply(bufnr, actions_for(bufnr))
+  annotate.on_attach(bufnr)
   local group = vim.api.nvim_create_augroup("HljodBuffer" .. bufnr, { clear = true })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, {
     group = group,
@@ -311,6 +335,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
     group = group,
     buffer = bufnr,
     callback = function()
+      annotate.on_detach(bufnr)
       player.detach_buffer(bufnr)
     end,
   })
@@ -338,7 +363,9 @@ function M.stop(bufnr)
 end
 
 function M.detach(bufnr)
-  player.detach_buffer(bufnr or vim.api.nvim_get_current_buf(), true)
+  local buf = bufnr or vim.api.nvim_get_current_buf()
+  annotate.on_detach(buf)
+  player.detach_buffer(buf, true)
 end
 
 function M.toggle_pause(bufnr, cb)
@@ -387,6 +414,16 @@ end
 
 function M.help()
   return help.open()
+end
+
+--- Annotate the current buffer: motivation is "bookmarking", "tagging" or
+--- "commenting"; opts as in annotate.add (first, last, value).
+function M.annotate(motivation, opts, bufnr)
+  return annotate.add(bufnr or vim.api.nvim_get_current_buf(), motivation, opts)
+end
+
+function M.toggle_annotations(bufnr)
+  return annotate.toggle_display(bufnr or vim.api.nvim_get_current_buf())
 end
 
 function M.toggle_follow(bufnr)
@@ -453,6 +490,28 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodLoopShiftBack", function()
     M.shift_loop(-1)
   end, { desc = "Shift loop span back" })
+  local function annotation_command(name, motivation, desc)
+    vim.api.nvim_create_user_command(name, function(opts)
+      local range = {}
+      if opts.range == 2 then
+        range = { first = opts.line1, last = opts.line2 }
+      end
+      range.value = opts.args ~= "" and opts.args or nil
+      M.annotate(motivation, range)
+    end, { nargs = "?", range = true, desc = desc })
+  end
+  annotation_command("HljodBookmark", "bookmarking", "Bookmark the playing position, loop span or selected lines")
+  annotation_command("HljodTag", "tagging", "Tag the cursor segment, loop span or selected lines with a code")
+  annotation_command("HljodComment", "commenting", "Comment on the cursor segment, loop span or selected lines")
+  vim.api.nvim_create_user_command("HljodAnnotationEdit", function(opts)
+    annotate.edit(vim.api.nvim_get_current_buf(), opts.args ~= "" and opts.args or nil)
+  end, { nargs = "?", desc = "Edit the tag or comment on the cursor line" })
+  vim.api.nvim_create_user_command("HljodAnnotationDelete", function()
+    annotate.delete(vim.api.nvim_get_current_buf())
+  end, { desc = "Delete an annotation on the cursor line" })
+  vim.api.nvim_create_user_command("HljodAnnotationsToggle", function()
+    M.toggle_annotations()
+  end, { desc = "Show or hide annotation signs" })
   vim.api.nvim_create_user_command("HljodHelp", function()
     M.help()
   end, { desc = "Show hljod key help" })

@@ -1,0 +1,582 @@
+-- Annotations in a proofreading buffer: capture, edit, delete, display,
+-- keys and commands. The session is attached but mpv is never started, so
+-- the playing position, the loop span and the duration are set directly.
+--
+-- Lines: 1 [00:00] first, 2 continuation of 1, 3 [00:05] second,
+-- 4 [00:10] third, 5 [00:20] fourth (the last segment).
+
+local hljod = require("hljod")
+local annotate = require("hljod.annotate")
+local annotations = require("hljod.annotations")
+local config = require("hljod.config")
+local keys = require("hljod.keys")
+
+local eq = MiniTest.expect.equality
+local helpers = dofile("tests/helpers.lua")
+
+local fixture_dir, bufnr, session, sidecar
+local real_input, real_select, real_notify
+local notices
+
+local function setup(extra)
+  hljod.setup(vim.tbl_extend("force", { waveform_editor = false, window = false }, extra or {}))
+end
+
+local T = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      fixture_dir = helpers.fixture_dir("annotate")
+      vim.fn.writefile({ "" }, fixture_dir .. "/clip.mp3")
+      vim.fn.writefile({
+        "[00:00.00] SPEAKER_00: first",
+        "SPEAKER_01: continued",
+        "[00:05.00] SPEAKER_01: second",
+        "[00:10.00] SPEAKER_00: third",
+        "[00:20.00] SPEAKER_01: fourth",
+      }, fixture_dir .. "/clip_proof.txt")
+      sidecar = fixture_dir .. "/clip_annotations.jsonl"
+      setup()
+      vim.cmd("edit " .. vim.fn.fnameescape(fixture_dir .. "/clip_proof.txt"))
+      bufnr = vim.api.nvim_get_current_buf()
+      session = hljod.get_session(bufnr)
+      assert(session, "buffer should be attached")
+      real_input, real_select, real_notify = vim.ui.input, vim.ui.select, vim.notify
+      notices = {}
+      vim.notify = function(message, level)
+        notices[#notices + 1] = { message = message, level = level }
+      end
+    end,
+    post_case = function()
+      vim.ui.input, vim.ui.select, vim.notify = real_input, real_select, real_notify
+      annotate.on_detach(bufnr)
+      vim.cmd("silent! %bwipeout!")
+      vim.fn.delete(fixture_dir, "rf")
+    end,
+  },
+})
+
+local function stored()
+  local list, invalid = annotations.read(sidecar)
+  return list or {}, invalid
+end
+
+local function only()
+  local list = stored()
+  eq(#list, 1)
+  return list[1]
+end
+
+local function cursor(lnum)
+  vim.api.nvim_win_set_cursor(0, { lnum, 0 })
+end
+
+local function answer(text)
+  vim.ui.input = function(_, cb)
+    cb(text)
+  end
+end
+
+local function notified(pattern)
+  for _, notice in ipairs(notices) do
+    if notice.message:find(pattern) then
+      return true
+    end
+  end
+  return false
+end
+
+T["bookmark"] = MiniTest.new_set()
+
+T["bookmark"]["is a point at the playing position"] = function()
+  session.last_time_pos = 12.3456
+  cursor(3)
+  eq(annotate.add(bufnr, "bookmarking"), true)
+  local annotation = only()
+  eq(annotation.obj.motivation, "bookmarking")
+  eq(annotation.obj.target.selector.value, "t=12.346")
+  eq(annotation.obj.target.source, "clip.mp3")
+  eq(annotation.obj.body, nil)
+  eq(annotation.end_, nil)
+end
+
+T["bookmark"]["without a position is a point at the cursor segment start"] = function()
+  session.last_time_pos = nil
+  cursor(4)
+  annotate.add(bufnr, "bookmarking")
+  eq(only().obj.target.selector.value, "t=10")
+end
+
+T["bookmark"]["on a loop span is a span"] = function()
+  session.loop_on, session.loop_a, session.loop_b = true, 7, 19.5
+  session.last_time_pos = 8
+  cursor(1)
+  annotate.add(bufnr, "bookmarking")
+  eq(only().obj.target.selector.value, "t=7,19.5")
+end
+
+T["bookmark"]["on selected lines is the span of their segments"] = function()
+  session.last_time_pos = 1
+  annotate.add(bufnr, "bookmarking", { first = 2, last = 4 })
+  eq(only().obj.target.selector.value, "t=0,20")
+end
+
+T["tag"] = MiniTest.new_set()
+
+T["tag"]["takes the cursor line's segment span"] = function()
+  answer("trygghet")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  local annotation = only()
+  eq(annotation.obj.motivation, "tagging")
+  eq(annotation.obj.body, { type = "TextualBody", purpose = "tagging", value = "trygghet" })
+  eq(annotation.obj.target.selector.value, "t=5,10")
+end
+
+T["tag"]["a continuation line belongs to the segment above"] = function()
+  answer("x")
+  cursor(2)
+  annotate.add(bufnr, "tagging")
+  eq(only().obj.target.selector.value, "t=0,5")
+end
+
+T["tag"]["the last segment ends at the duration, else after srt_last_seconds"] = function()
+  answer("x")
+  cursor(5)
+  annotate.add(bufnr, "tagging")
+  eq(only().obj.target.selector.value, "t=20,30")
+  vim.fn.delete(sidecar)
+  session.duration = 64.5
+  annotate.add(bufnr, "tagging")
+  eq(only().obj.target.selector.value, "t=20,64.5")
+end
+
+T["tag"]["takes the loop span while a loop is on"] = function()
+  answer("x")
+  session.loop_on, session.loop_a, session.loop_b = true, 3, 8
+  cursor(5)
+  annotate.add(bufnr, "tagging")
+  eq(only().obj.target.selector.value, "t=3,8")
+end
+
+T["tag"]["takes the selected lines"] = function()
+  answer("x")
+  cursor(1)
+  annotate.add(bufnr, "tagging", { first = 3, last = 4 })
+  eq(only().obj.target.selector.value, "t=5,20")
+  annotate.add(bufnr, "tagging", { first = 4, last = 3 })
+  eq(#stored(), 2)
+end
+
+T["tag"]["free text is allowed next to a code list, written trimmed"] = function()
+  vim.fn.writefile({ "trygghet" }, fixture_dir .. "/codes.txt")
+  answer("  something else  ")
+  annotate.add(bufnr, "tagging")
+  eq(only().obj.body.value, "something else")
+end
+
+T["tag"]["the prompt completes from the code list"] = function()
+  vim.fn.writefile({ "\239\187\191trygghet", "# note", "otrygghet", "kontroll" }, fixture_dir .. "/codes.txt")
+  local seen
+  vim.ui.input = function(opts, cb)
+    seen = opts
+    cb("trygghet")
+  end
+  annotate.add(bufnr, "tagging")
+  eq(seen.completion, "customlist,v:lua.require'hljod.annotate'.complete")
+  eq(annotate.complete(""), { "trygghet", "otrygghet", "kontroll" })
+  eq(annotate.complete("try"), { "trygghet", "otrygghet" })
+  eq(annotate.complete("TRYG"), { "trygghet", "otrygghet" })
+  eq(annotate.complete("zzz"), {})
+  eq(only().obj.body.value, "trygghet")
+end
+
+T["tag"]["the code list override beats a codes.txt on the way up"] = function()
+  vim.fn.writefile({ "nearby" }, fixture_dir .. "/codes.txt")
+  vim.fn.writefile({ "chosen" }, fixture_dir .. "/mine.txt")
+  setup({ annotation_codes = fixture_dir .. "/mine.txt" })
+  eq((annotate.codes(bufnr)), { "chosen" })
+end
+
+T["tag"]["a cancelled or blank prompt writes nothing"] = function()
+  answer(nil)
+  annotate.add(bufnr, "tagging")
+  answer("   ")
+  annotate.add(bufnr, "tagging")
+  eq(vim.fn.filereadable(sidecar), 0)
+end
+
+T["tag"]["a text given as an argument skips the prompt"] = function()
+  vim.ui.input = function()
+    error("must not prompt")
+  end
+  annotate.add(bufnr, "tagging", { value = "direkt" })
+  eq(only().obj.body.value, "direkt")
+end
+
+T["comment"] = MiniTest.new_set()
+
+T["comment"]["is stored with the comment purpose"] = function()
+  answer("Ironiskt menat?")
+  cursor(4)
+  annotate.add(bufnr, "commenting")
+  local annotation = only()
+  eq(annotation.obj.motivation, "commenting")
+  eq(annotation.obj.body.purpose, "commenting")
+  eq(annotation.obj.body.value, "Ironiskt menat?")
+  eq(annotation.obj.target.selector.value, "t=10,20")
+end
+
+T["creator"] = MiniTest.new_set()
+
+T["creator"]["is written only when annotation_creator is set"] = function()
+  answer("x")
+  annotate.add(bufnr, "tagging")
+  eq(only().obj.creator, nil)
+  vim.fn.delete(sidecar)
+  setup({ annotation_creator = "KN" })
+  annotate.add(bufnr, "tagging")
+  eq(only().obj.creator, { type = "Person", nickname = "KN" })
+end
+
+T["sidecar"] = MiniTest.new_set()
+
+T["sidecar"]["lives next to the proofreading file and keeps unusable lines"] = function()
+  vim.fn.writefile({ "garbage" }, sidecar)
+  answer("x")
+  annotate.add(bufnr, "tagging")
+  annotate.add(bufnr, "bookmarking")
+  local list, invalid = stored()
+  eq(#list, 2)
+  eq(invalid, { "garbage" })
+  local lines = vim.fn.readfile(sidecar)
+  eq(lines[#lines], "garbage")
+  eq(notified("1 unusable line"), true)
+end
+
+T["sidecar"]["warns once per path about unusable lines"] = function()
+  vim.fn.writefile({ "garbage" }, sidecar)
+  answer("x")
+  annotate.add(bufnr, "tagging")
+  annotate.add(bufnr, "tagging")
+  local count = 0
+  for _, notice in ipairs(notices) do
+    if notice.message:find("unusable") then
+      count = count + 1
+    end
+  end
+  eq(count, 1)
+end
+
+T["sidecar"]["other tools' additions between two actions are not lost"] = function()
+  answer("x")
+  annotate.add(bufnr, "tagging")
+  local lines = vim.fn.readfile(sidecar)
+  local foreign = vim.json.decode(lines[1])
+  foreign.id = "urn:uuid:foreign"
+  foreign.extra = { kept = true }
+  lines[#lines + 1] = vim.json.encode(foreign)
+  vim.fn.writefile(lines, sidecar)
+  annotate.add(bufnr, "bookmarking")
+  local list = stored()
+  eq(#list, 3)
+  local found
+  for _, annotation in ipairs(list) do
+    if annotation.obj.id == "urn:uuid:foreign" then
+      found = annotation
+    end
+  end
+  eq(found.obj.extra, { kept = true })
+end
+
+T["sidecar"]["is never touched by the proofreading file or an unattached buffer"] = function()
+  vim.cmd("enew")
+  local other = vim.api.nvim_get_current_buf()
+  eq(annotate.add(other, "bookmarking"), false)
+  eq(notified("not attached"), true)
+  eq(vim.fn.filereadable(sidecar), 0)
+end
+
+T["delete"] = MiniTest.new_set()
+
+T["delete"]["removes the only annotation on the cursor line"] = function()
+  answer("a")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  cursor(4)
+  annotate.add(bufnr, "tagging")
+  cursor(3)
+  annotate.delete(bufnr)
+  local list = stored()
+  eq(#list, 1)
+  eq(list[1].start, 10)
+end
+
+T["delete"]["asks which when there are several"] = function()
+  answer("kod")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  annotate.add(bufnr, "bookmarking", { first = 3, last = 3 })
+  eq(#stored(), 2)
+  local offered
+  vim.ui.select = function(items, _, cb)
+    offered = #items
+    for i, item in ipairs(items) do
+      if item.obj.motivation == "tagging" then
+        cb(item, i)
+      end
+    end
+  end
+  annotate.delete(bufnr)
+  eq(offered, 2)
+  local list = stored()
+  eq(#list, 1)
+  eq(list[1].obj.motivation, "bookmarking")
+end
+
+T["delete"]["says so when the line has no annotation"] = function()
+  cursor(1)
+  annotate.delete(bufnr)
+  eq(notified("no annotation to delete"), true)
+end
+
+T["delete"]["a span annotation belongs to the line where it starts"] = function()
+  annotate.add(bufnr, "bookmarking", { first = 3, last = 5 })
+  cursor(4)
+  annotate.delete(bufnr)
+  eq(#stored(), 1)
+  cursor(3)
+  annotate.delete(bufnr)
+  eq(#stored(), 0)
+end
+
+T["edit"] = MiniTest.new_set()
+
+T["edit"]["changes a comment's text and sets modified, not created"] = function()
+  answer("first")
+  cursor(3)
+  annotate.add(bufnr, "commenting")
+  local before = only()
+  answer("second")
+  annotate.edit(bufnr)
+  local after = only()
+  eq(after.obj.body.value, "second")
+  eq(after.obj.id, before.obj.id)
+  eq(after.obj.created, before.obj.created)
+  eq(type(after.obj.modified), "string")
+  eq(after.start, before.start)
+end
+
+T["edit"]["changes a tag's code, offering the old one as the default"] = function()
+  answer("old")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  local default
+  vim.ui.input = function(opts, cb)
+    default = opts.default
+    cb("new")
+  end
+  annotate.edit(bufnr)
+  eq(default, "old")
+  eq(only().obj.body.value, "new")
+end
+
+T["edit"]["an unchanged text is not a modification"] = function()
+  answer("same")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  annotate.edit(bufnr)
+  eq(only().obj.modified, nil)
+end
+
+T["edit"]["a bookmark has nothing to edit"] = function()
+  cursor(3)
+  annotate.add(bufnr, "bookmarking")
+  annotate.edit(bufnr)
+  eq(notified("no annotation to edit"), true)
+  eq(only().obj.modified, nil)
+end
+
+T["edit"]["the text can be given as an argument"] = function()
+  answer("a")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  vim.ui.input = function()
+    error("must not prompt")
+  end
+  annotate.edit(bufnr, "b")
+  eq(only().obj.body.value, "b")
+end
+
+T["display"] = MiniTest.new_set()
+
+local function marks(details)
+  return vim.api.nvim_buf_get_extmarks(bufnr, annotate.namespace(), 0, -1, { details = details })
+end
+
+T["display"]["is off by default and adds nothing to the buffer"] = function()
+  answer("a")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  eq(annotate.display_mode(bufnr), nil)
+  eq(#marks(), 0)
+  eq(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)[3], "[00:05.00] SPEAKER_01: second")
+end
+
+T["display"]["the toggle shows a sign on the segment's first line"] = function()
+  answer("a")
+  cursor(3)
+  annotate.add(bufnr, "tagging")
+  cursor(1)
+  annotate.add(bufnr, "commenting", { value = "c" })
+  eq(annotate.toggle_display(bufnr), "sign")
+  local found = marks(true)
+  eq(#found, 2)
+  eq({ found[1][2], found[2][2] }, { 0, 2 })
+  eq(vim.trim(found[1][4].sign_text), "c")
+  eq(vim.trim(found[2][4].sign_text), "t")
+  eq(annotate.toggle_display(bufnr), nil)
+  eq(#marks(), 0)
+end
+
+T["display"]["several kinds on one line share one sign"] = function()
+  cursor(3)
+  annotate.add(bufnr, "bookmarking")
+  annotate.add(bufnr, "tagging", { value = "t" })
+  annotate.toggle_display(bufnr)
+  local found = marks(true)
+  eq(#found, 1)
+  eq(vim.trim(found[1][4].sign_text), "*")
+end
+
+T["display"]["the configured mode is used by the toggle and at attach"] = function()
+  setup({ annotation_display = "text" })
+  cursor(3)
+  annotate.add(bufnr, "tagging", { value = "trygghet" })
+  annotate.add(bufnr, "commenting", { value = "Ironiskt menat?" })
+  eq(annotate.toggle_display(bufnr), "text")
+  local found = marks(true)
+  eq(#found, 1)
+  eq(found[1][4].sign_text, nil)
+  local shown = found[1][4].virt_text[1][1]
+  eq(shown == '#trygghet  "Ironiskt menat?"' or shown == '"Ironiskt menat?"  #trygghet', true, shown)
+  annotate.on_detach(bufnr)
+  eq(#marks(), 0)
+  annotate.on_attach(bufnr)
+  eq(annotate.display_mode(bufnr), "text")
+  eq(#marks(), 1)
+end
+
+T["display"]["follows a new annotation and an edit of the buffer"] = function()
+  annotate.toggle_display(bufnr)
+  eq(#marks(), 0)
+  cursor(4)
+  annotate.add(bufnr, "tagging", { value = "x" })
+  eq(#marks(), 1)
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "[00:00.00] SPEAKER_00: new first" })
+  vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+  eq(marks()[1][2], 4)
+end
+
+T["display"]["a deleted annotation disappears at once"] = function()
+  cursor(3)
+  annotate.add(bufnr, "tagging", { value = "x" })
+  annotate.toggle_display(bufnr)
+  eq(#marks(), 1)
+  annotate.delete(bufnr)
+  eq(#marks(), 0)
+end
+
+T["keys"] = MiniTest.new_set()
+
+T["keys"]["annotation keys are mapped, three of them also in visual mode"] = function()
+  local effective = keys.effective()
+  for _, action in ipairs({
+    "annotate_bookmark",
+    "annotate_tag",
+    "annotate_comment",
+    "annotate_edit",
+    "annotate_delete",
+    "annotate_display",
+  }) do
+    local normal = vim.fn.maparg(effective[action], "n", false, true)
+    eq(type(normal.callback), "function", action)
+    local visual = vim.fn.maparg(effective[action], "x", false, true)
+    eq(type(visual.callback) == "function", keys.visual_actions[action] == true, action)
+  end
+end
+
+T["keys"]["the tag key tags the cursor segment"] = function()
+  answer("viaKey")
+  cursor(4)
+  local map = vim.fn.maparg(keys.effective().annotate_tag, "n", false, true)
+  map.callback()
+  eq(only().obj.body.value, "viaKey")
+  eq(only().obj.target.selector.value, "t=10,20")
+end
+
+T["keys"]["the tag key in visual mode tags the selected lines"] = function()
+  answer("viaVisual")
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+  vim.cmd("normal! 3GVj")
+  local map = vim.fn.maparg(keys.effective().annotate_tag, "x", false, true)
+  map.callback()
+  eq(only().obj.target.selector.value, "t=5,20")
+end
+
+T["keys"]["are in the help listing"] = function()
+  local text = table.concat(require("hljod.help").lines(), "\n")
+  for _, action in ipairs({
+    "annotate_bookmark",
+    "annotate_tag",
+    "annotate_comment",
+    "annotate_edit",
+    "annotate_delete",
+  }) do
+    eq(text:find(keys.describe(action), 1, true) ~= nil, true, action)
+  end
+  eq(text:find(keys.effective().annotate_tag, 1, true) ~= nil, true)
+end
+
+T["commands"] = MiniTest.new_set()
+
+T["commands"]["tag and comment take their text from the argument"] = function()
+  cursor(3)
+  vim.cmd("HljodTag trygghet")
+  vim.cmd("HljodComment Ironiskt menat?")
+  vim.cmd("HljodBookmark")
+  local list = stored()
+  eq(#list, 3)
+  local values = {}
+  for _, annotation in ipairs(list) do
+    values[#values + 1] = annotation.obj.motivation
+      .. ":"
+      .. tostring(annotation.obj.body and annotation.obj.body.value)
+  end
+  table.sort(values)
+  eq(values, { "bookmarking:nil", "commenting:Ironiskt menat?", "tagging:trygghet" })
+end
+
+T["commands"]["a range selects the lines"] = function()
+  vim.cmd("3,4HljodTag over")
+  eq(only().obj.target.selector.value, "t=5,20")
+end
+
+T["config"] = MiniTest.new_set()
+
+T["config"]["rejects bad annotation settings"] = function()
+  for _, bad in ipairs({ { annotation_creator = 5 }, { annotation_codes = "" }, { annotation_display = "banner" } }) do
+    eq(pcall(config.setup, bad), false)
+  end
+  eq(
+    pcall(config.setup, { annotation_display = "both", annotation_codes = "/x/codes.txt", annotation_creator = "KN" }),
+    true
+  )
+end
+
+T["config"]["the sidecar path follows the proofreading file"] = function()
+  setup({ proof_suffix = "_korr" })
+  local layout = config.derive_paths("/data/in/intervju03_korr.txt")
+  eq(layout.annotations, "/data/in/intervju03_annotations.jsonl")
+end
+
+return T

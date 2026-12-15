@@ -186,16 +186,21 @@ local T = MiniTest.new_set({
   },
 })
 
-T["visual keys: only play from line and loop are mapped in x mode"] = function()
+T["visual keys: only the visual actions are mapped in x mode"] = function()
+  local expected = vim.tbl_keys(keys.visual_actions)
+  table.sort(expected)
+  MiniTest.expect.equality(expected, {
+    "annotate_bookmark",
+    "annotate_comment",
+    "annotate_tag",
+    "loop_toggle",
+    "play_from_line",
+  })
   local effective = keys.effective()
   for action in pairs(keys.suffixes) do
     local map = vim.fn.maparg(effective[action], "x", false, true)
     local mapped = type(map.callback) == "function"
-    MiniTest.expect.equality(
-      mapped,
-      action == "play_from_line" or action == "loop_toggle",
-      { fail_reason = action .. " in x mode" }
-    )
+    MiniTest.expect.equality(mapped, keys.visual_actions[action] == true, { fail_reason = action .. " in x mode" })
   end
 end
 
