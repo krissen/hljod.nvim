@@ -10,6 +10,13 @@ T["parse_line parses timestamp, speaker and text"] = function()
   MiniTest.expect.equality(segment.text_col0, #"[01:23.45] SPEAKER_00: ")
 end
 
+T["text_col0 stays at the start of the text when the line has trailing whitespace"] = function()
+  local labelled = parser.parse_line("[01:23.45] SPEAKER_00: hello  \t ")
+  MiniTest.expect.equality({ labelled.text, labelled.text_col0 }, { "hello", #"[01:23.45] SPEAKER_00: " })
+  local plain = parser.parse_line("[01:23.45] hello  ")
+  MiniTest.expect.equality({ plain.text, plain.text_col0 }, { "hello", #"[01:23.45] " })
+end
+
 T["parse_line accepts minutes over 59 and three fraction digits"] = function()
   local segment = parser.parse_line("[75:10.500] SPEAKER_01: late")
   MiniTest.expect.equality(segment.start, 4510.5)
