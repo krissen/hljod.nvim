@@ -297,6 +297,23 @@ def reply_cases():
             {"speakers": {"Eva": "Eva"}},
             set(),
         ),
+        # A name nobody knows, typed over the suggestion: no new reply, the line is text of the
+        # speaker above (what the notice at the end of insert mode says; the advised variant is
+        # the case above, with the name in `speakers`).
+        (
+            "a reply of a name nobody knows is text of the speaker above",
+            [hej, "Eva: Mm.", vad],
+            two,
+            None,
+            set(),
+        ),
+        (
+            "a reply whose colon is missing is text of the speaker above",
+            [hej, "SPEAKER_01 Mm.", vad],
+            two,
+            None,
+            set(),
+        ),
         ("new reply after the last row [reply]", [hej, vad, "SPEAKER_01: Mm."], two, None, set()),
         (
             "new reply of two sentences after a row [reply]",
