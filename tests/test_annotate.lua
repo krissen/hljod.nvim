@@ -10,6 +10,7 @@ local annotate = require("hljod.annotate")
 local annotations = require("hljod.annotations")
 local config = require("hljod.config")
 local keys = require("hljod.keys")
+local player = require("hljod.player")
 
 local eq = MiniTest.expect.equality
 local helpers = dofile("tests/helpers.lua")
@@ -949,6 +950,81 @@ T["segment spans"]["a zero-length duplicate segment is refused, its twin works"]
   cursor(2)
   annotate.add(bufnr, "tagging", { value = "x" })
   eq(only().obj.target.selector.value, "t=5,9")
+end
+
+T["last segment"] = MiniTest.new_set()
+
+local function last_stamp_at_50()
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+    "[00:00.00] SPEAKER_00: first",
+    "[00:50.00] SPEAKER_01: last",
+  })
+end
+
+local function foreign(start, end_, text)
+  return annotations.encode(assert(annotations.new({
+    motivation = "commenting",
+    start = start,
+    end_ = end_,
+    value = text,
+    source = "clip.mp3",
+  })))
+end
+
+T["last segment"]["an annotation past the provisional end belongs to the last line"] = function()
+  last_stamp_at_50()
+  eq(session.duration, nil)
+  vim.fn.writefile({ foreign(55, 60, "late"), foreign(60, 62, "later") }, sidecar)
+  annotate.toggle_display(bufnr)
+  local found = marks(true)
+  eq(#found, 1)
+  eq(found[1][2], 1)
+end
+
+T["last segment"]["can be edited and deleted from the last line"] = function()
+  last_stamp_at_50()
+  vim.fn.writefile({ foreign(60, 62, "late") }, sidecar)
+  cursor(2)
+  annotate.edit(bufnr, "changed")
+  eq(only().obj.body.value, "changed")
+  annotate.delete(bufnr)
+  eq(#stored(), 0)
+end
+
+T["last segment"]["a new capture still takes the coverage span"] = function()
+  last_stamp_at_50()
+  cursor(2)
+  annotate.add(bufnr, "tagging", { value = "x" })
+  eq(only().obj.target.selector.value, "t=50,60")
+end
+
+T["last segment"]["setting the duration refreshes the display without a save"] = function()
+  last_stamp_at_50()
+  vim.fn.writefile({ foreign(55, 58, "a"), foreign(10, 12, "b") }, sidecar)
+  annotate.toggle_display(bufnr)
+  eq(#marks(), 2)
+  vim.api.nvim_buf_clear_namespace(bufnr, annotate.namespace(), 0, -1)
+  eq(#marks(), 0)
+  session.duration = nil
+  player.set_duration(session, 90)
+  eq(#marks(), 2)
+end
+
+T["last segment"]["a rebuilt segment table refreshes the display, typing without a change does not"] = function()
+  vim.fn.writefile({ foreign(1, 2, "a") }, sidecar)
+  annotate.toggle_display(bufnr)
+  eq(marks()[1][2], 0)
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "[00:00.00] SPEAKER_00: new" })
+  player.rebuild_table(session, bufnr)
+  eq(marks()[1][2], 1)
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "[00:00.50] SPEAKER_00: shifts" })
+  player.rebuild_table(session, bufnr)
+  eq(#marks(), 1)
+  eq(marks()[1][2], 0)
+  -- No change in the mapping: a redraw would clear this marker.
+  local id = vim.api.nvim_buf_set_extmark(bufnr, annotate.namespace(), 0, 0, { virt_text = { { "probe" } } })
+  player.rebuild_table(session, bufnr)
+  eq(#vim.api.nvim_buf_get_extmark_by_id(bufnr, annotate.namespace(), id, {}) > 0, true)
 end
 
 return T

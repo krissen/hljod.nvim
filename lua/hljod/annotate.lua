@@ -84,9 +84,10 @@ local function span_at_line(layout, lnum)
 end
 
 --- The span an annotation starting at time t belongs to: the one that
---- contains t, or the first one when t is before it. nil after the last.
---- The one mapping from a start time to a line, used by display, edit and
---- delete.
+--- contains t; the first one when t is before it; the last one when t is at
+--- or after its start, whatever its provisional end (the last segment's end
+--- is only known once the duration is). The one mapping from a start time
+--- to a line, used by display, edit and delete.
 local function span_at_time(layout, t)
   local first = layout.spans[1]
   if not first then
@@ -95,8 +96,9 @@ local function span_at_time(layout, t)
   if t < first.start - TOLERANCE then
     return first
   end
-  for _, span in ipairs(layout.spans) do
-    if t >= span.start - TOLERANCE and t < span.end_ - TOLERANCE then
+  local count = #layout.spans
+  for i, span in ipairs(layout.spans) do
+    if t >= span.start - TOLERANCE and (i == count or t < span.end_ - TOLERANCE) then
       return span
     end
   end
@@ -470,6 +472,18 @@ end
 
 local SIGN = { bookmarking = "b", tagging = "t", commenting = "c" }
 
+-- What the line mapping depends on, per buffer, as of the last redraw from
+-- an event: the segment starts and the duration.
+local signature = {}
+
+local function mapping_signature(session)
+  local starts = {}
+  for i, segment in ipairs(session.segments or {}) do
+    starts[i] = segment.start
+  end
+  return tostring(session.duration) .. ":" .. table.concat(starts, ",")
+end
+
 --- Redraw the signs or virtual text of a buffer from the sidecar, or clear
 --- them when the display is off.
 function M.refresh(bufnr)
@@ -490,6 +504,7 @@ function M.refresh(bufnr)
     return
   end
   annotations.sort(list)
+  signature[bufnr] = mapping_signature(ctx.session)
   local layout = layout_of(bufnr, ctx.session)
   local per_line = {}
   for _, annotation in ipairs(list) do
@@ -574,6 +589,35 @@ function M.on_detach(bufnr)
     end
   end
 end
+
+--- Redraw when the segment table or the duration changed. Typing fires this
+--- on every change, so a redraw only happens when the signature differs.
+local function on_segments_changed(bufnr)
+  if not display[bufnr] then
+    signature[bufnr] = nil
+    return
+  end
+  local session = player.get_session_for_buffer(bufnr)
+  if not session then
+    return
+  end
+  local current = mapping_signature(session)
+  if signature[bufnr] ~= current then
+    signature[bufnr] = current
+    M.refresh(bufnr)
+  end
+end
+
+vim.api.nvim_create_autocmd("User", {
+  group = vim.api.nvim_create_augroup("HljodAnnotationsMapping", { clear = true }),
+  pattern = "HljodSegmentsChanged",
+  callback = function(args)
+    local bufnr = args.data and args.data.bufnr
+    if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+      on_segments_changed(bufnr)
+    end
+  end,
+})
 
 --- Current display mode of a buffer, nil when off.
 function M.display_mode(bufnr)
