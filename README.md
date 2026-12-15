@@ -69,7 +69,7 @@ Start playback with the play key (play/pause, play from line or play from start 
 
 The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the proofreading buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
-Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodHelp` (floating key table).
+Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodHelp` (floating key table).
 
 ## Coverage
 
@@ -85,9 +85,25 @@ A segment (a timestamped line up to the next one) counts as listened when played
 
 Coverage is measured from playback only. An unchanged line is not a reviewed line (a correct line needs no edit), and an edited line is not necessarily heard, so the text of the proofreading file plays no part in it.
 
+## Annotations
+
+Bookmarks, tags and comments on the recording, kept in a sidecar next to the proofreading file, `<clip>_annotations.jsonl`: one [W3C Web Annotation](https://www.w3.org/TR/annotation-model/) per line, anchored in the recording's time only. The proofreading file is never changed. A bookmark, a tag (one code) and a comment are separate lines even on the same span, so a tag maps to one coding in a QDA tool. The full format is in `docs/design.md`.
+
+A tag or comment applies to the segment on the cursor line, to the loop span while a loop is on, or in visual mode to the selected lines (from the start of the first line's segment to the end of the last line's). A bookmark is a point at the playing position, or a span for a loop or a selection. The tag key asks for a code with completion from the code list and also takes free text; the comment key asks for the text. An annotation belongs to the line of the segment where it starts. The edit key changes the text of a comment or the code of a tag on the cursor line, and the delete key removes an annotation on it; both ask which one when the line has several.
+
+```json
+{"@context":"http://www.w3.org/ns/anno.jsonld","id":"urn:uuid:3f1c0000-0000-4000-8000-000000000000","type":"Annotation","motivation":"tagging","created":"2026-12-15T09:12:00Z","body":{"type":"TextualBody","purpose":"tagging","value":"trygghet"},"target":{"source":"intervju03.wav","selector":{"type":"FragmentSelector","conformsTo":"http://www.w3.org/TR/media-frags/","value":"t=12.5,47.25"}}}
+```
+
+`t=` is seconds on the timeline of the proofreading file's stamps, `t=start,end` for a span and `t=start` for a point bookmark. The file is rewritten whole and atomically on every change, sorted by start time; a line this plugin cannot use is kept as it is after the others, and fields it does not know are kept. `creator` is written only when `annotation_creator` is set, so no personal data is stored by default.
+
+The code list is a plain text file, `codes.txt`: one code per line, blank lines and lines starting with `#` ignored. It is found by searching upward from the proofreading file's folder; `annotation_codes` points to another file. Without one, tags are free text. Codes are used exactly as written (no Unicode normalization, matching is case-sensitive).
+
+Signs or virtual text per line show where the annotations are: off by default; `annotation_display` chooses `"sign"`, `"text"` or `"both"` for when it is on, and the display key toggles it at runtime (`"sign"` when the setting is `false`).
+
 ## Keys
 
-A common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). The chords work in normal mode (press Esc first); play from line and loop on/off also work in visual mode, where they act on the selected lines. The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard).
+A common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). The chords work in normal mode (press Esc first); play from line, loop on/off and the three annotation capture keys also work in visual mode, where they act on the selected lines. The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard).
 
 | Action | Keys |
 |---|---|
@@ -103,6 +119,12 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 | Play from start | `<localleader>r` |
 | Stop mpv | `<localleader>s` |
 | Detach buffer | `<localleader>d` |
+| Bookmark (visual: the selected lines) | `<localleader>m` |
+| Tag with a code (visual: the selected lines) | `<localleader>t` |
+| Comment (visual: the selected lines) | `<localleader>c` |
+| Edit the tag or comment on the cursor line | `<localleader>e` |
+| Delete an annotation on the cursor line | `<localleader>x` |
+| Annotation signs on/off | `<localleader>a` |
 | Help | `<localleader>.` (or `:HljodHelp`) |
 
 Mappings are buffer-local (only on proofreading buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "§" })` selects the section-sign prefix on a Swedish keyboard, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. The action names `seek_back_3`, `seek_forward_3`, `speed_70`, `speed_100` and `speed_140` are historical: they name the key slot, not the amount, which follows the settings above (key descriptions, `:HljodHelp` and the winbar show the configured values). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type; without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss` / `STOPPED`, with `COMPARE` added while the overlay is on), the speed, and a short key reminder.
@@ -136,6 +158,9 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `speed_presets` | `{ 70, 100, 140 }` | percent set by the three preset keys (`speed_70`, `speed_100`, `speed_140`) |
 | `speed_step_percent` | `3` | additive percentage points of the speed step keys |
 | `coverage_max_speed` | `1.5` | playback at or below this speed counts as listened, `false` for no limit (see [Coverage](#coverage)); faster spans are logged but not counted |
+| `annotation_creator` | `""` | name written as `creator` on new annotations; empty writes none (see [Annotations](#annotations)) |
+| `annotation_codes` | `nil` | path of the code list; `nil` searches upward from the proofreading file's folder for `codes.txt` |
+| `annotation_display` | `false` | per-line display of annotations when on: `"sign"`, `"text"` or `"both"`; `false` for off (the display key then toggles `"sign"`) |
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
 | `diff_overlay` | `true` | allow the mini.diff compare overlay; `false` disables it entirely (needs mini.diff set up) |
 | `notify` | `true` | short action notifications (speed, loop, seek, follow, compare); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true, compare = true }`) to disable selectively |
