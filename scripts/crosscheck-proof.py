@@ -211,6 +211,29 @@ def nvim_verdicts(manifest):
     return json.loads(run.stdout)
 
 
+def plugin_proof_lines(datas):
+    """The proofreading lines hljod.nvim writes from each transcript (a list of dicts)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        manifest = []
+        for number, data in enumerate(datas):
+            path = Path(tmp) / f"{number}.json"
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            manifest.append({"name": str(number), "json": str(path)})
+        path = Path(tmp) / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        run = subprocess.run(
+            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "proof_lines.lua"), str(path)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    if run.returncode != 0:
+        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+    out = json.loads(run.stdout)
+    return [out[str(number)] for number in range(len(datas))]
+
+
 def synthetic_json():
     """Three segments; the last two start within 0.1 s (no unique key)."""
     return {
@@ -622,6 +645,42 @@ def reply_cases():
             {"corrections_global_insert"},
         ),
     ]
+
+
+def untouched_cases():
+    """Files hljod.nvim writes from transcripts whose texts have Unicode spaces and colons.
+
+    The lines come from the plugin's own writer, unedited; both programs must accept them
+    (a text that reads as "label: text" on its own gets an explicit empty label)."""
+    texts = [
+        "Note:{s}hello",
+        "Note:{s}hello{s}",
+        "{s}hello",
+        "hello{s}",
+        "hello{s}world",
+        "Anna:{s}",
+        "{s}",
+        "Hej:{s}x:{s}y",
+    ]
+    cases = []
+    for name, space in [
+        ("no-break space", "\u00a0"),
+        ("em space", "\u2003"),
+        ("ideographic space", "\u3000"),
+        ("narrow no-break space", "\u202f"),
+        ("next line (U+0085)", "\u0085"),
+        ("file separator (U+001F)", "\x1f"),
+    ]:
+        for speaker in ("SPEAKER_01", None):
+            segments = [{"start": 0.0, "end": 1.0, "text": "Hej alla.", "speaker": "SPEAKER_00"}]
+            for index, text in enumerate(texts, start=1):
+                seg = {"start": 5.0 * index, "end": 5.0 * index + 1, "text": text.format(s=space)}
+                if speaker:
+                    seg["speaker"] = speaker
+                segments.append(seg)
+            cases.append((f"untouched generated file, {name}, {speaker or 'no speaker'}", None, {"segments": segments}, None, set()))
+    written = plugin_proof_lines([case[2] for case in cases])
+    return [(name, lines, data, corr, expected) for (name, _, data, corr, expected), lines in zip(cases, written)]
 
 
 def builtin_cases():
@@ -1112,6 +1171,7 @@ def builtin_cases():
             set(),
         ),
         *reply_cases(),
+        *untouched_cases(),
     ]
 
 
@@ -1343,7 +1403,35 @@ VOCAB = [
     "x",
     "\u201dså.\u201d",
     "(ja.)",
+    "Note:",
+    "Anna:",
+    "Note:",
+    "Anna:",
 ]
+
+
+def spaced_text(rng, text):
+    """A segment text as WhisperX may have it: Unicode spaces between words, around the
+    text, after a colon, or the text a Unicode space alone (the writer strips it, as
+    Python's strip() does)."""
+    if rng.random() >= (0.8 if ":" in text else 0.3):
+        return text
+    if rng.random() < 0.1:
+        return rng.choice(UNICODE_SPACES)
+    words = text.split()
+    out = ""
+    for index, word in enumerate(words):
+        if index == 0:
+            out += word
+        elif words[index - 1].endswith(":") and rng.random() < 0.8:
+            out += rng.choice(UNICODE_SPACES) + word  # a colon and a Unicode space: a label?
+        else:
+            out += rng.choice([" ", rng.choice(UNICODE_SPACES)]) + word
+    if rng.random() < 0.3:
+        out = rng.choice(UNICODE_SPACES) + out
+    if rng.random() < 0.3:
+        out += rng.choice(UNICODE_SPACES)
+    return out
 
 
 def synthetic_transcript(rng):
@@ -1357,6 +1445,8 @@ def synthetic_transcript(rng):
         )
         if text and rng.random() < 0.15:
             text += " " + text.split()[-1]  # a repeated last word (_missing_tail)
+        words_of_text = text.split()
+        text = spaced_text(rng, text)
         seg = {
             "start": round(at, 3),
             "end": round(at + 0.5, 3),
@@ -1367,9 +1457,9 @@ def synthetic_transcript(rng):
             del seg["speaker"]
         mode = rng.random()
         if mode < 0.6:
-            seg["words"] = [{"word": word} for word in text.split()]
+            seg["words"] = [{"word": word} for word in words_of_text]
         elif mode < 0.75:
-            words = text.split()
+            words = list(words_of_text)
             if words:
                 index = rng.randrange(len(words))
                 words[index] = words[index].rstrip(".?!") or "y"
@@ -1527,12 +1617,33 @@ def synthetic_corrections(rng, data):
 
 
 def fuzz_synthetic_cases(count, seed):
-    """Random edits of short synthetic transcripts, with random corrections files."""
+    """Random edits of short synthetic transcripts, with random corrections files.
+
+    A tenth of the cases are "untouched": the file hljod.nvim writes from the transcript
+    (whose texts may have Unicode spaces and colons), unedited, which both programs
+    must accept. The rest start from that file or from the plain one, and are edited."""
     rng = random.Random(seed)
-    cases = []
+    plans = []
     for number in range(count):
         data = synthetic_transcript(rng)
-        lines = unicode_spaces(rng, synthetic_edit(rng, synthetic_proof(data)))
+        untouched = rng.random() < 0.1
+        if untouched:
+            data = {
+                "segments": [
+                    seg
+                    for seg in data["segments"]
+                    if seg.get("start") is not None and seg["text"].strip()
+                ]
+            }
+        plans.append((number, data, untouched))
+    written = plugin_proof_lines([data for _, data, _ in plans])
+    cases = []
+    for (number, data, untouched), plugin_lines in zip(plans, written):
+        if untouched:
+            cases.append((f"untouched {number}", plugin_lines, data, None, None))
+            continue
+        base = plugin_lines if rng.random() < 0.5 else synthetic_proof(data)
+        lines = unicode_spaces(rng, synthetic_edit(rng, base))
         cases.append(
             (f"synthetic {number}", lines, data, synthetic_corrections(rng, data), None)
         )
@@ -1568,6 +1679,10 @@ def run_fuzz(t2p, count, seed, source, tmpdir):
             hljod, message, inserts = [("crash", None, None)], repr(exc), 0
         plugin = verdicts[name]
         why = ["hljod crashed"] if hljod == [("crash", None, None)] else agreement(hljod, plugin)
+        if name.startswith("untouched") and not why and (hljod or plugin):
+            why = ["a file hljod.nvim wrote from the transcript was refused: " + message[:200]]
+        if name.startswith("untouched"):
+            reached["untouched generated files"] += 1
         rules = {rule for rule, _, _ in hljod}
         if why:
             stats["disagree"] += 1
