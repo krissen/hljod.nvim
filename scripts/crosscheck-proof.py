@@ -980,6 +980,9 @@ def main():
         help="what --fuzz edits: the samtal fixture or synthetic transcripts",
     )
     args = parser.parse_args()
+    # The hljod checkout is read only: importing it must not leave a
+    # __pycache__ there (or here).
+    sys.dont_write_bytecode = True
     sys.path.insert(0, args.hljod)
     import transcript2pandoc as t2p
 
