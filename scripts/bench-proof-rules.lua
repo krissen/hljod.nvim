@@ -4,7 +4,10 @@
 -- Prints one line per scenario: name, lines, seconds, problems. With max_seconds
 -- the exit status is 1 when any scenario is slower. Scenarios: a clean file, every
 -- other line relabelled (every segment needs a key), every timestamp but the first
--- removed (every segment merged), and times that match no segment.
+-- removed (every segment merged), times that match no segment, a new reply under every
+-- row (3000 rows with one reply each), and every timestamp but the first removed with the
+-- alternating speaker labels kept (one row of 3000 segments with 3000 speaker runs: the
+-- reply search of that row is over its limit and the row is not judged).
 local here = debug.getinfo(1, "S").source:sub(2)
 package.path = vim.fn.fnamemodify(here, ":p:h:h") .. "/lua/?.lua;" .. package.path
 local rules = require("hljod.proof_rules")
@@ -38,16 +41,31 @@ local function line(i, stamped, label, shift)
   return stamp .. (label or seg.speaker) .. ": " .. seg.text
 end
 
-local scenarios = { clean = {}, ["relabel every other line"] = {}, ["merge all but the first"] = {}, ["no match"] = {} }
+local names = {
+  "clean",
+  "relabel every other line",
+  "merge all but the first",
+  "no match",
+  "one new reply per row",
+  "merged, labels kept",
+}
+local scenarios = {}
+for _, name in ipairs(names) do
+  scenarios[name] = {}
+end
 for i = 1, count do
   scenarios.clean[i] = line(i, true)
   scenarios["relabel every other line"][i] = line(i, true, i % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
   scenarios["merge all but the first"][i] = i == 1 and line(i, true) or segs[i].text
   scenarios["no match"][i] = line(i, true, nil, 0.5 * i)
+  scenarios["merged, labels kept"][i] = i == 1 and line(i, true) or (segs[i].speaker .. ": " .. segs[i].text)
+  local lines = scenarios["one new reply per row"]
+  lines[#lines + 1] = line(i, true)
+  lines[#lines + 1] = (i % 2 == 0 and "SPEAKER_00" or "SPEAKER_01") .. ": Mm."
 end
 
 local slow = false
-for _, name in ipairs({ "clean", "relabel every other line", "merge all but the first", "no match" }) do
+for _, name in ipairs(names) do
   local lines = scenarios[name]
   local started = os.clock()
   local problems = rules.save_problems(lines, { segments = machine })
