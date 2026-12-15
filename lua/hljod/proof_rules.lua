@@ -35,8 +35,6 @@ local function py_spaces(text)
   )
 end
 
-local padded_spaces = parser.flat_spaces
-
 local function py_split(text)
   local words = {}
   for word in py_spaces(text):gmatch("%S+") do
@@ -408,23 +406,15 @@ local function parse_proof(lines, known, strict)
   end
 
   for lnum, raw in ipairs(lines) do
-    -- `line` is what the file says; `flat` is the same bytes with Unicode spaces as
-    -- ASCII ones, for matching only, so the text and the label keep their characters.
+    -- parser.split_* match with Unicode spaces as ASCII ones and cut from the line as the
+    -- file has it, so the text and the label keep their characters.
     local line = parser.normalize_line(raw)
-    local flat = padded_spaces(line)
     if #py_split(line) > 0 then
-      local minutes, seconds, fraction, at = flat:match("^%[(%d+):(%d+)%.(%d+)%]%s+()")
+      local minutes, seconds, fraction, rest = parser.split_timestamp(line)
       if minutes then
         local start = tonumber(minutes) * 60 + tonumber(seconds) + tonumber("0." .. fraction)
-        local rest = line:sub(at)
-        local flat_rest = flat:sub(at)
-        local colon, text_at = flat_rest:match("^.-():%s+()")
-        local label, text
-        if colon then
-          label, text = rest:sub(1, colon - 1), rest:sub(text_at)
-        end
-        local empty_end = flat_rest:match("^.-():%s*$")
-        local empty = empty_end and rest:sub(1, empty_end - 1)
+        local label, text = parser.split_label(rest)
+        local empty = parser.empty_label(rest)
         local speaker
         local problem
         if label and label == "" then
@@ -451,13 +441,8 @@ local function parse_proof(lines, known, strict)
           }
         end
       else
-        local empty_end = flat:match("^.-():%s*$")
-        local empty = empty_end and line:sub(1, empty_end - 1)
-        local colon, text_at = flat:match("^.-():%s+()")
-        local labelled, rest_text
-        if colon then
-          labelled, rest_text = line:sub(1, colon - 1), line:sub(text_at)
-        end
+        local empty = parser.empty_label(line)
+        local labelled, rest_text = parser.split_label(line)
         if line:match("^%[%d") then
           broken_line({ lnum = lnum, rule = "malformed_timestamp", category = "malformed" })
         elseif #segments == 0 then
