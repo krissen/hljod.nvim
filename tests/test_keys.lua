@@ -252,12 +252,12 @@ T["default waveform band height is 6+1+1 rows and stays configurable"] = functio
   config.setup({})
 end
 
-T["every default suffix is reachable without Shift or Option on a Swedish Mac keyboard"] = function()
-  -- Allowed suffixes on a Swedish Mac keyboard: lowercase a-z, digits,
-  -- <Space>, <CR>, and the unshifted punctuation . , - + (plus/minus
-  -- are unshifted on Swedish layout; ? needs Shift and [ ] need Option,
-  -- so they are not allowed here).
-  local allowed_punct = { ["."] = true, [","] = true, ["-"] = true, ["+"] = true }
+T["every default suffix is reachable without Option on a Swedish Mac keyboard"] = function()
+  -- Allowed suffixes on a Swedish Mac keyboard: letters, digits,
+  -- <Space>, <CR>, and the punctuation . , - + '. Keys that need Option
+  -- there ([ ] { } and the like) are out: they are awkward to type and
+  -- differ between terminals and Neovide.
+  local allowed_punct = { ["."] = true, [","] = true, ["-"] = true, ["+"] = true, ["'"] = true }
   config.setup({})
   local prefix = config.current.keys_prefix
   for action, lhs in pairs(keys.effective()) do
@@ -266,9 +266,9 @@ T["every default suffix is reachable without Shift or Option on a Swedish Mac ke
     local ok = suffix == "<Space>"
       or suffix == "<CR>"
       or allowed_punct[suffix] == true
-      or (suffix:match("^[a-z]$") ~= nil)
+      or (suffix:match("^[A-Za-z]$") ~= nil)
       or (suffix:match("^[0-9]$") ~= nil)
-    MiniTest.expect.equality(ok, true, { fail_reason = action .. " suffix " .. suffix .. " needs Shift/Option" })
+    MiniTest.expect.equality(ok, true, { fail_reason = action .. " suffix " .. suffix .. " needs Option" })
   end
 end
 

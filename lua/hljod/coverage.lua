@@ -250,6 +250,48 @@ function M.derive(segments, spans, opts)
   return result
 end
 
+--- Where "next unreviewed" / "previous unreviewed" goes. Walks the
+--- unreviewed segments of a `derive` result in file order, `count` steps
+--- from `current` (a segment index, 0 for before the first segment), and
+--- continues from the other end past the last (first) one.
+---
+--- direction: 1 for next, -1 for previous
+--- Returns target segment index and whether the walk wrapped, or nil when
+--- no segment is unreviewed.
+function M.unreviewed_target(result, current, direction, count)
+  local indexes = {}
+  for _, segment in ipairs(result.segments) do
+    if segment.status == "ogranskad" then
+      indexes[#indexes + 1] = segment.index
+    end
+  end
+  if #indexes == 0 then
+    return nil
+  end
+  table.sort(indexes)
+  local n = #indexes
+  -- Position of the walk in `indexes`, starting between entries: the
+  -- number of unreviewed segments strictly before the current one.
+  local before = 0
+  local on_current = false
+  for _, index in ipairs(indexes) do
+    if index < current then
+      before = before + 1
+    elseif index == current then
+      on_current = true
+    end
+  end
+  local position
+  if direction > 0 then
+    position = before + (on_current and 1 or 0) -- 0-based slot of the first one after
+  else
+    position = before - 1
+  end
+  position = position + (math.max(count or 1, 1) - 1) * direction
+  local wrapped = position < 0 or position >= n
+  return indexes[position % n + 1], wrapped
+end
+
 -- Span tracker: a small state machine fed with position events.
 
 --- A fresh tracker with no open span.

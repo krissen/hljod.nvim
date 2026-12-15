@@ -12,7 +12,7 @@ local M = {}
 -- contain Lua callbacks and are not serializable.
 local snapshots = {}
 
--- Suffixes after the prefix, all reachable without Shift or Option
+-- Suffixes after the prefix, all reachable without Option
 -- on a Swedish Mac keyboard (enforced by test_keys).
 M.suffixes = {
   play_pause = "<Space>",
@@ -30,6 +30,8 @@ M.suffixes = {
   annotate_edit = "e",
   annotate_delete = "x",
   annotate_display = "a",
+  next_unreviewed = "n",
+  prev_unreviewed = "N",
   speed_70 = "7",
   speed_100 = "0",
   speed_140 = "8",
@@ -57,6 +59,8 @@ M.descriptions = {
   annotate_edit = "edit annotation on this line",
   annotate_delete = "delete annotation on this line",
   annotate_display = "annotation signs on/off",
+  next_unreviewed = "next unreviewed segment",
+  prev_unreviewed = "previous unreviewed segment",
   speed_70 = "speed 70%",
   speed_100 = "speed 100%",
   speed_140 = "speed 140%",

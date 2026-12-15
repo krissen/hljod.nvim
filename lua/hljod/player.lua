@@ -211,18 +211,30 @@ function M.buf_state(session, bufnr)
   return nil
 end
 
---- Recompute the listened share from the loaded spans and the segments.
-local function coverage_recompute(session)
+--- The per-segment status of the bound buffer's coverage, derived with
+--- the same inputs for the winbar share and for the jump to unreviewed
+--- segments, so the two cannot disagree. Only closed spans count (the
+--- span being listened to is counted once it closes). nil when no
+--- coverage is loaded.
+local function coverage_derive(session)
   if not session.bufnr or not session.coverage_spans then
-    session.coverage_percent = nil
-    return
+    return nil
   end
   local cfg = config.current
-  local result = coverage.derive(session.segments or {}, session.coverage_spans, {
+  return coverage.derive(session.segments or {}, session.coverage_spans, {
     max_speed = cfg.coverage_max_speed,
     duration = session.duration,
     last_seconds = cfg.srt_last_seconds,
   })
+end
+
+--- Recompute the listened share from the loaded spans and the segments.
+local function coverage_recompute(session)
+  local result = coverage_derive(session)
+  if not result then
+    session.coverage_percent = nil
+    return
+  end
   session.coverage_percent = result.percent
   status.update(session)
 end
@@ -286,6 +298,7 @@ function M.rebuild_table(session, bufnr)
   session.segments = parser.parse_lines(lines)
   session.time_table = parser.build_time_table(session.segments)
   session.lines = lines
+  session.table_tick = vim.api.nvim_buf_get_changedtick(bufnr)
   session.ref_lines = nil
   if session.compare_on then
     -- The pairing of machine cues with proofreading lines depends on the
@@ -308,6 +321,22 @@ function M.rebuild_table(session, bufnr)
   coverage_recompute(session)
   announce_segments_changed(bufnr)
   return session.segments
+end
+
+--- Rebuild the segment table only when the buffer changed since the last
+--- build (its changedtick moved). For user actions that map the cursor or
+--- a time to a segment: a macro or a callback can edit the buffer and act
+--- before TextChanged has rebuilt the table. An unchanged buffer is left
+--- alone, so nothing a rebuild redoes (the compare overlay a user turned
+--- off by hand) is touched.
+function M.refresh_table(session, bufnr)
+  bufnr = bufnr or (session and session.bufnr)
+  if session and bufnr and session.bufnr == bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    if session.table_tick ~= vim.api.nvim_buf_get_changedtick(bufnr) then
+      return M.rebuild_table(session, bufnr)
+    end
+  end
+  return session and session.segments or {}
 end
 
 -- Central command dispatch: the ONE place that touches session.ipc.
@@ -1765,6 +1794,9 @@ function M.toggle_loop(bufnr, cb)
     end
     local pos = data
 
+    -- The buffer may have changed since the key was pressed, with no
+    -- TextChanged yet (a macro): map the position on the current text.
+    M.refresh_table(session, bufnr)
     local bstate = M.buf_state(session, bufnr)
     local time_table = bstate and bstate.time_table or {}
 
@@ -1868,6 +1900,7 @@ function M.shift_loop(bufnr, direction, cb)
   if session.duration then
     new_b = math.min(new_b, session.duration)
   end
+  M.refresh_table(session, bufnr)
   local bstate = M.buf_state(session, bufnr)
   local time_table = bstate and bstate.time_table or {}
   local entry = parser.line_for_time(time_table, new_a)
@@ -2056,6 +2089,58 @@ function M.toggle_compare(bufnr)
   return wanted
 end
 
+--- Move the cursor to the next (direction 1) or previous (-1) segment
+--- that is not yet listened to, `count` unreviewed segments on, wrapping
+--- past either end with a notice. The cursor moves; the player is not
+--- touched. Without a session for the buffer there is no coverage to
+--- read: a notice, no error and no movement. Returns the target line, or
+--- nil when the cursor did not move.
+function M.goto_unreviewed(bufnr, direction, count)
+  local session = M.get_session_for_buffer(bufnr)
+  if not session or session.bufnr ~= bufnr then
+    notify("hljod: no coverage for this buffer (not attached to a recording)", vim.log.levels.WARN)
+    return nil
+  end
+  -- Segments and coverage as of now, not as of the last TextChanged: a
+  -- macro can edit the buffer and jump before that fires.
+  M.refresh_table(session, bufnr)
+  local result = coverage_derive(session)
+  if not result then
+    notify("hljod: no coverage loaded for this buffer", vim.log.levels.WARN)
+    return nil
+  end
+  local win = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_buf(win) ~= bufnr then
+    win = vim.fn.bufwinid(bufnr)
+    if win == -1 then
+      return nil
+    end
+  end
+  local segments = session.segments or {}
+  local lnum = vim.api.nvim_win_get_cursor(win)[1]
+  local current = M.segment_index_at(segments, lnum) or 0
+  local target, wrapped = coverage.unreviewed_target(result, current, direction, count)
+  if not target then
+    notify("hljod: every segment is listened to", vim.log.levels.INFO)
+    return nil
+  end
+  local target_lnum = segments[target].lnum
+  -- Like Vim's n: the start goes on the jumplist (`` and <C-o> return to
+  -- it) and a fold around the target opens.
+  vim.api.nvim_win_call(win, function()
+    vim.cmd("normal! m'")
+    vim.api.nvim_win_set_cursor(win, { target_lnum, 0 })
+    vim.cmd("normal! zv")
+  end)
+  if wrapped then
+    notify(
+      direction > 0 and "hljod: search hit BOTTOM, continuing at TOP" or "hljod: search hit TOP, continuing at BOTTOM",
+      vim.log.levels.WARN
+    )
+  end
+  return target_lnum
+end
+
 --- Flip cursor following for a buffer's session. Returns the new state.
 --- Enabling syncs the cursor to the currently heard line immediately.
 function M.toggle_follow(bufnr)
@@ -2069,6 +2154,7 @@ function M.toggle_follow(bufnr)
     vim.b[target].hljod_follow = session.follow_cursor
   end
   if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
+    M.refresh_table(session, bufnr)
     local bstate = M.buf_state(session, bufnr)
     local time_table = bstate and bstate.time_table or {}
     local entry = parser.line_for_time(time_table, session.last_time_pos)
