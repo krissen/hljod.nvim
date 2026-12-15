@@ -137,6 +137,8 @@ A split does nothing, and a notice says why, when the cursor is in the timestamp
 
 Until the `--proof` conversion of hljod accepts a speaker change anywhere between two words (krissen/hljod#25), a split in the middle of a sentence is warned about at save like any other such change; a split at a sentence end, and a reply written with `o`, give no warning.
 
+A label that is left on the new line and that the reader does not know (a name typed over the field that is on no timestamped line, in neither the transcript nor `speakers` of `corrections.json`, as in `SPEAKER_Zed:` or `Eva:` for a speaker nobody has, or a label whose colon or space was removed) makes the line text of the speaker above, for hljod's conversion too. When insert mode is left a notice says so once, with the line number: write `SPEAKER_nn` or a speaker of the clip, or add the name to `speakers` in `corrections.json`, which the plugin reads again when the file is saved or the window is entered. The notice is for the line the key wrote only: not for the suggestion kept as it is, a label the reader knows, a line that was undone or deleted, or any other line. An empty reply, `SPEAKER_01: ` with nothing after it, is not a label problem; the save reports it as an empty speaker label.
+
 `snippet_engine` chooses the engine: `"builtin"` (the default) is Neovim's `vim.snippet`, `"luasnip"` is LuaSnip. LuaSnip is never loaded unless chosen; chosen but not installed, it gives one notice and the built-in engine is used. `<Tab>` is Neovim's own snippet jump with the built-in engine. A completion plugin that maps `<Tab>` keeps working: blink.cmp with `snippets = { preset = "luasnip" }` and `<Tab>` as `{ "snippet_forward", "fallback" }` jumps with both engines.
 
 ## Keys
