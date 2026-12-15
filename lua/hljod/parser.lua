@@ -193,7 +193,7 @@ function M.speakers_in(lines, labels, except)
       end
     end
   end
-  for index, line in ipairs(copy) do
+  for _, line in ipairs(copy) do
     if not M.parse_line(line) then
       local label = empty_speaker_label(line, known)
       if label then
