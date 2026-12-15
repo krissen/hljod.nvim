@@ -12,8 +12,10 @@ Usage:
       transcript and corrections files; exit 0 when every case agrees
   python3 -I scripts/crosscheck-proof.py --hljod DIR --proof P --json J [--corrections C]
       one real file: prints both verdicts, exit 0 when they agree
-  python3 -I scripts/crosscheck-proof.py --hljod DIR --fuzz N [--seed S]
-      N random edits of the samtal fixture; every warning must be a refusal and
+  python3 -I scripts/crosscheck-proof.py --hljod DIR --fuzz N [--seed S] [--fuzz-source samtal|synthetic]
+      N random edits, of the samtal fixture (default) or of short synthetic
+      transcripts with close starts, empty texts, partial word timestamps and
+      random corrections files; every warning must be a refusal and
       every refusal hljod.nvim checks must be warned about (hljod stops at its
       first problem, so hljod.nvim may report more)
 
@@ -515,6 +517,31 @@ def builtin_cases():
             {"corrections_ambiguous_key"},
         ),
         (
+            "deleted first line that fits a negative shift (one line left)",
+            ["[00:05.00] SPEAKER_01: Ja visst."],
+            {
+                "segments": [
+                    {"start": 0.0, "text": "Hej alla.", "speaker": "SPEAKER_00"},
+                    {"start": 5.0, "text": "Ja visst.", "speaker": "SPEAKER_01"},
+                ]
+            },
+            None,
+            {"leading_segment_missing"},
+        ),
+        (
+            "deleted first line before an empty segment",
+            ["[00:03.00] SPEAKER_01: Ja visst.", "[00:05.00] SPEAKER_00: Bra."],
+            {
+                "segments": [
+                    {"start": 1.0, "text": "", "speaker": "SPEAKER_00"},
+                    {"start": 3.0, "text": "Ja visst.", "speaker": "SPEAKER_01"},
+                    {"start": 5.0, "text": "Bra.", "speaker": "SPEAKER_00"},
+                ]
+            },
+            None,
+            {"leading_segment_missing"},
+        ),
+        (
             "speaker change in a segment without word timestamps",
             ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja."],
             {"segments": [{"start": 0.0, "text": "Hej. Ja.", "speaker": "SPEAKER_00"}]},
@@ -605,7 +632,7 @@ def report_case(name, expected, hljod, plugin, message, plugin_lnums, hljod_line
     return status != "FAIL"
 
 
-def fuzz_cases(count, seed):
+def fuzz_samtal_cases(count, seed):
     """Random edits of the fixture: (name, lines, machine json, corrections, None)."""
     raw = json.loads((FIXTURE / "samtal_raw.json").read_text(encoding="utf-8"))
     base = (
@@ -632,6 +659,7 @@ def fuzz_cases(count, seed):
                 "punct",
                 "blank",
                 "swap",
+                "malform",
             ]
         )
         line = lines[pick]
@@ -684,6 +712,8 @@ def fuzz_cases(count, seed):
             lines[pick] = re.sub(
                 r"[.?!]+( |$)", rng.choice([" ", ", ", ". "]), line, count=1
             )
+        elif kind == "malform" and match:
+            lines[pick] = match.group(1).replace(".", ",") + " " + match.group(2)
         elif kind == "blank":
             lines.insert(pick, "")
         elif kind == "swap" and pick + 1 < len(lines):
@@ -699,6 +729,179 @@ def fuzz_cases(count, seed):
     return cases
 
 
+VOCAB = [
+    "ja",
+    "nej",
+    "och",
+    "så",
+    "det",
+    "är",
+    "bra",
+    "Ja.",
+    "Nej.",
+    "Hej.",
+    "Okej.",
+    "tack.",
+    "va?",
+    "x",
+    "\u201dså.\u201d",
+    "(ja.)",
+]
+
+
+def synthetic_transcript(rng):
+    """A short transcript: close starts, empty texts, full/partial/no word timestamps."""
+    segments = []
+    at = 0.0
+    for _ in range(rng.randint(2, 6)):
+        at += rng.choice([0.03, 0.05, 0.06, 0.12, 1.0, 2.5, 0.25, 1.25])
+        text = " ".join(
+            rng.choice(VOCAB) for _ in range(rng.choice([0, 1, 2, 3, 4, 5]))
+        )
+        seg = {
+            "start": round(at, 3),
+            "end": round(at + 0.5, 3),
+            "text": text,
+            "speaker": rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_00"]),
+        }
+        if rng.random() < 0.15:
+            del seg["speaker"]
+        mode = rng.random()
+        if mode < 0.6:
+            seg["words"] = [{"word": word} for word in text.split()]
+        elif mode < 0.75:
+            words = text.split()
+            if words:
+                index = rng.randrange(len(words))
+                words[index] = words[index].rstrip(".?!") or "y"
+            seg["words"] = [{"word": word} for word in words]
+        if rng.random() < 0.05:
+            seg["start"] = None
+        segments.append(seg)
+    return {"segments": segments}
+
+
+def synthetic_proof(data):
+    """The unedited proofreading lines of a synthetic transcript."""
+    lines = []
+    for seg in data["segments"]:
+        if seg.get("start") is None:
+            continue
+        start = seg["start"]
+        speaker = seg.get("speaker") or "UNKNOWN"
+        lines.append(
+            f"[{int(start // 60):02d}:{start % 60:05.2f}] {speaker}: {seg['text']}".rstrip()
+        )
+    return lines
+
+
+def synthetic_edit(rng, lines):
+    """One to three edits: speaker changes at sentence ends, words, labels, joins, deletes."""
+    lines = list(lines)
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        if not lines:
+            break
+        pick = rng.randrange(len(lines))
+        kind = rng.choice(
+            ["sentsplit"] * 3
+            + ["strip", "word", "label", "split", "delete", "punct", "addtext", "join"]
+        )
+        line = lines[pick]
+        head, _, body = line.partition("] ")
+        if kind == "strip" and line.startswith("["):
+            lines[pick] = body if rng.random() < 0.5 else body.split(": ", 1)[-1]
+        elif kind == "word":
+            words = line.split(" ")
+            index = rng.randrange(1, len(words) + 1)
+            action = rng.choice(["drop", "change", "add"])
+            if action == "drop" and len(words) > 2:
+                del words[min(index, len(words) - 1)]
+            elif action == "change" and len(words) > 2:
+                words[min(index, len(words) - 1)] = rng.choice(VOCAB)
+            else:
+                words.insert(index, rng.choice(VOCAB))
+            lines[pick] = " ".join(words)
+        elif kind == "label" and line.startswith("["):
+            text = body.split(": ", 1)[-1]
+            lines[pick] = f"{head}] {rng.choice(['SPEAKER_00', 'SPEAKER_01'])}: {text}"
+        elif kind == "split":
+            words = line.split(" ")
+            if len(words) > 2:
+                cut = rng.randrange(2, len(words))
+                label = rng.choice(["SPEAKER_00: ", "SPEAKER_01: ", ""])
+                lines[pick : pick + 1] = [
+                    " ".join(words[:cut]),
+                    label + " ".join(words[cut:]),
+                ]
+        elif kind == "sentsplit":
+            words = line.split(" ")
+            ends = [
+                i + 1
+                for i, word in enumerate(words[:-1])
+                if i >= 1 and word.rstrip("\u201d)").endswith((".", "?", "!"))
+            ]
+            if ends:
+                cut = rng.choice(ends)
+                label = rng.choice(["SPEAKER_00: ", "SPEAKER_01: "])
+                rest = " ".join(words[cut:])
+                if rng.random() < 0.3:
+                    rest = rest.replace(".", "", 1)
+                lines[pick : pick + 1] = [" ".join(words[:cut]), label + rest]
+        elif kind == "delete":
+            del lines[pick]
+        elif kind == "punct":
+            lines[pick] = line.rstrip(".?!") if rng.random() < 0.5 else line + "."
+        elif kind == "addtext":
+            lines[pick] = line + " " + rng.choice(VOCAB)
+        elif kind == "join" and pick + 1 < len(lines):
+            following = lines[pick + 1]
+            joined = (
+                following.partition("] ")[2].split(": ", 1)[-1]
+                if following.startswith("[")
+                else following
+            )
+            lines[pick] = line + " " + joined
+            del lines[pick + 1]
+    return lines
+
+
+def synthetic_corrections(rng, data):
+    """None, or a corrections file: notes under time-column and decimal keys, an orphan key, speakers."""
+    if rng.random() < 0.6:
+        return None
+    segments = {}
+    for seg in data["segments"]:
+        if seg.get("start") is None or rng.random() < 0.6:
+            continue
+        start = seg["start"]
+        if rng.random() < 0.5:
+            key = f"{int(start // 60):02d}:{int(start % 60):02d}"
+        else:
+            key = f"{int(start // 60):02d}:{start % 60:04.1f}"
+        segments[key] = {"note": "n"}
+    if rng.random() < 0.2:
+        segments["09:59"] = {"note": "gone"}
+    corrections = {"segments": segments}
+    if rng.random() < 0.2:
+        corrections["speakers"] = {"SPEAKER_00": "Anna"}
+    if rng.random() < 0.05:
+        corrections["global"] = {"x": "y"}
+    return corrections
+
+
+def fuzz_synthetic_cases(count, seed):
+    """Random edits of short synthetic transcripts, with random corrections files."""
+    rng = random.Random(seed)
+    cases = []
+    for number in range(count):
+        data = synthetic_transcript(rng)
+        lines = synthetic_edit(rng, synthetic_proof(data))
+        cases.append(
+            (f"synthetic {number}", lines, data, synthetic_corrections(rng, data), None)
+        )
+    return cases
+
+
 def fuzz_agrees(hljod, plugin):
     """Every warning is a refusal; every checked refusal is warned about."""
     if not hljod:
@@ -706,26 +909,34 @@ def fuzz_agrees(hljod, plugin):
     return hljod == {"not checked"} or hljod <= plugin
 
 
-def run_fuzz(t2p, count, seed, tmpdir):
+def run_fuzz(t2p, count, seed, source, tmpdir):
     """Compare on random edits; returns True when no case disagrees."""
-    cases = fuzz_cases(count, seed)
-    manifest, texts = [], {}
-    json_path = tmpdir / "fuzz.json"
-    json_path.write_text(json.dumps(cases[0][2]), encoding="utf-8")
-    for index, (name, lines, _, _, _) in enumerate(cases):
+    make = fuzz_synthetic_cases if source == "synthetic" else fuzz_samtal_cases
+    cases = make(count, seed)
+    manifest, texts, paths = [], {}, {}
+    for index, (name, lines, machine, corrections, _) in enumerate(cases):
+        json_path = tmpdir / f"fuzz{index}.json"
+        json_path.write_text(json.dumps(machine), encoding="utf-8")
         proof_path = tmpdir / f"fuzz{index}.txt"
         texts[name] = "\n".join(lines) + "\n"
+        paths[name] = json_path
         proof_path.write_text(texts[name], encoding="utf-8")
-        manifest.append(
-            {"name": name, "proof": str(proof_path), "json": str(json_path)}
-        )
+        entry = {"name": name, "proof": str(proof_path), "json": str(json_path)}
+        if corrections:
+            corrections_path = tmpdir / f"fuzz{index}_corrections.json"
+            corrections_path.write_text(json.dumps(corrections), encoding="utf-8")
+            entry["corrections"] = str(corrections_path)
+        manifest.append(entry)
     verdicts = nvim_verdicts(manifest)
     stats = {"accepted": 0, "refused": 0, "unchecked": 0, "disagree": 0}
     tally = collections.Counter()
-    for name, _, _, _, _ in cases:
-        hljod, message = hljod_verdict(t2p, json_path, texts[name], None)
+    for name, _, _, corrections, _ in cases:
+        try:
+            hljod, message = hljod_verdict(t2p, paths[name], texts[name], corrections)
+        except Exception as exc:  # noqa: BLE001 (a crash in hljod is a finding, not a stop)
+            hljod, message = {"crash"}, repr(exc)
         plugin = {problem["rule"] for problem in verdicts[name]}
-        if not fuzz_agrees(hljod, plugin):
+        if "crash" in hljod or not fuzz_agrees(hljod, plugin):
             stats["disagree"] += 1
             print(
                 f"FAIL {name}: hljod={sorted(hljod)} nvim={sorted(plugin)}\n     hljod says: {message[:300]}"
@@ -738,7 +949,7 @@ def run_fuzz(t2p, count, seed, tmpdir):
         else:
             stats["refused"] += 1
             tally.update(hljod)
-    print(f"fuzz seed {seed}: {count} cases, {stats}")
+    print(f"fuzz {source} seed {seed}: {count} cases, {stats}")
     print(
         "refusals by rule: "
         + ", ".join(f"{rule} {n}" for rule, n in sorted(tally.items()))
@@ -762,6 +973,12 @@ def main():
     parser.add_argument(
         "--seed", type=int, default=1, help="seed for --fuzz (default 1)"
     )
+    parser.add_argument(
+        "--fuzz-source",
+        choices=["samtal", "synthetic"],
+        default="samtal",
+        help="what --fuzz edits: the samtal fixture or synthetic transcripts",
+    )
     args = parser.parse_args()
     sys.path.insert(0, args.hljod)
     import transcript2pandoc as t2p
@@ -769,7 +986,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         if args.fuzz:
-            sys.exit(0 if run_fuzz(t2p, args.fuzz, args.seed, tmpdir) else 1)
+            sys.exit(
+                0
+                if run_fuzz(t2p, args.fuzz, args.seed, args.fuzz_source, tmpdir)
+                else 1
+            )
         cases = []  # (name, proof text, json path, corrections dict | None, expected | None)
         if args.proof:
             if not args.json:
