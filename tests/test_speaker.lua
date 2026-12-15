@@ -490,4 +490,34 @@ T["normalise_label: known, same value, or padded, never shortened"] = function()
   eq(speaker.normalise_label("SPEAKER_12", { SPEAKER_012 = true }, 2), "SPEAKER_012")
 end
 
+-- which speakers exist
+
+T["speakers_in: untimed lines, empty labels and the clip count, the excluded line does not"] = function()
+  local parser = require("hljod.parser")
+  local lines = {
+    "[00:00.00] SPEAKER_00: Hej.",
+    "SPEAKER_1: Okej.",
+    "[00:05.00] Eva: Tja.",
+    "SPEAKER_2: ",
+    "Och mer.",
+  }
+  local got = parser.speakers_in(lines, { Zed = true })
+  eq(got, { SPEAKER_00 = true, SPEAKER_1 = true, Eva = true, SPEAKER_2 = true, Zed = true })
+  -- Line 2 does not vouch for its own label.
+  eq(parser.speakers_in(lines, nil, 2).SPEAKER_1, nil)
+  eq(parser.speakers_in(lines, nil, 4).SPEAKER_2, nil)
+end
+
+T["suggest: the next free number is never one that an untimed line has"] = function()
+  -- Another speaker on an untimed line is a speaker like any other, so it is suggested as it is,
+  -- and the free number is only reached when everybody known is the current speaker.
+  local lines = { "[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "SPEAKER_01: Okej.", "[00:05.00] SPEAKER_00: Tack." }
+  eq(speaker.plan_reply(lines, 3, nil).label, "SPEAKER_01")
+  eq(speaker.plan_reply(lines, 1, nil).label, "SPEAKER_01")
+  -- Only the current speaker: the lowest number that is not theirs.
+  eq(speaker.plan_reply({ "[00:00.00] SPEAKER_00: Hej." }, 1, nil).label, "SPEAKER_01")
+  -- An empty label names no speaker for the reader; the number it has is the free one.
+  eq(speaker.plan_reply({ "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: " }, 1, nil).label, "SPEAKER_01")
+end
+
 return T

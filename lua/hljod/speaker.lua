@@ -438,7 +438,7 @@ local function normalise_written(bufnr, lnum, session)
     return
   end
   local replacement =
-    M.normalise_label(label, parser.speaker_labels(lines, session and session.clip_labels), entry.width)
+    M.normalise_label(label, parser.speakers_in(lines, session and session.clip_labels, lnum), entry.width)
   if not replacement then
     return
   end

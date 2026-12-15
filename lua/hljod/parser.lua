@@ -171,10 +171,37 @@ local function empty_speaker_label(line, known)
   return nil
 end
 
---- The set of labels the reader takes as speakers in `lines`: those on timestamped lines, and
---- `labels` (see parse_lines). SPEAKER_nn labels count besides, see speaker_digits.
-function M.speaker_labels(lines, labels)
-  return known_speakers(lines, labels)
+--- Every speaker the buffer has: the speaker the reader gives any line (parse_lines, all parts, so
+--- labels on untimed lines count as well as those on timestamped ones), the label of a line that
+--- is only an empty label (`SPEAKER_01: `, which the reader skips but which names a speaker), and
+--- `labels` (the clip's own). Line `except` (a number, optional) is left out, as if it were blank:
+--- a line cannot vouch for its own label. Returns a set.
+function M.speakers_in(lines, labels, except)
+  local copy = vim.list_slice(lines)
+  if except then
+    copy[except] = ""
+  end
+  local known = known_speakers(copy, labels)
+  local out = {}
+  for label in pairs(labels or {}) do
+    out[label] = true
+  end
+  for _, segment in ipairs(M.parse_lines(copy, labels)) do
+    for _, part in ipairs(segment.parts) do
+      if part.speaker ~= "" then
+        out[part.speaker] = true
+      end
+    end
+  end
+  for index, line in ipairs(copy) do
+    if not M.parse_line(line) then
+      local label = empty_speaker_label(line, known)
+      if label then
+        out[label] = true
+      end
+    end
+  end
+  return out
 end
 
 --- Whether the reader takes line `lnum` for a line of its own and not for text of the line above:

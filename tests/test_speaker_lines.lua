@@ -612,4 +612,114 @@ for _, problem in ipairs(PROBLEMS) do
   end
 end
 
+-- Which speakers exist, for a number typed over the field: a speaker that is only on an untimed
+-- line counts as much as one on a timestamped line, in the JSON or in corrections.json, and the
+-- line the key wrote does not vouch for its own label.
+
+local EXISTING = {
+  { name = "only on a timestamped line", place = "timestamped" },
+  { name = "only on an untimed line above", place = "above" },
+  { name = "only on an untimed line below", place = "below" },
+  { name = "only in the JSON", place = "json" },
+  { name = "only in corrections.json", place = "corrections" },
+}
+
+for _, existing in ipairs(EXISTING) do
+  for _, width in ipairs({
+    { name = "same width", label = "SPEAKER_01" },
+    { name = "other width", label = "SPEAKER_1" },
+  }) do
+    for _, action in ipairs({ "o", "i" }) do
+      T[string.format("existing: %s, %s, %s", existing.name, width.name, action)] = function()
+        local x = width.label
+        local lines = { "[00:00.00] SPEAKER_00: Hej." }
+        if existing.place == "above" then
+          lines[#lines + 1] = x .. ": Okej."
+        end
+        lines[#lines + 1] = "[00:05.00] SPEAKER_07: Tja."
+        local cursor = #lines + 1
+        lines[cursor] = "[00:10.00] SPEAKER_00: Hej alla. Vad sa du?"
+        if existing.place == "below" then
+          lines[#lines + 1] = x .. ": Okej."
+        end
+        lines[#lines + 1] = existing.place == "timestamped" and ("[00:15.00] " .. x .. ": Nej.")
+          or "[00:15.00] SPEAKER_07: Nej."
+        local opts = {}
+        if existing.place == "json" then
+          opts.machine = { { 0, "Hej." }, { 5, "Tja.", "SPEAKER_07" }, { 20, "Extra.", x } }
+        elseif existing.place == "corrections" then
+          opts.corrections = { speakers = { [x] = x } }
+        end
+        local child = open_child(make_clip(lines, opts))
+        if action == "o" then
+          put_cursor(child, cursor, 0)
+          child.type_keys(",o")
+        else
+          put_cursor(child, cursor, #"[00:10.00] SPEAKER_00: Hej alla. ")
+          child.type_keys(",i")
+        end
+        wait_mode(child, "s")
+        -- The suggestion is SPEAKER_07 (the other speaker before the line); the digits typed over its
+        -- number name the speaker that exists, in whatever width it has.
+        eq(lines_of(child)[cursor + 1]:match("^[^:]+"), "SPEAKER_07")
+        child.type_keys(x:match("%d+$") == "01" and "1" or "1", "<Tab>")
+        finish(child)
+        eq(lines_of(child)[cursor + 1]:match("^[^:]+"), x, { fail_reason = existing.name .. ", " .. width.name })
+        eq(notes(child), {})
+        child.type_keys("u")
+        eq(lines_of(child), lines)
+      end
+    end
+  end
+end
+
+T["existing: SPEAKER_1 and SPEAKER_01 both exist, what was typed is kept"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_01: Hej.",
+    "[00:05.00] SPEAKER_00: Hej alla. Vad sa du?",
+    "SPEAKER_1: Okej.",
+    "[00:10.00] SPEAKER_00: Tack.",
+  }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 2, 0)
+  child.type_keys(",o")
+  wait_mode(child, "s")
+  eq(lines_of(child)[3], "SPEAKER_01: ")
+  child.type_keys("1", "<Tab>", "Mm.")
+  finish(child)
+  eq(lines_of(child)[3], "SPEAKER_1: Mm.")
+  child.type_keys("u")
+  put_cursor(child, 2, 0)
+  child.type_keys(",o")
+  wait_mode(child, "s")
+  child.type_keys("<Tab>", "Mm.")
+  finish(child)
+  eq(lines_of(child)[3], "SPEAKER_01: Mm.")
+end
+
+T["existing: an empty label of an earlier reply counts as a speaker, the written line itself does not"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_07: Hej.",
+    "[00:05.00] SPEAKER_00: Hej alla. Vad sa du?",
+    "SPEAKER_1: ",
+    "[00:10.00] SPEAKER_00: Tack.",
+  }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 2, 0)
+  child.type_keys(",o")
+  wait_mode(child, "s")
+  child.type_keys("1", "<Tab>", "Mm.")
+  finish(child)
+  eq(lines_of(child)[3], "SPEAKER_1: Mm.")
+  -- Nothing but the line itself has SPEAKER_1 here: it is padded.
+  local alone = { "[00:00.00] SPEAKER_07: Hej.", "[00:05.00] SPEAKER_00: Hej alla." }
+  local other = open_child(make_clip(alone))
+  put_cursor(other, 2, 0)
+  other.type_keys(",o")
+  wait_mode(other, "s")
+  other.type_keys("1", "<Tab>", "Mm.")
+  finish(other)
+  eq(lines_of(other)[3], "SPEAKER_01: Mm.")
+end
+
 return T
