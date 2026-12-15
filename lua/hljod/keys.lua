@@ -12,7 +12,7 @@ local M = {}
 -- contain Lua callbacks and are not serializable.
 local snapshots = {}
 
--- Suffixes after the prefix, all reachable without Shift or Option
+-- Suffixes after the prefix, all reachable without Option
 -- on a Swedish Mac keyboard (enforced by test_keys).
 M.suffixes = {
   play_pause = "<Space>",
