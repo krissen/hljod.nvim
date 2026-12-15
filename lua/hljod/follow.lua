@@ -3,6 +3,7 @@
 -- follow toggle is on and loop mode is off (design points c and d).
 local config = require("hljod.config")
 local parser = require("hljod.parser")
+local speaker = require("hljod.speaker")
 
 local M = {}
 
@@ -192,7 +193,16 @@ function M.on_time_pos(session, opts)
       hl_group = config.current.hl_group,
     })
   end
-  if session.follow_cursor and not session.loop_on and lnum and not (opts and opts.move_cursor == false) then
+  -- A speaker line being written (snippet active) keeps the cursor: following would take it out
+  -- of the snippet's field.
+  local writing = speaker.active(bufnr)
+  if
+    session.follow_cursor
+    and not session.loop_on
+    and not writing
+    and lnum
+    and not (opts and opts.move_cursor == false)
+  then
     M.set_cursor(bufnr, lnum, nil, true)
     for _, win in ipairs(windows_for_buffer(bufnr)) do
       scroll_if_offscreen(win, lnum)

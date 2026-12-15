@@ -89,6 +89,25 @@ function M.strip(text)
   return text:sub(first, flat:match("()%s*$") - 1)
 end
 
+--- The words of a line from byte `from` (1-based, default 1), as { first, last } byte positions
+--- (1-based, inclusive), split where Python's str.split() splits: on every space the syntax
+--- counts, Unicode ones too, so a word never contains one and the cut at a word keeps the
+--- line's own characters.
+function M.word_spans(line, from)
+  from = from or 1
+  local spans = {}
+  for first, after in M.flat_spaces(line):sub(from):gmatch("()%S+()") do
+    spans[#spans + 1] = { first + from - 1, after + from - 2 }
+  end
+  return spans
+end
+
+--- The digits of a label of the form SPEAKER_00 (the labels the format always recognises), or
+--- nil for any other label.
+function M.speaker_digits(label)
+  return label:match("^SPEAKER_(%d+)$")
+end
+
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
 --- text_col0 is the 0-based byte column where the text part starts.
 function M.parse_line(line)
@@ -120,8 +139,13 @@ function M.parse_line(line)
   }
 end
 
-local function known_speakers(lines)
+--- The labels that make a line a speaker change: those on timestamped lines of the buffer, plus
+--- `labels` (a set: the clip's own, see proof_rules.known_labels), and SPEAKER_00-style ones.
+local function known_speakers(lines, labels)
   local known = {}
+  for label in pairs(labels or {}) do
+    known[label] = true
+  end
   for _, line in ipairs(lines) do
     local segment = M.parse_line(line)
     if segment and segment.speaker ~= "" then
@@ -133,7 +157,7 @@ end
 
 local function speaker_label_of(line, known)
   local label, text = M.split_label(line)
-  if label and text ~= "" and (known[label] or label:match("^SPEAKER_%d+$")) then
+  if label and text ~= "" and (known[label] or M.speaker_digits(label)) then
     return label, text
   end
   return nil
@@ -141,10 +165,55 @@ end
 
 local function empty_speaker_label(line, known)
   local label = M.empty_label(line)
-  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
+  if label and (known[label] or M.speaker_digits(label)) then
     return label
   end
   return nil
+end
+
+--- Every speaker the buffer has: the speaker the reader gives any line (parse_lines, all parts, so
+--- labels on untimed lines count as well as those on timestamped ones), the label of a line that
+--- is only an empty label (`SPEAKER_01: `, which the reader skips but which names a speaker), and
+--- `labels` (the clip's own). Line `except` (a number, optional) is left out, as if it were blank:
+--- a line cannot vouch for its own label. Returns a set.
+function M.speakers_in(lines, labels, except)
+  local copy = vim.list_slice(lines)
+  if except then
+    copy[except] = ""
+  end
+  local known = known_speakers(copy, labels)
+  local out = {}
+  for label in pairs(labels or {}) do
+    out[label] = true
+  end
+  for _, segment in ipairs(M.parse_lines(copy, labels)) do
+    for _, part in ipairs(segment.parts) do
+      if part.speaker ~= "" then
+        out[part.speaker] = true
+      end
+    end
+  end
+  for _, line in ipairs(copy) do
+    if not M.parse_line(line) then
+      local label = empty_speaker_label(line, known)
+      if label then
+        out[label] = true
+      end
+    end
+  end
+  return out
+end
+
+--- Whether the reader takes line `lnum` for a line of its own and not for text of the line above:
+--- a timestamped line, or one that starts with a speaker label it knows (`labels`, see
+--- parse_lines), with or without text after it.
+function M.starts_a_speaker_line(lines, lnum, labels)
+  local line = lines[lnum]
+  if not line or M.parse_line(line) then
+    return line ~= nil
+  end
+  local known = known_speakers(lines, labels)
+  return speaker_label_of(line, known) ~= nil or empty_speaker_label(line, known) ~= nil
 end
 
 --- Parse buffer lines into segments with 1-based line numbers.
@@ -156,8 +225,11 @@ end
 --- fields describe its first line. Blank lines and orphan lines
 --- before the first timestamped line are skipped here (orphans are
 --- reported by unparsed_lines for the D4 warning).
-function M.parse_lines(lines)
-  local known = known_speakers(lines)
+--- `labels` is an optional set of the clip's own speaker labels (proof_rules.known_labels):
+--- a line that starts with one is a speaker change like one that starts with a label found
+--- on a timestamped line. Without it only those and SPEAKER_00-style labels count.
+function M.parse_lines(lines, labels)
+  local known = known_speakers(lines, labels)
   local segments = {}
   local current = nil
   for i, line in ipairs(lines) do
@@ -196,8 +268,8 @@ end
 --- for each: "orphan" (before the first timestamped segment),
 --- "malformed" (timestamp-like but does not parse), "empty"
 --- (empty speaker label). Each entry is { lnum = n, category = c }.
-function M.unparsed_lines(lines)
-  local known = known_speakers(lines)
+function M.unparsed_lines(lines, labels)
+  local known = known_speakers(lines, labels)
   local bad = {}
   local seen_segment = false
   for i, line in ipairs(lines) do
@@ -321,8 +393,8 @@ end
 --- Each segment ends where the next segment starts; the last segment ends
 --- at last_end. Returns (text, ok). ok is false when the parseable segment
 --- times are not monotonic, in which case text is nil.
-function M.to_srt(lines, last_end)
-  local segments = M.parse_lines(lines)
+function M.to_srt(lines, last_end, labels)
+  local segments = M.parse_lines(lines, labels)
   for i = 2, #segments do
     if segments[i].start < segments[i - 1].start then
       return nil, false

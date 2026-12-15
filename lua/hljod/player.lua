@@ -295,7 +295,7 @@ function M.rebuild_table(session, bufnr)
     return session and session.segments or {}
   end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  session.segments = parser.parse_lines(lines)
+  session.segments = parser.parse_lines(lines, session.clip_labels)
   session.time_table = parser.build_time_table(session.segments)
   session.lines = lines
   session.table_tick = vim.api.nvim_buf_get_changedtick(bufnr)
@@ -538,6 +538,7 @@ function M.attach_buffer(bufnr, audio_override)
   session.speed_choice = buffer_speed_choice(bufnr)
   session.speed_cache = session.speed_choice
   session.follow_cursor = buffer_follow_choice(bufnr)
+  subs.refresh_labels(session, bufnr)
   M.rebuild_table(session, bufnr)
   if config.current.waveform_editor then
     waveform.ensure_peaks(session)
@@ -1624,7 +1625,7 @@ function M.play_from_line(bufnr, cb)
   end
   -- plan: compute target segment without writing session state
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local segments = parser.parse_lines(lines)
+  local segments = parser.parse_lines(lines, session.clip_labels)
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
   local segment = segments[M.segment_index_at(segments, lnum) or 0]
   -- validate
@@ -1913,7 +1914,8 @@ end
 --- caller falls back to the duration, then to start + 10, as to_srt).
 local function plan_range(bufnr, first, last, cb)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local segments = parser.parse_lines(lines)
+  local session = M.get_session_for_buffer(bufnr)
+  local segments = parser.parse_lines(lines, session and session.clip_labels)
   local first_idx = M.segment_index_at(segments, first)
   local last_idx = M.segment_index_at(segments, last)
   if not first_idx or not last_idx then

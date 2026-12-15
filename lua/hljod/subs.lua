@@ -40,10 +40,10 @@ function M.write_revised(session, bufnr)
   end
   -- plan
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local unparsed = parser.unparsed_lines(lines)
-  local segments = parser.parse_lines(lines)
+  local unparsed = parser.unparsed_lines(lines, session.clip_labels)
+  local segments = parser.parse_lines(lines, session.clip_labels)
   local time_table = parser.build_time_table(segments)
-  local text, ok = parser.to_srt(lines, last_end_for(session, segments))
+  local text, ok = parser.to_srt(lines, last_end_for(session, segments), session.clip_labels)
   -- validate
   if #unparsed > 0 then
     notify("hljod: " .. parser.unparsed_warning(unparsed), vim.log.levels.WARN)
@@ -135,6 +135,37 @@ local function corrections_file(session, path)
   return data
 end
 
+--- What the files next to the clip say, as `proof_rules.save_problems` takes it:
+--- { segments = the machine transcript, corrections = the decoded corrections file }, each nil
+--- when the clip has none (or it cannot be read). The files are parsed once per change.
+function M.clip_context(session, bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
+  local sources = paths.find_sources(dir, stem, config.current.proof_suffix)
+  local corrections_path = paths.find_corrections(dir, stem)
+  return {
+    segments = sources.json and machine_segments(session, sources.json) or nil,
+    corrections = corrections_path and corrections_file(session, corrections_path) or nil,
+  }
+end
+
+--- Read the clip's speaker labels (the machine transcript's and the names of the corrections
+--- file) into `session.clip_labels`, the set the reader takes (`parser.parse_lines(lines,
+--- labels)`) so that it knows the labels the conversion knows. This reads files (stat-keyed
+--- cache), so it is done at attach, at save, when the buffer is entered again or Neovim gets
+--- focus, and by the speaker keys; never per cursor move or edit. Returns the clip context
+--- and whether the set changed.
+function M.refresh_labels(session, bufnr)
+  local ok, ctx = pcall(M.clip_context, session, bufnr)
+  if not ok then
+    ctx = { segments = nil, corrections = nil }
+  end
+  local labels = proof_rules.known_labels(ctx.segments, ctx.corrections)
+  local changed = not vim.deep_equal(labels, session.clip_labels or {})
+  session.clip_labels = labels
+  return ctx, changed
+end
+
 --- Warn about edits that transcript2pandoc.py --proof refuses (never blocks the
 --- save). One message per problem, with the line number and what to do; the rule
 --- set lives in proof_rules.save_problems. Lines that unparsed_lines already warns
@@ -144,15 +175,7 @@ function M.warn_proof_problems(session, bufnr)
     return
   end
   local ok, problems = pcall(function()
-    local name = vim.api.nvim_buf_get_name(bufnr)
-    local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
-    local sources = paths.find_sources(dir, stem, config.current.proof_suffix)
-    local corrections_path = paths.find_corrections(dir, stem)
-    local ctx = {
-      segments = sources.json and machine_segments(session, sources.json) or nil,
-      corrections = corrections_path and corrections_file(session, corrections_path) or nil,
-    }
-    return proof_rules.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), ctx)
+    return proof_rules.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), M.clip_context(session, bufnr))
   end)
   if not ok then
     if not session.save_check_failed then

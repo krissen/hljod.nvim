@@ -279,6 +279,49 @@ def reply_cases():
     note = {"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "Mm.", "note": "avlyssnat"}
     return [
         ("new reply after a row [reply]", [hej, "SPEAKER_01: Mm.", vad], two, None, set()),
+        # What the new-reply key (`o`) leaves: a label and a typed reply below a line, in the
+        # middle of the file, at its end, and of more than one sentence.
+        # A named speaker that only the transcript or only corrections.json knows (the label the
+        # key suggests then), written as a reply: hljod reads it as that speaker's.
+        (
+            "new reply of a named speaker that only the transcript has [reply]",
+            [hej, "Eva: Mm.", "[00:05.00] Vad sa du?"],
+            machine((0.0, "Hej alla."), (5.0, "Vad sa du?", "Eva")),
+            None,
+            set(),
+        ),
+        (
+            "new reply of a named speaker that only corrections.json has [reply]",
+            [hej, "Eva: Mm.", vad],
+            two,
+            {"speakers": {"Eva": "Eva"}},
+            set(),
+        ),
+        # A name nobody knows, typed over the suggestion: no new reply, the line is text of the
+        # speaker above (what the notice at the end of insert mode says; the advised variant is
+        # the case above, with the name in `speakers`).
+        (
+            "a reply of a name nobody knows is text of the speaker above",
+            [hej, "Eva: Mm.", vad],
+            two,
+            None,
+            set(),
+        ),
+        (
+            "a reply whose colon is missing is text of the speaker above",
+            [hej, "SPEAKER_01 Mm.", vad],
+            two,
+            None,
+            set(),
+        ),
+        ("new reply after the last row [reply]", [hej, vad, "SPEAKER_01: Mm."], two, None, set()),
+        (
+            "new reply of two sentences after a row [reply]",
+            [hej, "SPEAKER_01: Ja visst. Det stämmer.", vad],
+            two,
+            None,
+            set(),
+        ),
         (
             "a name for a label nobody has is refused",
             [hej],
@@ -1175,6 +1218,87 @@ def builtin_cases():
     ]
 
 
+def speaker_line_cases():
+    """Cases for the speaker keys (`o`, `i`): (name, lines, machine json, speaker of each line).
+
+    The speaker of a line is what hljod gives it: its own label, else the speaker above it in the
+    segment, else (the segment's first line) the transcript's. The plugin writes the label of the
+    line below on a plain line that follows the cursor line, so that it keeps its speaker when a
+    new line comes in between; these are the finished files, and what hljod reads from them.
+    """
+    one = machine((0.0, "Hej alla. Vad sa du?"), (5.0, "Tack.", "SPEAKER_01"))
+    return [
+        (
+            "o: the line below keeps its speaker as a label",
+            ["[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "SPEAKER_01: Mm.", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
+        ),
+        (
+            "i: the moved text is the new speaker's, the line below keeps its own",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
+        ),
+        (
+            "a blank line between the new line and the one below",
+            ["[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "SPEAKER_01: Mm.", "", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 4: "SPEAKER_00", 5: "SPEAKER_01"},
+        ),
+        (
+            "the speaker of the line below is the transcript's (the segment has no label)",
+            ["[00:00.00] Hej alla. Vad sa du?", "SPEAKER_01: Mm.", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            machine((0.0, "Hej alla. Vad sa du?", "SPEAKER_00"), (5.0, "Tack.", "SPEAKER_01")),
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
+        ),
+        (
+            "a speaker that only the transcript names",
+            ["[00:00.00] Hej alla. Vad sa du?", "SPEAKER_01: Mm.", "Eva: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            machine((0.0, "Hej alla. Vad sa du?", "Eva"), (5.0, "Tack.", "SPEAKER_01")),
+            {1: "Eva", 2: "SPEAKER_01", 3: "Eva", 4: "SPEAKER_01"},
+        ),
+        (
+            "without the label the line below follows the new speaker",
+            ["[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "SPEAKER_01: Mm.", "Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_01", 4: "SPEAKER_01"},
+        ),
+    ]
+
+
+def hljod_line_speakers(t2p, lines, data):
+    """{line number: speaker} as hljod reads the proofreading lines, or the problems it stops at."""
+    known = {segment["speaker"] for segment in data["segments"] if segment.get("speaker")}
+    segments, problems = t2p._scan_proof_lines(lines, known)
+    if problems:
+        return {"problems": problems}
+    out = {}
+    for segment in segments:
+        base = None
+        for candidate in data["segments"]:
+            if abs(candidate["start"] - segment["start"]) <= 0.0101:
+                base = candidate.get("speaker")
+        previous = base
+        for part in segment["parts"]:
+            previous = part["speaker"] or previous
+            out[part["lnum"]] = previous
+    return out
+
+
+def report_speaker_lines(t2p):
+    """Print and judge the speaker_line_cases; True when hljod reads every line as expected."""
+    ok = True
+    for name, lines, data, expected in speaker_line_cases():
+        got = hljod_line_speakers(t2p, lines, data)
+        status = "PASS" if got == expected else "FAIL"
+        ok = ok and status == "PASS"
+        print(f"{status:12} speaker lines: {name}: hljod={got}")
+        if status != "PASS":
+            print(f"             expected {expected}")
+    return ok
+
+
 def report_case(name, expected, hljod, plugin, message, inserts):
     """Print one case; returns True when the case counts as agreeing."""
     rules = {rule for rule, _, _ in hljod}
@@ -1843,6 +1967,8 @@ def main():
         for name, text, json_path, corrections, expected in cases:
             hljod, message, inserts = hljod_verdict(t2p, json_path, text, corrections)
             ok = report_case(name, expected, hljod, verdicts[name], message, inserts) and ok
+        if not args.proof:
+            ok = report_speaker_lines(t2p) and ok
     sys.exit(0 if ok else 1)
 
 
