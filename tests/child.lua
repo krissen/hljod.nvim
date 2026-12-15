@@ -42,7 +42,7 @@ function M.make_clip(lines, opts)
         start = segment[1],
         ["end"] = segment[1] + 4,
         text = segment[2],
-        speaker = segment[3] or "SPEAKER_00",
+        speaker = segment[3] == nil and "SPEAKER_00" or segment[3] or nil,
         words = M.words(segment[2]),
       }
     end

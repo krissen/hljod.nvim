@@ -270,7 +270,9 @@ local KINDS = {
     line = function(text)
       return "[00:10.00] " .. text
     end,
-    -- No label and no transcript: the segment is the speaker of the line before it.
+    -- No label and no transcript: the segment is the speaker of the line before it, which is
+    -- a guess; a plain line below is not given a label of it (the notice says so).
+    guess = true,
     speaker = "SPEAKER_01",
     suggested = "SPEAKER_00",
   },
@@ -345,7 +347,9 @@ local function expected(kind, below, action, typed)
   for index, line in ipairs(below.lines) do
     local lnum = 4 + index
     if line ~= "" then
-      if below.relabel == index then
+      if below.relabel == index and kind.guess then
+        who[tostring(lnum)] = new_speaker
+      elseif below.relabel == index then
         line = kind.speaker .. ": " .. line
         who[tostring(lnum)] = kind.speaker
       else
@@ -407,10 +411,122 @@ for _, kind in ipairs(KINDS) do
               )
             end
           end
-          eq(#notes(child) == 0, true, say(vim.inspect(notes(child))))
+          local named = table.concat(notes(child), "\n")
+          if kind.guess and below.relabel then
+            eq(contains(named, "line " .. (4 + below.relabel) .. " has no speaker label"), true, say(named))
+          else
+            eq(named, "", say(named))
+          end
           child.type_keys("u")
           eq(lines_of(child), lines, say("one u"))
         end
+      end
+    end
+  end
+end
+
+-- The invariant for the speakers that are only a guess. A timestamped line without a label that
+-- the transcript has no speaker for (UNKNOWN, none, or no JSON at all) has no speaker the reader
+-- knows; `speaker.sequence` guesses the one before it, which is fine for a suggestion and wrong to
+-- write into the file. Every line the key did not write or move keeps the speaker the reader gave
+-- it, or a notice names the line; and a label that is written is the line's own speaker, never one
+-- of another segment.
+
+--- { [lnum] = speaker } for every part the reader reads, "" for no speaker.
+local function reader_speakers(child)
+  return child.lua_get([[(function()
+    local session = require("hljod.player").get_session_for_buffer(0)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local out = {}
+    for _, segment in ipairs(require("hljod.parser").parse_lines(lines, session.clip_labels)) do
+      for _, part in ipairs(segment.parts) do
+        out[tostring(part.lnum)] = part.speaker
+      end
+    end
+    return out
+  end)()]])
+end
+
+local GUESSED = {
+  { name = "UNKNOWN in the JSON", machine = "UNKNOWN" },
+  { name = "no speaker in the JSON", machine = false },
+  { name = "no JSON", machine = nil },
+}
+
+local BELOW_GUESSED = {
+  { name = "an unlabelled line", lines = { "Och sen fortsatte jag." } },
+  { name = "an empty label, then an unlabelled line", lines = { "SPEAKER_01: ", "Och sen fortsatte jag." } },
+  { name = "a labelled line", lines = { "SPEAKER_01: Och sen svarade du." } },
+}
+
+for _, source in ipairs(GUESSED) do
+  for _, below in ipairs(BELOW_GUESSED) do
+    T[string.format("guess matrix: %s, %s", source.name, below.name)] = function()
+      local text = FIRST .. " " .. MOVED
+      local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_01: Tack.", "[00:10.00] " .. text }
+      vim.list_extend(lines, below.lines)
+      lines[#lines + 1] = "[00:15.00] SPEAKER_01: Nej."
+      local machine = nil
+      if source.name ~= "no JSON" then
+        machine =
+          { { 0, "Hej." }, { 5, "Tack.", "SPEAKER_01" }, { 10, text, source.machine }, { 15, "Nej.", "SPEAKER_01" } }
+      end
+      local child = open_child(make_clip(lines, { machine = machine }))
+      for _, action in ipairs({ "o", "i" }) do
+        local function say(what)
+          return { fail_reason = string.format("%s, %s, %s: %s", source.name, below.name, action, what) }
+        end
+        local before = reader_speakers(child)
+        if action == "o" then
+          put_cursor(child, 3, 0)
+          child.type_keys(",o")
+        else
+          put_cursor(child, 3, #"[00:10.00] Hej alla. ")
+          child.type_keys(",i")
+        end
+        wait_mode(child, "s")
+        child.type_keys("<Tab>")
+        if action == "o" then
+          child.type_keys("Mm.")
+        end
+        finish(child)
+        local after_lines = lines_of(child)
+        local after = reader_speakers(child)
+        local named = table.concat(notes(child), "\n")
+        for final = 1, #after_lines do
+          if final ~= 4 then
+            local original = final <= 3 and final or final - 1
+            local line = lines[original]
+            local written = after_lines[final]
+            if final == 3 and action == "i" then
+              line = written
+            end
+            if written ~= line then
+              -- Only a label may have been written, and it is the line's own speaker.
+              local label = written:match("^(.-): ")
+              eq(
+                label ~= nil and written == label .. ": " .. line,
+                true,
+                say("line " .. final .. " changed: " .. written)
+              )
+              eq(
+                label ~= "" and label == before[tostring(original)],
+                true,
+                say("the label written on line " .. final .. ": " .. label)
+              )
+            end
+            if before[tostring(original)] ~= nil and after[tostring(final)] ~= before[tostring(original)] then
+              eq(
+                contains(named, "line " .. final .. " "),
+                true,
+                say("line " .. final .. " changed speaker without a notice: " .. named)
+              )
+            end
+          end
+        end
+        child.type_keys("u")
+        eq(lines_of(child), lines, say("one u"))
+        child.lua("_G.notes = {}")
       end
     end
   end

@@ -426,8 +426,29 @@ T["below_of: an unlabelled continuation gets the speaker it has now"] = function
   eq(speaker.below_of(lines, 2, nil), nil)
   eq(speaker.below_of({ lines[1], "SPEAKER_01: Svar.", lines[2] }, 1, nil), nil)
   eq(speaker.below_of({ lines[1] }, 1, nil), nil)
-  -- A timestamp that does not parse is not a continuation.
-  eq(speaker.below_of({ lines[1], "[00:0x.00] Hej" }, 1, nil), nil)
+  -- What the reader takes for a continuation counts, a timestamp that does not parse too.
+  eq(speaker.below_of({ lines[1], "[00:0x.00] Hej" }, 1, nil), { lnum = 2, label = "SPEAKER_00" })
+  -- An empty label is skipped by the reader, so the line after it is the one.
+  eq(speaker.below_of({ lines[1], "SPEAKER_01: ", "Och sen." }, 1, nil), { lnum = 3, label = "SPEAKER_00" })
+end
+
+T["sequence: says where each speaker comes from"] = function()
+  local lines =
+    { "[00:00.00] SPEAKER_00: Hej.", "Och sen.", "[00:05.00] Tack.", "Mer.", "[00:10.00] Nej.", "SPEAKER_01: Ja." }
+  local machine = { { start = 5, speaker = "SPEAKER_02" } }
+  local sources = {}
+  for _, entry in ipairs(speaker.sequence(lines, machine)) do
+    sources[#sources + 1] = entry.speaker .. "/" .. entry.source
+  end
+  eq(sources, {
+    "SPEAKER_00/label",
+    "SPEAKER_00/label",
+    "SPEAKER_02/transcript",
+    "SPEAKER_02/transcript",
+    "SPEAKER_02/carried",
+    "SPEAKER_01/label",
+  })
+  eq(speaker.sequence({ "[00:00.00] Hej." })[1], { lnum = 1, speaker = "", source = "carried" })
 end
 
 T["below_of: the speaker in force may come from the transcript, or be unknown"] = function()
@@ -437,6 +458,16 @@ T["below_of: the speaker in force may come from the transcript, or be unknown"] 
   eq(speaker.below_of(lines, 1, { segments = machine }), { lnum = 2, label = "Eva" })
   -- Nobody is known: nothing to write.
   eq(speaker.below_of(lines, 1, nil), { lnum = 2 })
+  -- The speaker of the segment before is a guess, never written.
+  eq(speaker.below_of({ "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] Tack.", "Och sen." }, 2, nil), { lnum = 3 })
+  eq(
+    speaker.below_of(
+      { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] Tack.", "Och sen." },
+      2,
+      { segments = { { start = 0, speaker = "UNKNOWN" }, { start = 5, speaker = "UNKNOWN" } } }
+    ),
+    { lnum = 3 }
+  )
   -- A name on a timestamped line of the buffer is a label of the reader.
   eq(speaker.below_of({ "[00:00.00] x: Hej.", "Och sen." }, 1, nil), { lnum = 2, label = "x" })
 end

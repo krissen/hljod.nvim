@@ -41,23 +41,36 @@ local function machine_speaker(by_start, start)
   return nil
 end
 
---- The speaker of every line that belongs to a segment: { { lnum, speaker } } in line order.
---- A line without a label has the speaker of the line above it in its segment. A timestamped
---- line without a label (its segment's own speaker) has the transcript's speaker for that start
---- when the clip has one, otherwise the speaker of the line before. `speaker` is "" only
---- before any speaker is known.
+--- The speaker of every line that belongs to a segment: { { lnum, speaker, source } } in line
+--- order. A line without a label has the speaker of the line above it in its segment. A
+--- timestamped line without a label (its segment's own speaker) has the transcript's speaker for
+--- that start when the clip has one, otherwise the speaker of the line before, which belongs to
+--- another segment and is only a guess. `source` says which of the three it is, so that nothing
+--- takes a guess for a fact: "label" (a label in this segment), "transcript" (the transcript's
+--- speaker for this segment) or "carried" (the speaker of the segment before, or none:
+--- `speaker` is "" before any speaker is known). A guess does for a suggestion and is never
+--- written into the file.
 function M.sequence(lines, machine, labels)
   local by_start = machine_by_start(machine)
   local entries = {}
   local previous = ""
   for _, segment in ipairs(parser.parse_lines(lines, labels)) do
     local base = segment.parts[1].speaker
+    local base_source = "label"
     if base == "" then
-      base = machine_speaker(by_start, segment.start) or previous
+      base = machine_speaker(by_start, segment.start)
+      base_source = "transcript"
+      if base == nil then
+        base = previous
+        base_source = "carried"
+      end
     end
     for _, part in ipairs(segment.parts) do
-      local speaker = part.speaker ~= "" and part.speaker or base
-      entries[#entries + 1] = { lnum = part.lnum, speaker = speaker }
+      local speaker, source = base, base_source
+      if part.speaker ~= "" then
+        speaker, source = part.speaker, "label"
+      end
+      entries[#entries + 1] = { lnum = part.lnum, speaker = speaker, source = source }
       previous = speaker
     end
   end
@@ -154,29 +167,41 @@ function M.snippet_body(label)
   return "${1:" .. label:gsub("[%$}\\]", "\\%0") .. "}: $0"
 end
 
---- The next line below `lnum` that is not blank, when it is a continuation without a label: it
---- has the speaker of the line above it, so a new line put in between would take it over. Returns
---- { lnum, label } with the label to write on it (the speaker it has now, as M.sequence gives
---- it, from the transcript too), or { lnum } when there is none the reader would recognise on
---- that line; nil when the next line is not such a continuation (a timestamped line, a line with
---- a label, or the end of the file).
+--- The line below `lnum` that a new line put right after it would give another speaker, found
+--- with the reader itself: the lines are read before, and again with a line of an unused speaker
+--- inserted, and the first line whose speaker differs is the one (a plain line below follows the
+--- speaker above it, so an empty label, a blank line or anything else the reader skips is looked
+--- past). Returns { lnum, label } with the label to write on it, which is the speaker it has now
+--- when that is a fact (a label of its segment or the transcript's speaker for it, see sequence)
+--- and the reader recognises it on that line; { lnum } when there is none to write (the speaker
+--- is carried over from the segment before, or unknown, or not a label); nil when no line below
+--- changes.
 function M.below_of(lines, lnum, ctx)
   local labels = labels_of(ctx)
-  for index = lnum + 1, #lines do
-    local line = lines[index]
-    if parser.flat_spaces(line):match("%S") then
-      if parser.parse_line(line) or line:match("^%[%d") or parser.starts_a_speaker_line(lines, index, labels) then
-        return nil
+  local function speakers_of(source)
+    local out = {}
+    for _, segment in ipairs(parser.parse_lines(source, labels)) do
+      for _, part in ipairs(segment.parts) do
+        out[part.lnum] = part.speaker
       end
-      local speaker = ""
+    end
+    return out
+  end
+  local before = speakers_of(lines)
+  local simulated = vim.list_slice(lines)
+  table.insert(simulated, lnum + 1, "SPEAKER_9999999: x")
+  local after = speakers_of(simulated)
+  for index = lnum + 1, #lines do
+    if before[index] ~= nil and after[index + 1] ~= before[index] then
+      local speaker, source = "", "carried"
       for _, entry in ipairs(M.sequence(lines, ctx and ctx.segments, labels)) do
         if entry.lnum == index then
-          speaker = entry.speaker
+          speaker, source = entry.speaker, entry.source
         end
       end
-      if speaker ~= "" then
+      if speaker ~= "" and source ~= "carried" then
         local with_label = vim.list_slice(lines)
-        with_label[index] = speaker .. ": " .. line
+        with_label[index] = speaker .. ": " .. lines[index]
         if parser.starts_a_speaker_line(with_label, index, labels) then
           return { lnum = index, label = speaker }
         end
