@@ -41,6 +41,27 @@ T["merge"]["does not change its input"] = function()
   eq(input, { { 5, 6 }, { 0, 7 } })
 end
 
+T["segment_spans"] = MiniTest.new_set()
+
+T["segment_spans"]["are sorted and end where the next starts"] = function()
+  local out = coverage.segment_spans({ { start = 10 }, { start = 0 }, { start = 5 } }, { duration = 30 })
+  eq(out, {
+    { index = 2, start = 0, end_ = 5 },
+    { index = 3, start = 5, end_ = 10 },
+    { index = 1, start = 10, end_ = 30 },
+  })
+end
+
+T["segment_spans"]["the last ends after last_seconds without a usable duration"] = function()
+  eq(coverage.segment_spans({ { start = 4 } }, { last_seconds = 7 })[1].end_, 11)
+  eq(coverage.segment_spans({ { start = 4 } }, { duration = 3 })[1].end_, 14)
+end
+
+T["segment_spans"]["equal starts keep file order, the first one is empty"] = function()
+  local out = coverage.segment_spans({ { start = 5 }, { start = 5 } }, { duration = 9 })
+  eq({ out[1].index, out[1].end_, out[2].index, out[2].end_ }, { 1, 5, 2, 9 })
+end
+
 T["derive"] = MiniTest.new_set()
 
 local segments = { { start = 0 }, { start = 5 }, { start = 10 } }

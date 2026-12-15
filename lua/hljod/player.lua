@@ -164,6 +164,26 @@ local function begin_writes(session, properties)
   return token
 end
 
+--- Tell listeners that what depends on the segment table or the duration
+--- changed (the annotation display maps starts to lines through both).
+--- User event HljodSegmentsChanged, data = { bufnr = ... }.
+local function announce_segments_changed(bufnr)
+  vim.api.nvim_exec_autocmds("User", { pattern = "HljodSegmentsChanged", data = { bufnr = bufnr }, modeline = false })
+end
+
+--- Set the known duration; a change is announced for the session's buffers.
+local function set_duration(session, value)
+  if session.duration == value then
+    return
+  end
+  session.duration = value
+  for _, bufnr in ipairs(session_buffers(session)) do
+    announce_segments_changed(bufnr)
+  end
+end
+
+M.set_duration = set_duration
+
 local function buffer_speed_choice(bufnr)
   local value = vim.b[bufnr].hljod_speed
   if type(value) == "number" then
@@ -286,6 +306,7 @@ function M.rebuild_table(session, bufnr)
   end
   coverage_load(session)
   coverage_recompute(session)
+  announce_segments_changed(bufnr)
   return session.segments
 end
 
@@ -542,7 +563,7 @@ local function on_detach(session)
   session.lines = {}
   session.current_lnum = nil
   session.ref_lines = nil
-  session.duration = nil
+  set_duration(session, nil)
   session.last_time_pos = nil
   session.paused = nil
   session.mpv_speed = nil
@@ -574,7 +595,7 @@ local function on_process_exit(session)
   session.loop_b = nil
   session.play_until = nil
   session.last_time_pos = nil
-  session.duration = nil
+  set_duration(session, nil)
   session.sub_ids = nil
   session.subs_ready = nil
   session.pending_sub_reload = nil
@@ -1133,7 +1154,7 @@ local function launch(session, generation, start_generation)
             return
           end
           if not err and type(data) == "number" then
-            session.duration = data
+            set_duration(session, data)
             local target = nil
             for _, buf in ipairs(session_buffers(session)) do
               if vim.api.nvim_buf_is_valid(buf) then
@@ -1778,7 +1799,7 @@ function M.toggle_loop(bufnr, cb)
           return
         end
         if not err2 and type(duration) == "number" then
-          session.duration = duration
+          set_duration(session, duration)
         end
         proceed(session.duration)
       end)
@@ -1891,7 +1912,7 @@ local function with_range_end(plan, token, cb, fn)
       return
     end
     if type(duration) == "number" then
-      session.duration = duration
+      set_duration(session, duration)
     end
     finish(session.duration)
   end)

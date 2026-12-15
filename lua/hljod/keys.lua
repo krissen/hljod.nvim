@@ -24,6 +24,12 @@ M.suffixes = {
   loop_shift_forward = "j",
   follow_toggle = "f",
   compare_toggle = "v",
+  annotate_bookmark = "m",
+  annotate_tag = "t",
+  annotate_comment = "c",
+  annotate_edit = "e",
+  annotate_delete = "x",
+  annotate_display = "a",
   speed_70 = "7",
   speed_100 = "0",
   speed_140 = "8",
@@ -45,6 +51,12 @@ M.descriptions = {
   loop_shift_forward = "shift loop forward",
   follow_toggle = "cursor follow on/off",
   compare_toggle = "compare with machine text on/off",
+  annotate_bookmark = "bookmark",
+  annotate_tag = "tag",
+  annotate_comment = "comment",
+  annotate_edit = "edit annotation on this line",
+  annotate_delete = "delete annotation on this line",
+  annotate_display = "annotation signs on/off",
   speed_70 = "speed 70%",
   speed_100 = "speed 100%",
   speed_140 = "speed 140%",
@@ -58,7 +70,13 @@ M.descriptions = {
 
 -- Actions that are also mapped in visual mode ("x"), where they act on
 -- the selected lines.
-M.visual_actions = { play_from_line = true, loop_toggle = true }
+M.visual_actions = {
+  play_from_line = true,
+  loop_toggle = true,
+  annotate_bookmark = true,
+  annotate_tag = true,
+  annotate_comment = true,
+}
 
 --- Modes an action is mapped in: the configured keys_modes, plus "x" for
 --- the visual-mode actions.

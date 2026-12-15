@@ -25,6 +25,9 @@ M.defaults = {
   follow_cursor = false,
   srt_last_seconds = 10,
   coverage_max_speed = 1.5,
+  annotation_creator = "",
+  annotation_codes = nil,
+  annotation_display = false,
   seek_back_seconds = 3,
   seek_forward_seconds = 3,
   speed_presets = { 70, 100, 140 },
@@ -93,6 +96,18 @@ local function validate(config)
   local max_speed = config.coverage_max_speed
   if max_speed ~= false and (type(max_speed) ~= "number" or max_speed <= 0) then
     fail("coverage_max_speed must be a positive number, or false for no limit")
+  end
+  if type(config.annotation_creator) ~= "string" then
+    fail("annotation_creator must be a string")
+  end
+  if
+    config.annotation_codes ~= nil and (type(config.annotation_codes) ~= "string" or config.annotation_codes == "")
+  then
+    fail("annotation_codes must be a non-empty path string")
+  end
+  local display = config.annotation_display
+  if display ~= false and display ~= "sign" and display ~= "text" and display ~= "both" then
+    fail('annotation_display must be false, "sign", "text" or "both"')
   end
   for _, key in ipairs({ "seek_back_seconds", "seek_forward_seconds", "speed_step_percent" }) do
     if type(config[key]) ~= "number" or config[key] <= 0 then
@@ -179,6 +194,8 @@ function M.derive_paths(proof_path)
     original_srt = paths.normalize(dir .. "/" .. stem .. ".srt") or (dir .. "/" .. stem .. ".srt"),
     revised_srt = paths.normalize(dir .. "/" .. stem .. suffix .. ".srt") or (dir .. "/" .. stem .. suffix .. ".srt"),
     coverage = paths.normalize(dir .. "/" .. stem .. "_coverage.jsonl") or (dir .. "/" .. stem .. "_coverage.jsonl"),
+    annotations = paths.normalize(dir .. "/" .. stem .. "_annotations.jsonl")
+      or (dir .. "/" .. stem .. "_annotations.jsonl"),
     audio = nil,
   }
   for _, ext in ipairs(M.current.audio_exts) do

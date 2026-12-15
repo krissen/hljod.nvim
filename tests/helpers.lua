@@ -290,4 +290,55 @@ function M.mpv_pids(dir)
   return vim.trim(result.stdout or "")
 end
 
+--- Fields an annotation line is read through, with the Lua type each must
+--- have (the invariant matrix of the annotation sidecar).
+local ANNOTATION_FIELDS = {
+  { path = { "id" }, kind = "string" },
+  { path = { "type" }, kind = "string" },
+  { path = { "motivation" }, kind = "string", strict = true },
+  { path = { "created" }, kind = "string" },
+  { path = { "modified" }, kind = "string" },
+  { path = { "creator" }, kind = "object" },
+  { path = { "body" }, kind = "object", strict = true },
+  { path = { "body", "value" }, kind = "string" },
+  { path = { "body", "purpose" }, kind = "string" },
+  { path = { "target" }, kind = "object", strict = true },
+  { path = { "target", "source" }, kind = "string" },
+  { path = { "target", "selector" }, kind = "object", strict = true },
+  { path = { "target", "selector", "value" }, kind = "string", strict = true },
+}
+
+local WRONG_VALUES = {
+  { name = "null", value = vim.NIL },
+  { name = "number", value = 5 },
+  { name = "string", value = "str", kind = "string" },
+  { name = "array", value = { 1, 2 } },
+  { name = "boolean", value = true },
+  { name = "object", value = { a = 1 }, kind = "object" },
+}
+
+--- Every (field, wrong JSON type) pair that must make an annotation line
+--- unusable, as { name, path, line }: the line is the complete decoded
+--- annotation `valid` with that field replaced. A value of the field's own
+--- type is skipped, except for fields where it must also be well formed
+--- (strict).
+function M.wrong_type_cases(valid)
+  local cases = {}
+  for _, field in ipairs(ANNOTATION_FIELDS) do
+    local name = table.concat(field.path, ".")
+    for _, wrong in ipairs(WRONG_VALUES) do
+      if wrong.kind ~= field.kind or field.strict then
+        local obj = vim.deepcopy(valid)
+        local node = obj
+        for i = 1, #field.path - 1 do
+          node = node[field.path[i]]
+        end
+        node[field.path[#field.path]] = wrong.value
+        cases[#cases + 1] = { name = name .. " = " .. wrong.name, path = field.path, line = vim.json.encode(obj) }
+      end
+    end
+  end
+  return cases
+end
+
 return M

@@ -168,6 +168,39 @@ function M.counting(spans, max_speed)
   return out
 end
 
+--- The span of every segment: sorted by start (stable on the order in the
+--- file), each ending where the next one starts. The last one ends at
+--- opts.duration, or at its start + opts.last_seconds (default 10) when
+--- the duration is unknown or not past its start. Coverage and annotations
+--- both derive segment spans here, so they cannot differ.
+---
+--- segments: list of { start = seconds }, in any order
+--- Returns list of { index (position in `segments`), start, end_ }.
+function M.segment_spans(segments, opts)
+  opts = opts or {}
+  local last_seconds = opts.last_seconds or 10
+  local ordered = {}
+  for index, segment in ipairs(segments) do
+    ordered[#ordered + 1] = { index = index, start = segment.start }
+  end
+  table.sort(ordered, function(a, b)
+    if a.start ~= b.start then
+      return a.start < b.start
+    end
+    return a.index < b.index
+  end)
+  for i, segment in ipairs(ordered) do
+    if ordered[i + 1] then
+      segment.end_ = ordered[i + 1].start
+    elseif opts.duration and opts.duration > segment.start then
+      segment.end_ = opts.duration
+    else
+      segment.end_ = segment.start + last_seconds
+    end
+  end
+  return ordered
+end
+
 --- Status per segment. A segment [start, next start) is "avlyssnad" when
 --- the union of the counting spans covers it completely, within the
 --- tolerance at each edge, and "ogranskad" otherwise. The last segment
@@ -187,28 +220,11 @@ function M.derive(segments, spans, opts)
   if max_speed == nil then
     max_speed = 1.5
   end
-  local last_seconds = opts.last_seconds or 10
-  local ordered = {}
-  for index, segment in ipairs(segments) do
-    ordered[#ordered + 1] = { index = index, start = segment.start }
-  end
-  table.sort(ordered, function(a, b)
-    if a.start ~= b.start then
-      return a.start < b.start
-    end
-    return a.index < b.index
-  end)
+  local ordered = M.segment_spans(segments, opts)
   local union = M.merge(M.counting(spans, max_speed), tolerance)
   local result = { segments = {}, listened_seconds = 0, total_seconds = 0 }
-  for i, segment in ipairs(ordered) do
-    local end_
-    if ordered[i + 1] then
-      end_ = ordered[i + 1].start
-    elseif opts.duration and opts.duration > segment.start then
-      end_ = opts.duration
-    else
-      end_ = segment.start + last_seconds
-    end
+  for _, segment in ipairs(ordered) do
+    local end_ = segment.end_
     local covered = false
     for _, interval in ipairs(union) do
       if interval[1] <= segment.start + tolerance + EPS and interval[2] >= end_ - tolerance - EPS then
