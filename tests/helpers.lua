@@ -273,21 +273,38 @@ function M.seek_paused(player, parser, session, time)
   end, "seek_paused observer confirmation for t=" .. tostring(time))
 end
 
---- PIDs of mpv processes whose command line contains dir. Runs pgrep
---- without a shell (vim.system) so the pattern cannot match itself,
---- and is always scoped to the given directory.
-function M.mpv_pids(dir)
-  local ok, obj = pcall(vim.system, { "pgrep", "-f", "mpv.*" .. dir }, { text = true })
+--- Stdout of a command run without a shell (vim.system), or nil.
+local function run_quiet(cmd)
+  local ok, obj = pcall(vim.system, cmd, { text = true })
   if not ok or not obj then
-    return ""
+    return nil
   end
   local ok2, result = pcall(function()
     return obj:wait()
   end)
   if not ok2 or type(result) ~= "table" then
+    return nil
+  end
+  return result.stdout or ""
+end
+
+--- PIDs (one per line) of processes named mpv whose arguments contain
+--- dir. Matching the name (pgrep -x) rather than the full command line
+--- keeps out other processes that merely mention mpv and the path (a
+--- shell or an editor), and dir is matched literally.
+function M.mpv_pids(dir)
+  local out = run_quiet({ "pgrep", "-x", "mpv" })
+  if not out then
     return ""
   end
-  return vim.trim(result.stdout or "")
+  local pids = {}
+  for pid in out:gmatch("%d+") do
+    local args = run_quiet({ "ps", "-o", "args=", "-p", pid })
+    if args and args:find(dir, 1, true) then
+      pids[#pids + 1] = pid
+    end
+  end
+  return table.concat(pids, "\n")
 end
 
 --- Assert that no mpv process whose command line contains dir is left.

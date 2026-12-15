@@ -333,6 +333,15 @@ local function fail_queue(session, err)
   end
 end
 
+--- The not-running warning, once per state entry (set_state clears the
+--- flag on connect) and never after an explicit stop.
+local function warn_not_running(session)
+  if not session.not_running_warned and not session.stop_requested then
+    session.not_running_warned = true
+    notify("hljod: mpv not running: :HljodStart or play", vim.log.levels.WARN)
+  end
+end
+
 local function dispatch(session, command, cb)
   if session.state == "connected" then
     session.ipc:send(command, cb)
@@ -342,10 +351,7 @@ local function dispatch(session, command, cb)
     session.command_queue[#session.command_queue + 1] = { command = command, cb = cb }
     return true
   end
-  if not session.not_running_warned and not session.stop_requested then
-    session.not_running_warned = true
-    notify("hljod: mpv not running: :HljodStart or play", vim.log.levels.WARN)
-  end
+  warn_not_running(session)
   if cb then
     vim.schedule(function()
       cb(NOT_RUNNING_ERR)
@@ -1193,7 +1199,9 @@ local function launch(session, generation, start_generation)
 end
 
 --- Start mpv for the session attached to bufnr. Returns true when a start
---- was initiated (connection completes asynchronously), false on refusal.
+--- was initiated (connection completes asynchronously) or deferred until a
+--- stopped mpv has exited, false on refusal (with a notice), including a
+--- dead session whose mpv is still exiting.
 function M.start(bufnr)
   local session = M.get_session_for_buffer(bufnr) or M.attach_buffer(bufnr)
   if not session then
@@ -1207,6 +1215,12 @@ function M.start(bufnr)
       -- Previous mpv still exiting: start again once it has died
       -- (cleanup_session honours restart_pending).
       session.restart_pending = true
+    elseif session.state == "dead" then
+      -- The socket is gone but the old mpv has not exited yet (crash,
+      -- failed load or connect error before on_exit): nothing can be
+      -- started until it has, and no restart is deferred.
+      notify("hljod: mpv is still shutting down; start again when it has exited", vim.log.levels.WARN)
+      return false
     end
     return true
   end
@@ -1318,20 +1332,33 @@ local function require_session(session_or_bufnr, cb)
 end
 
 --- Start mpv for a play action when it is not running (never started,
---- stopped, or dead). Returns "started" when mpv is starting, so the
---- action's commands queue and run once the connection is up (the caller
---- binds its chain to whatever process comes up); "pending" when a stopped
---- mpv is still exiting, in which case `rerun` is kept and called once the
---- restart has begun; nil when nothing could be started.
+--- stopped, or dead). Returns:
+---   nil        mpv is running (connected): the action proceeds as usual;
+---   "started"  mpv is starting, so the action's commands queue and run
+---              once the connection is up (the caller binds its chain to
+---              whatever process comes up);
+---   "pending"  a stopped mpv is still exiting: `rerun` is kept and called
+---              once the restart has begun, and the action ends here;
+---   "refused"  nothing could be started (a dead mpv still exiting, mpv or
+---              the audio missing, no buffer to start from). The user has
+---              been told why, once, and cb gets NOT_RUNNING_ERR on a later
+---              tick: the action ends here and must dispatch nothing, or
+---              dispatch would add a contradicting not-running notice.
 local function start_for_play(session, bufnr, rerun, cb)
   if session.state ~= "idle" and session.state ~= "stopped" and session.state ~= "dead" then
     return nil
   end
   local target = bufnr or session.bufnr
   if not (target and vim.api.nvim_buf_is_valid(target)) then
-    return nil
+    warn_not_running(session)
+    report_later(cb, NOT_RUNNING_ERR)
+    return "refused"
   end
-  M.start(target)
+  if not M.start(target) then
+    -- start has told the user why.
+    report_later(cb, NOT_RUNNING_ERR)
+    return "refused"
+  end
   if session.state == "connecting" then
     return "started"
   end
@@ -1341,7 +1368,10 @@ local function start_for_play(session, bufnr, rerun, cb)
     session.pending_play = { run = rerun, cb = cb }
     return "pending"
   end
-  return nil
+  -- start returned true without connecting or deferring: not expected,
+  -- but the action must not run against a player that is not there.
+  report_later(cb, NOT_RUNNING_ERR)
+  return "refused"
 end
 
 function M.toggle_pause(session_or_bufnr, cb)
@@ -1361,9 +1391,9 @@ function M.toggle_pause(session_or_bufnr, cb)
     end, cb)
     if started == "started" then
       M.set_property(session, "pause", false, cb)
-    elseif started == nil then
-      report_later(cb, NOT_RUNNING_ERR)
     end
+    -- "pending" and "refused" end here (start_for_play reported the
+    -- refusal to cb).
     return
   end
   dispatch(session, { "cycle", "pause" }, cb)
@@ -1516,7 +1546,7 @@ local function play_segment_start(bufnr, start, cb)
   local started = start_for_play(session, bufnr, function()
     play_segment_start(bufnr, start, cb)
   end, cb)
-  if started == "pending" then
+  if started == "pending" or started == "refused" then
     return
   end
   local proc = started == nil and session.process or nil
@@ -1589,7 +1619,7 @@ function M.play_from_start(session_or_bufnr, cb)
   local started = start_for_play(session, bufnr, function()
     M.play_from_start(target, cb)
   end, cb)
-  if started == "pending" then
+  if started == "pending" or started == "refused" then
     return
   end
   local proc = started == nil and session.process or nil
@@ -1875,7 +1905,7 @@ local function begin_range(bufnr, plan0, cb, rerun)
   end
   M.rebuild_table(session, bufnr)
   local started = start_for_play(session, bufnr, rerun, cb)
-  if started == "pending" then
+  if started == "pending" or started == "refused" then
     return nil
   end
   return {
