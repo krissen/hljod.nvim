@@ -127,6 +127,10 @@ local function number_or_nil(value)
   return nil
 end
 
+local function round1(value)
+  return tonumber(string.format("%.1f", value))
+end
+
 --- The machine transcript as hljod's load_segments_from_json reads it, from
 --- decoded JSON (a list of segments or { segments = list }). Each entry is
 --- { time, speaker, text, start, words } where words are the word tokens and time is the start of the time
@@ -162,6 +166,7 @@ function M.machine_segments(data)
         speaker = speaker,
         text = py_strip(seg.text == nil and "" or (seg.text == vim.NIL and "None" or tostring(seg.text))),
         start = start,
+        start1 = start and round1(start) or nil, -- the start to 0.1 s, as decimal keys compare it
       }
     end
   end
@@ -193,15 +198,19 @@ local function key_seconds(key)
   return hours * 3600 + minutes * 60 + seconds
 end
 
-local function round1(value)
-  return tonumber(string.format("%.1f", value))
-end
+-- Parsed decimal keys (rounded to 0.1 s), by key; cleared per save_problems call.
+local key_cache = {}
 
 --- hljod: _segment_start_matches. True if `key` names the segment's start.
 local function start_matches(seg, key)
   if key:find(".", 1, true) then
-    local wanted = key_seconds(key)
-    return seg.start ~= nil and wanted ~= nil and round1(seg.start) == round1(wanted)
+    local wanted = key_cache[key]
+    if wanted == nil then
+      local seconds = key_seconds(key)
+      wanted = seconds and round1(seconds) or false
+      key_cache[key] = wanted
+    end
+    return seg.start ~= nil and wanted ~= false and seg.start1 == wanted
   end
   return seg.time == key
 end
@@ -380,15 +389,19 @@ local function match_with_offset(proofs, pending)
   -- file whose first line was deleted is not read as shifted), which also refuses
   -- a clip file whose first time happens to coincide with a segment (hljod#134,
   -- open). That refusal is not mirrored: the shifted match is tried in that case
-  -- too, and used when it holds, which a file with a deleted first line does not do in practice.
+  -- too, and used when it holds with a positive offset (a deleted first line gives a negative one).
   local at_own_time = false
   for _, seg in ipairs(pending) do
     if math.abs(seg.start - proofs[1].start) <= PROOF_TIME_TOLERANCE then
       at_own_time = true
     end
   end
-  local shifted, shifted_problems = match_segments(proofs, pending, first.start - proofs[1].start)
-  if shifted then
+  local offset = first.start - proofs[1].start
+  local shifted, shifted_problems = match_segments(proofs, pending, offset)
+  -- A clip file counts from the clip's start, so its times lie before the
+  -- transcript's: the offset is positive. A deleted first line makes the file start
+  -- at a later segment, which gives a negative one and stays refused.
+  if shifted and (offset > 0 or not at_own_time) then
     return shifted
   end
   if not at_own_time and #shifted_problems < #plain then
@@ -664,24 +677,23 @@ local UNPARSED_CATEGORY = { orphan = true, malformed = true, empty = true }
 --- A machine-data rule runs only when the lines parse, as in hljod.
 function M.save_problems(lines, ctx)
   ctx = ctx or {}
+  for key in pairs(key_cache) do
+    key_cache[key] = nil
+  end
   local machine = ctx.segments
   local corrections = type(ctx.corrections) == "table" and ctx.corrections or nil
   local found = {}
   local matched = false
   local splits = {} -- rows with a speaker change, for the word checks at the end
 
-  -- Speaker labels the conversion accepts: the transcript's, the corrections
-  -- file's, and (without machine data, as a lower bound) the file's own.
+  -- Speaker labels the conversion accepts: the transcript's and the corrections
+  -- file's, plus SPEAKER_00-style ones. Without machine data this is a lower bound:
+  -- the file's own labels are not added, since a word before a colon on a timestamped
+  -- line may be text that hljod reads another way.
   local known = {}
   if machine then
     for _, seg in ipairs(machine) do
       known[seg.speaker] = true
-    end
-  else
-    for _, seg in ipairs(parser.parse_lines(lines)) do
-      if seg.speaker ~= "" then
-        known[seg.speaker] = true
-      end
     end
   end
   if corrections and type(corrections.speakers) == "table" then
