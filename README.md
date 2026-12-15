@@ -69,7 +69,7 @@ Start playback with the play key (play/pause, play from line or play from start 
 
 The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the proofreading buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
-Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodNextUnreviewed [count]`, `:HljodPrevUnreviewed [count]`, `:HljodHelp` (floating key table).
+Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodNextUnreviewed [count]`, `:HljodPrevUnreviewed [count]`, `:HljodSpeakerReply`, `:HljodSpeakerSplit`, `:HljodHelp` (floating key table).
 
 ### Save warnings
 
@@ -125,6 +125,20 @@ The code list is a plain text file, `codes.txt`: one code per line, blank lines 
 
 Signs or virtual text per line show where the annotations are: off by default; `annotation_display` chooses `"sign"`, `"text"` or `"both"` for when it is on, and the display key toggles it at runtime (`"sign"` when the setting is `false`).
 
+## Speaker lines
+
+Two keys write the label of a speaker for you, for the two ways a speaker change gets into the file. `<localleader>o` opens an empty reply below the cursor line, wherever the cursor is in it, as Vim's `o` opens a line. `<localleader>i` splits the cursor line between two words: the word under the cursor and everything after it go to a new line for the other speaker (on a space, the next word moves; the spaces at the cut are dropped and every other character is kept as it is).
+
+Both put the label in as a snippet: `SPEAKER_` and the number, with the number selected, so typing a digit changes the speaker, and `<Tab>` jumps to the place after `: ` (before the moved text, for a split), where you type the reply or just leave. A speaker whose name is not `SPEAKER_nn` is selected as a whole. There is no empty placeholder to forget: a label that was never filled in would be text of the speaker above.
+
+The suggested speaker is the one who spoke most recently before the new line and is not the current one (the speaker of the cursor line, also on a line without a label). With two speakers that is always the other one. If nobody before qualifies, the nearest other speaker below is taken, then another speaker that the clip's WhisperX JSON or `corrections.json` knows. With a single speaker it is the next free `SPEAKER_nn`, with as many digits as the current label; with none, `SPEAKER_00`.
+
+A split does nothing, and a notice says why, when the cursor is in the timestamp or the label, on the first word of the text (nothing would be left for the first speaker) or when nothing follows it. Neither key does anything in a buffer that is not modifiable, and a count is ignored. One `u` after finishing restores the line and the buffer exactly as it was before the key. While the label is written, cursor following does not move the cursor.
+
+Until the `--proof` conversion of hljod accepts a speaker change anywhere between two words (krissen/hljod#25), a split in the middle of a sentence is warned about at save like any other such change; a split at a sentence end, and a reply written with `o`, give no warning.
+
+`snippet_engine` chooses the engine: `"builtin"` (the default) is Neovim's `vim.snippet`, `"luasnip"` is LuaSnip. LuaSnip is never loaded unless chosen; chosen but not installed, it gives one notice and the built-in engine is used. `<Tab>` is Neovim's own snippet jump with the built-in engine. A completion plugin that maps `<Tab>` keeps working: blink.cmp with `snippets = { preset = "luasnip" }` and `<Tab>` as `{ "snippet_forward", "fallback" }` jumps with both engines.
+
 ## Keys
 
 A common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). The chords work in normal mode (press Esc first); play from line, loop on/off and the three annotation capture keys also work in visual mode, where they act on the selected lines. The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard).
@@ -151,6 +165,8 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 | Annotation signs on/off | `<localleader>a` |
 | Next unreviewed segment (takes a count; wraps) | `<localleader>n` |
 | Previous unreviewed segment (takes a count; wraps) | `<localleader>N` |
+| New reply below the cursor line, for the other speaker (see [Speaker lines](#speaker-lines)) | `<localleader>o` |
+| Split the cursor line at the cursor word; the rest goes to the other speaker | `<localleader>i` |
 | Help | `<localleader>.` (or `:HljodHelp`) |
 
 Mappings are buffer-local (only on proofreading buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "§" })` selects the section-sign prefix on a Swedish keyboard, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. The action names `seek_back_3`, `seek_forward_3`, `speed_70`, `speed_100` and `speed_140` are historical: they name the key slot, not the amount, which follows the settings above (key descriptions, `:HljodHelp` and the winbar show the configured values). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type; without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss` / `STOPPED`, with `COMPARE` added while the overlay is on), the speed, and a short key reminder.
@@ -193,6 +209,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
 | `keys_prefix` | `"<localleader>"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
+| `snippet_engine` | `"builtin"` | engine for the speaker-line snippets: `"builtin"` (Neovim's `vim.snippet`) or `"luasnip"` (see [Speaker lines](#speaker-lines)) |
 | `keys_modes` | `{ "n" }` | modes the keys apply in (play from line and loop are always also mapped in visual mode) |
 | `mpv_args_extra` | `{}` | extra arguments passed to mpv |
 
