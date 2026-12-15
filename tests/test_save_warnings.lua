@@ -119,6 +119,22 @@ T["one kept word is enough for a merged segment (difflib's blocks)"] = function(
   expect.equality(with_machine({ "[00:00.00] SPEAKER_00: Alltså dig" }, data), { "merged_segment_without_words@1" })
 end
 
+T["a merged segment's word that difflib aligns elsewhere still counts as gone"] = function()
+  local data = {
+    segments = {
+      { start = 0, text = "x y z", speaker = "SPEAKER_00" },
+      { start = 5, text = "p", speaker = "SPEAKER_00" },
+    },
+  }
+  expect.equality(with_machine({ "[00:00.00] SPEAKER_00: p x y z" }, data), { "merged_segment_without_words@1" })
+end
+
+T["text added to a segment without text is refused"] = function()
+  local data = { segments = { { start = 0, text = "", speaker = "SPEAKER_00" } } }
+  expect.equality(with_machine({ "[00:00.00] SPEAKER_00: Hmm." }, data), { "text_added_to_empty@1" })
+  expect.equality(with_machine({ "[00:00.00] SPEAKER_00:" }, data), {})
+end
+
 T["words are split like Python does (no-break space counts as a space)"] = function()
   local data = {
     segments = {
@@ -158,7 +174,10 @@ T["a speaker change at a sentence start is accepted"] = function()
 end
 
 T["closing quotes and brackets after the full stop still end a sentence"] = function()
-  local data = { segments = { { start = 0, text = 'Hon sa "nej." Sedan gick vi.', speaker = "SPEAKER_00" } } }
+  local words =
+    { { word = "Hon" }, { word = "sa" }, { word = '"nej."' }, { word = "Sedan" }, { word = "gick" }, { word = "vi." } }
+  local data =
+    { segments = { { start = 0, text = 'Hon sa "nej." Sedan gick vi.', speaker = "SPEAKER_00", words = words } } }
   local lines = { '[00:00.00] SPEAKER_00: Hon sa "nej."', "SPEAKER_01: Sedan gick vi." }
   expect.equality(with_machine(lines, data), {})
   lines = { "[00:00.00] SPEAKER_00: Hon sa (nej)", "SPEAKER_01: Sedan gick vi." }
@@ -168,6 +187,54 @@ end
 T["a speaker change that moves a sentence boundary is refused"] = function()
   local lines = edit(base, 8, { "[00:20.65] SPEAKER_00: Det finns elever.", "SPEAKER_01: Som väljer det." })
   expect.equality(found(lines, { segments = machine }), { "sentence_count@8" })
+end
+
+T["a speaker change needs the word timestamps of the segment"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja." }
+  local plain = { segments = { { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00" } } }
+  expect.equality(with_machine(lines, plain), { "split_without_words@1" })
+  local words = { { word = "Hej." }, { word = "Ja." } }
+  expect.equality(
+    with_machine(lines, { segments = { { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00", words = words } } }),
+    {}
+  )
+  -- Words in only one of two merged segments cover nothing, so a split there is refused.
+  local merged = {
+    segments = {
+      { start = 0, text = "Hej.", speaker = "SPEAKER_00", words = { { word = "Hej." } } },
+      { start = 5, text = "Ja.", speaker = "SPEAKER_00" },
+    },
+  }
+  expect.equality(with_machine(lines, merged), { "split_without_words@1" })
+end
+
+T["a speaker change needs as many sentences as the words end"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja." }
+  local data = {
+    segments = {
+      { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00", words = { { word = "Hej" }, { word = "Ja." } } },
+    },
+  }
+  local problems = parser.save_problems(lines, { segments = parser.machine_segments(data) })
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "split_word_sentences")
+  expect.equality(problems[1].text, 2)
+  expect.equality(problems[1].words, 1)
+end
+
+T["a speaker change cannot point at a sentence that occurs twice"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Ja.", "SPEAKER_01: Nej. Ja." }
+  local words = { { word = "Ja." }, { word = "Nej." }, { word = "Ja." } }
+  local data = { segments = { { start = 0, text = "Ja. Nej. Ja.", speaker = "SPEAKER_00", words = words } } }
+  expect.equality(with_machine(lines, data), { "split_repeated_sentence@1" })
+end
+
+T["the word checks wait for the earlier stages, as in hljod"] = function()
+  -- The sentence count against the machine text is refused first.
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja. Nej." }
+  local words = { { word = "Hej" }, { word = "Ja." } }
+  local data = { segments = { { start = 0, text = "Hej. Ja.", speaker = "SPEAKER_00", words = words } } }
+  expect.equality(with_machine(lines, data), { "sentence_count@1" })
 end
 
 T["an unknown speaker label on a timestamped line needs the machine speakers"] = function()
@@ -264,6 +331,15 @@ T["a note on one of two close segments keeps a rule there"] = function()
   expect.equality(with_machine(SYNTH_LINES, SYNTH, corrections), { "corrections_ambiguous_key" })
 end
 
+T["an unchanged segment with a speaker change in a clean file passes"] = function()
+  -- samtal segment 16 has word timestamps; the change at a sentence start is accepted.
+  local lines = edit(base, 16, {
+    "[00:49.54] SPEAKER_00: Budgeten för nya läromedel var 1,04 miljoner för hela skolan.",
+    "SPEAKER_01: Ja,",
+  })
+  expect.equality(found(lines, { segments = machine }), {})
+end
+
 T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",
@@ -279,6 +355,10 @@ T["every rule has wording"] = function()
     "speaker_change_mid_sentence",
     "sentence_count",
     "ambiguous_key",
+    "text_added_to_empty",
+    "split_without_words",
+    "split_word_sentences",
+    "split_repeated_sentence",
     "corrections_global_insert",
     "corrections_ambiguous_key",
     "corrections_orphan_note",
