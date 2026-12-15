@@ -252,6 +252,48 @@ def reply_cases():
     return [
         ("new reply after a row [reply]", [hej, "SPEAKER_01: Mm.", vad], two, None, set()),
         (
+            "a no-break space after a label: the line is a reply [reply]",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00:\u00a0Mm."],
+            machine((0.0, "Hej alla. Vad sa du?")),
+            None,
+            set(),
+        ),
+        (
+            "a no-break space after a label: the note of an untimed insert is carried [reply]",
+            [hej, "SPEAKER_01:\u00a0Mm."],
+            machine((0.0, "Hej alla.")),
+            {"insert": [note]},
+            set(),
+        ),
+        (
+            "a no-break space after a label: a cut sentence is still a refused speaker change",
+            ["[00:00.00] SPEAKER_00: Vi ses", "SPEAKER_01:\u00a0Mm."],
+            machine((0.0, "Vi ses sen igen")),
+            None,
+            {"speaker_change_mid_sentence"},
+        ),
+        (
+            "an ideographic space after a timestamp and a label, an em space inside the text [reply]",
+            ["[00:00.00]\u3000SPEAKER_00:\u3000Hej\u2003alla.", "SPEAKER_01:\u2009Mm."],
+            machine((0.0, "Hej alla.")),
+            None,
+            set(),
+        ),
+        (
+            "a control space (FS) after a label is a space to Python [reply]",
+            [hej, "SPEAKER_01:\x1fMm."],
+            machine((0.0, "Hej alla.")),
+            None,
+            set(),
+        ),
+        (
+            "a no-break space after the last colon is an empty label, not a reply",
+            [hej, "SPEAKER_01:\u00a0"],
+            machine((0.0, "Hej alla.")),
+            None,
+            {"empty_label"},
+        ),
+        (
             "new reply without a timestamp or a sentence end above it [reply]",
             ["[00:00.00] SPEAKER_00: Det är nog så, men jag vet inte", "SPEAKER_01: Okej."],
             machine((0.0, "Det är nog så, men jag vet inte")),
@@ -1173,10 +1215,35 @@ def fuzz_samtal_cases(count, seed):
         lines = base
         for _ in range(rng.choice([1, 1, 2, 3, 4, 6])):
             lines = mutate(lines)
+        lines = unicode_spaces(rng, lines)
         cases.append(
             (f"fuzz {number}", lines, raw, random_inserts(rng, raw["segments"]), None)
         )
     return cases
+
+
+# Every space Python's \\s knows besides the ASCII ones (str.split("\\n") keeps them in a line).
+UNICODE_SPACES = (
+    ["\u00a0", "\u0085", "\u1680", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\x0b", "\x0c"]
+    + ["\x1c", "\x1d", "\x1e", "\x1f"]
+    + [chr(code) for code in range(0x2000, 0x200B)]
+)
+
+
+def unicode_spaces(rng, lines):
+    """Some single spaces after a timestamp or a label, or between words, become Unicode spaces."""
+    if rng.random() >= 0.4:
+        return lines
+    lines = list(lines)
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        if not lines:
+            break
+        pick = rng.randrange(len(lines))
+        spots = [m.end() - 1 for m in re.finditer(r"\] |: | ", lines[pick])]
+        if spots:
+            at = rng.choice(spots)
+            lines[pick] = lines[pick][:at] + rng.choice(UNICODE_SPACES) + lines[pick][at + 1 :]
+    return lines
 
 
 REPLIES = ["Mm.", "Ja.", "Okej", "Precis.", "Nej", "Aha.", "Jaha, okej.", "Ja ja", "Å"]
@@ -1394,7 +1461,7 @@ def fuzz_synthetic_cases(count, seed):
     cases = []
     for number in range(count):
         data = synthetic_transcript(rng)
-        lines = synthetic_edit(rng, synthetic_proof(data))
+        lines = unicode_spaces(rng, synthetic_edit(rng, synthetic_proof(data)))
         cases.append(
             (f"synthetic {number}", lines, data, synthetic_corrections(rng, data), None)
         )
