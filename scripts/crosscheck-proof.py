@@ -54,6 +54,10 @@ HLJOD_RULES = [
     ("har tvetydiga nycklar", "corrections_ambiguous_key"),
     ("inget segment börjar där", "corrections_orphan_note"),
     ("saknas i korrfilen;", "empty_file"),
+    ("segmentet saknar text i transkriptet", "text_added_to_empty"),
+    ("saknar ordtidsstämplar", "split_without_words"),
+    ("meningar men orden", "split_word_sentences"),
+    ("finns 2 gånger; tvetydigt", "split_repeated_sentence"),
 ]
 # Rules reported once for the whole file, not tied to a line.
 FILE_LEVEL = {
@@ -359,6 +363,73 @@ def builtin_cases():
             {
                 "segments": [
                     {"start": 0.0, "end": 1.0, "text": "", "speaker": "SPEAKER_00"}
+                ]
+            },
+            None,
+            {"text_added_to_empty"},
+        ),
+        (
+            "a merged segment's word moved above the line's text",
+            ["[00:00.00] SPEAKER_00: p x y z"],
+            {
+                "segments": [
+                    {"start": 0.0, "text": "x y z", "speaker": "SPEAKER_00"},
+                    {"start": 5.0, "text": "p", "speaker": "SPEAKER_00"},
+                ]
+            },
+            None,
+            {"merged_segment_without_words"},
+        ),
+        (
+            "speaker change in a segment without word timestamps",
+            ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja."],
+            {"segments": [{"start": 0.0, "text": "Hej. Ja.", "speaker": "SPEAKER_00"}]},
+            None,
+            {"split_without_words"},
+        ),
+        (
+            "speaker change where the words end sentences elsewhere",
+            ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja."],
+            {
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "text": "Hej. Ja.",
+                        "speaker": "SPEAKER_00",
+                        "words": [{"word": "Hej"}, {"word": "Ja."}],
+                    }
+                ]
+            },
+            None,
+            {"split_word_sentences"},
+        ),
+        (
+            "speaker change on a sentence that occurs twice",
+            ["[00:00.00] SPEAKER_00: Ja.", "SPEAKER_01: Nej. Ja."],
+            {
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "text": "Ja. Nej. Ja.",
+                        "speaker": "SPEAKER_00",
+                        "words": [{"word": "Ja."}, {"word": "Nej."}, {"word": "Ja."}],
+                    }
+                ]
+            },
+            None,
+            {"split_repeated_sentence"},
+        ),
+        (
+            "an edit that cannot be pinned down (not checked)",
+            ["[00:00.00] SPEAKER_00: Ja.", "SPEAKER_01: Nej."],
+            {
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "text": "Ja. Ja.",
+                        "speaker": "SPEAKER_00",
+                        "words": [{"word": "Ja."}, {"word": "Ja."}],
+                    }
                 ]
             },
             None,
