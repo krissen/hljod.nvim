@@ -65,8 +65,9 @@ HLJOD_RULES = [
     ("segmentet saknar text i transkriptet", "text_added_to_empty"),
     ("saknar ordtidsstämplar", "split_without_words"),
     ("meningar men orden", "split_word_sentences"),
-    ("finns 2 gånger; tvetydigt", "split_repeated_sentence"),
 ]
+# Rules whose text has a number in it (a sentence that occurs twice, three times ...).
+HLJOD_PATTERNS = [(re.compile(r"finns \d+ gånger; tvetydigt"), "split_repeated_sentence")]
 # Rules reported once for the whole file, not tied to a line.
 FILE_LEVEL = {
     "empty_file",
@@ -111,6 +112,7 @@ def classify(text):
     hint = (int(found.group(1)), found.group(2)) if found else None
     body = text[: found.start()] if found else text
     rules = [rule for fragment, rule in HLJOD_RULES if fragment in body + ";"]
+    rules += [rule for pattern, rule in HLJOD_PATTERNS if pattern.search(body)]
     lines = [int(n) for n in re.findall(r"rad (\d+):", body)]
     if not rules:
         return [("not checked", lines[0] if lines else None, None)]
@@ -1017,6 +1019,20 @@ def builtin_cases():
                     }
                 ]
             },
+            None,
+            {"split_repeated_sentence"},
+        ),
+        (
+            "speaker change on a sentence that occurs three times",
+            ["[00:00.00] SPEAKER_00: Ja. Ja.", "SPEAKER_01: Nej. Ja."],
+            machine((0.0, "Ja. Ja. Nej. Ja.")),
+            None,
+            {"split_repeated_sentence"},
+        ),
+        (
+            "a sentence that occurs three times beside one that occurs twice",
+            ["[00:00.00] SPEAKER_00: Ja. Ja.", "SPEAKER_01: Nej. Ja.", "[00:05.00] SPEAKER_00: Ja.", "SPEAKER_01: Nej. Ja."],
+            machine((0.0, "Ja. Ja. Nej. Ja."), (5.0, "Ja. Nej. Ja.")),
             None,
             {"split_repeated_sentence"},
         ),
