@@ -1,8 +1,9 @@
 #!/usr/bin/env sh
 # Run one test file (or the full suite) N times in a row and report the
 # failure rate. Each run is bounded by a timeout. Before and after every
-# run it records the mpv processes and hljod sockets (/tmp/hljod-*.sock)
-# so a leftover process or socket can be tied to the run that left it.
+# run it records the mpv processes playing this checkout's test fixtures
+# and the hljod sockets (/tmp/hljod-*.sock, machine-wide) so a leftover
+# process or socket can be tied to the run that left it.
 # HLJOD_LOOP_LOAD=<n> adds n busy-loop processes for the duration of the
 # loop (CPU contention makes timing races show up); they are killed on exit.
 # Usage: [HLJOD_LOOP_LOAD=16] scripts/test-loop.sh <tests/test_x.lua|all> [runs=20] [timeout_s=300]
@@ -50,10 +51,16 @@ while [ "$n" -lt "${HLJOD_LOOP_LOAD:-0}" ]; do
   n=$((n + 1))
 done
 
+# Test fixtures live under this checkout's .tmp/tests (helpers.fixture_dir),
+# so an mpv playing one of them belongs to this checkout's runs; mpv started
+# from other worktrees or by hand is not counted. Socket names are hashes of
+# the audio path and cannot be told apart that way, so they are listed
+# machine-wide and labelled as such.
+fixtures="$(pwd)/.tmp/tests"
 snapshot() {
   echo "-- $1"
-  pgrep -fl mpv || echo "(no mpv)"
-  ls /tmp/hljod-*.sock 2>/dev/null || echo "(no hljod sockets)"
+  pgrep -fl "mpv.*$fixtures" || echo "(no mpv for this checkout)"
+  find /tmp/ -maxdepth 1 -name "hljod-*.sock" 2>/dev/null | sed "s/^/machine-wide: /"
 }
 
 fails=0
