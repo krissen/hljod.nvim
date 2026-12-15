@@ -27,6 +27,11 @@ function M.make_clip(lines, opts)
   counter = counter + 1
   fixture_dir = fixture_dir or helpers.fixture_dir("speaker-flow")
   local stem = string.format("%s/clip%d", fixture_dir, counter)
+  -- The directory is shared by the test files of a run, so a sidecar left by an earlier clip of the
+  -- same number must not be read as this clip's.
+  for _, suffix in ipairs({ ".json", "_corrections.json" }) do
+    vim.fn.delete(stem .. suffix)
+  end
   vim.fn.writefile({ "not audio" }, stem .. ".mp3")
   vim.fn.writefile(lines, stem .. "_proof.txt")
   vim.fn.writefile(vim.split(parser.to_srt(lines, 20), "\n"), stem .. ".srt")
