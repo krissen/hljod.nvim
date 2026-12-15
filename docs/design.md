@@ -12,7 +12,7 @@ Small modules under `lua/hljod/`, each with one testable job outside the Neovim 
 - `config.lua` owns defaults, merging with the user table and validation with clear messages.
 - `ipc.lua` owns a persistent `vim.uv` connection (send, line buffering, `request_id`, `observe_property` subscriptions, connect retries).
 - `player.lua` owns the mpv process per audio file (argument building, socket path, start/stop, commands queued before connect) and all playback commands (play/pause, seek, speed, loop, subtitles).
-- `parser.lua` is pure Lua with no Neovim API and owns line parsing, the time table, the binary-search line-for-time lookup and srt generation as pure functions.
+- `parser.lua` is pure Lua with no Neovim API and owns line parsing, the time table, the binary-search line-for-time lookup, srt generation and the save-warning rule set (`save_problems`) as pure functions.
 - `follow.lua` owns the extmark namespace, current-line marking and optional cursor movement from `time-pos` events.
 - `diff.lua` owns the optional mini.diff integration (reference text from the original srt, overlay toggle on its own compare key) isolated so that a missing mini.diff never breaks the rest.
 - `keys.lua` owns the key table as data and applies it buffer-locally.
@@ -21,7 +21,7 @@ Small modules under `lua/hljod/`, each with one testable job outside the Neovim 
 - `annotations.lua` is pure Lua (apart from reading and rewriting the sidecar file) and owns the annotation file format, validation, the atomic whole-file rewrite and the code list; `annotate.lua` owns capture (bookmark, tag, comment, edit, delete) and the per-line display in a buffer.
 - `status.lua` renders the winbar status.
 - `help.lua` shows the floating key help.
-- `subs.lua` writes the revised srt and reloads it in mpv.
+- `subs.lua` writes the revised srt, reloads it in mpv and runs the save warnings.
 
 Session state (mpv process, IPC connection, time table, loop toggle, follow toggle, duration cache) lives in one table object per audio file, keyed by canonical audio path. Invariant: one session owns exactly one buffer, and one buffer has at most one session (`vim.b.hljod_audio_key` points to the session key). A second proofreading buffer for the same audio is refused with a notice naming the buffer that already owns that audio; the reason is simple lifecycle (one transcript file per recording, so one owner, one cleanup path). The same proofreading file shown in two windows is the same buffer and is unaffected. Two different audio clips can still have two mpv instances at the same time.
 
@@ -146,6 +146,26 @@ On save `sub-reload` with no argument is sent to mpv when the session is alive; 
 
 The secondary subtitle is rendered in mpv's window above the primary one (only when video exists, that is the waveform window). With the compare key the editor's own "original and revised together" is the mini.diff overlay: the machine version's lines as reference against the buffer.
 
+## Save warnings
+
+`BufWritePost` warns about edits that hljod's `transcript2pandoc.py --proof` refuses (krissen/hljod#120, #123, #132), through `subs.warn_proof_problems`, after the revised srt is written. It warns and never blocks. The rule set is one pure function, `parser.save_problems(lines, ctx)`, with `ctx = { segments, corrections }`: `segments` from `parser.machine_segments(decoded JSON)` (hljod's `load_segments_from_json`), `corrections` the decoded `corrections.json`. `subs.lua` reads the files and caches the parsed JSON per file version; a failure anywhere in the check is caught and reported once, so a bug in it cannot stop a save.
+
+The check mirrors hljod's code, not its documentation, and each rule's comment in `parser.lua` names the hljod function it follows. The stages run in hljod's order, and a later stage runs only when the earlier one found nothing, because hljod stops there and a later problem would be a guess about a file hljod never gets to read:
+
+1. An existing `corrections.json` with `global` or `insert` (`corrections_from_proof`).
+2. Parsing (`parse_proof_lines`): unknown speaker label on a timestamped line, timestamp or speaker label inside a line, and the orphan, malformed and empty-label lines that `unparsed_lines` already reports (not repeated). The label set is the transcript's speakers, the keys of `speakers` in `corrections.json` and `SPEAKER_\d+`; without the JSON the file's own labels stand in for the transcript's, which can only miss a problem.
+3. Matching (`_match_with_offset`, `_match_proof_segments`): every timestamped line must match a machine segment at its start within 0.0101 s, at its own time or at the one constant offset that puts the first line on the first segment (a file made from a clip's srt counts time from the clip's start). A machine segment the file leaves out is merged into the line above; one before the first line, or all of them in an empty file, are refused.
+4. Per row (`_split_rule`, `_deleted_members`, `_diff_pieces`): a speaker change must follow a sentence end; a merged segment must keep at least one word in the word diff against the row's text (a port of difflib's matching blocks, `autojunk=False`); with a speaker change the edited text must have the machine text's number of sentences. The first failing check of a row stops that row, as in hljod.
+5. Keys (`_segment_key`): a segment that gets a rule (speaker, words or split changed, a merged member, or a segment note in `corrections.json`) must be nameable by `MM:SS` or `MM:SS.s`. The existing `corrections.json` is checked for keys that name several segments and for notes under keys that name none.
+
+Python's `str.split()` and `str.strip()` are mirrored (no-break and other Unicode spaces split words), as is `round()` (halves to even) for the time column.
+
+Not checked, because they need hljod's replacement search or its round trip and cannot be decided exactly here: a replacement that cannot be located uniquely because its words recur inside one speaker's part (`_text_replacements`), a result that does not rebuild the file (`_check_proof_round_trip`), text added to a segment that has none in the transcript, notes in `corrections.json` that cannot follow their change or sentence, and invalid `corrections.json` content beyond what is listed (`normalize_corrections`). A segment note on a key of the existing file is the only way an unchanged segment is counted as having a rule for the key check; the notes carried by replacements are not, so that check can miss a collision but never invents one.
+
+hljod#132 made a removed timestamp acceptable, so there is no warning for it; the case that replaced it is a merged segment that keeps no word. Edited timestamp values (retiming) stay refused and are the unmatched-timestamp rule.
+
+Keeping in step: `scripts/crosscheck-proof.py --hljod <hljod checkout>` runs about thirty built-in cases (the `samtal` fixture with one edit each, a synthetic transcript with close segments, `corrections.json` variants) and, with `--fuzz N`, N random edits of the fixture through both hljod's conversion and `parser.save_problems` (via `scripts/proof_verdict.lua`). It fails when a warning is not a refusal or when a refusal that is checked is not warned about; refusals that are not checked are listed as such. Run it after a change in hljod's `--proof` rules, and change the rule here and in this section together.
+
 ## Coverage
 
 Coverage answers one question: which parts of the recording were played, at what speed. It is derived from playback and never from whether a line was changed, because an unchanged line may be a checked and correct one or an unread one (`docs/research/method.md`). It lives in its own file, `<clip>_coverage.jsonl` next to the proofreading file: measurement and interpretation are kept apart, so the annotations (a separate file, later) can be rebuilt or dropped without touching the measurement.
@@ -228,7 +248,7 @@ Cleanup is proven, not assumed: `post_case` stops the session in `pcall` even on
 
 Pure unit tests without mpv cover the parser (time expressions including minutes over 59, speaker with colon in text, lines before the first segment), binary search (first/last line, times between lines, time before the first line) and srt generation (small fixture, string for string, last-segment fallback). If mpv or ffmpeg is missing the mpv tests fail loudly instead of being skipped silently.
 
-Test files: `test_parser.lua` (pure parser, time table, srt, speech fixture), `test_player.lua` (real mpv: start, exact seek, speed, play-from-line, observation over several commands), `test_loop_follow.lua` (real mpv: loop bounds after toggle/shift, cursor on heard line at loop entry, suspended follow in loop, line-for-time via extmark and cursor toggle, waveform window), `test_subs.lua` (srt fixture and saved word in `sub-text` against real mpv), `test_waveform.lua` (pure peak calculation, column mapping and rendering plus ffmpeg peaks against the speech fixture), `test_keys.lua` (key table as data), `test_visual_range.lua` (real mpv: visual play-once and loop over selected lines, also from idle, and the compare key), `test_ipc.lua` (unit probes against a local `vim.uv` pipe server) and `test_session_states.lua` (invariant matrix: every public playback action × session state against delayed/broken/late mpv).
+Test files: `test_parser.lua` (pure parser, time table, srt, speech fixture), `test_player.lua` (real mpv: start, exact seek, speed, play-from-line, observation over several commands), `test_loop_follow.lua` (real mpv: loop bounds after toggle/shift, cursor on heard line at loop entry, suspended follow in loop, line-for-time via extmark and cursor toggle, waveform window), `test_subs.lua` (srt fixture and saved word in `sub-text` against real mpv), `test_save_warnings.lua` (pure: one case per refusal that `parser.save_problems` reports, a clean file, and the file reading and caps in `subs.warn_proof_problems`; the expectations are what `scripts/crosscheck-proof.py` records for hljod's own conversion), `test_waveform.lua` (pure peak calculation, column mapping and rendering plus ffmpeg peaks against the speech fixture), `test_keys.lua` (key table as data), `test_visual_range.lua` (real mpv: visual play-once and loop over selected lines, also from idle, and the compare key), `test_ipc.lua` (unit probes against a local `vim.uv` pipe server) and `test_session_states.lua` (invariant matrix: every public playback action × session state against delayed/broken/late mpv).
 
 ## Why mpv
 
