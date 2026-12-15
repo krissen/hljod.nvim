@@ -454,6 +454,41 @@ local function normalise_written(bufnr, lnum, session)
   end
 end
 
+--- Whether the number of the label is still being typed: a window that shows the buffer has its
+--- cursor in the label (up to the colon) of the written line, or select mode has the field
+--- selected. Normalising then would change the text under the snippet's field and the digits
+--- still to come.
+local function typing_in_label(bufnr, lnum)
+  local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ""
+  local label = parser.split_label(line) or parser.empty_label(line)
+  if not label then
+    return true
+  end
+  if vim.api.nvim_get_current_buf() == bufnr and vim.fn.mode():match("^[sS\19]") then
+    return true
+  end
+  for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+    local cursor = vim.api.nvim_win_get_cursor(win)
+    if cursor[1] == lnum and cursor[2] <= #label then
+      return true
+    end
+  end
+  return false
+end
+
+--- Before the buffer is written while the line is still being written (`<C-o>:w`, an autosave,
+--- `:wq` from insert mode): the file and the revised srt built from it get the label as it will
+--- be, not as typed. The line stays armed: it is settled again when insert mode is left, which
+--- then finds nothing to change, and typing goes on where the cursor is. Not while the number is
+--- still being typed (it may get another digit), then the file has it as typed.
+local function normalise_before_write(bufnr)
+  local lnum = written_line(bufnr)
+  if not lnum or typing_in_label(bufnr, lnum) then
+    return
+  end
+  normalise_written(bufnr, lnum, require("hljod.player").get_session_for_buffer(bufnr))
+end
+
 --- What is left of the speaker line when insert mode is left (or the buffer is): the number
 --- written with the width of the clip's labels, then the one notice if the reader does not know
 --- the label. Nothing for a line that is gone, undone or blank.
@@ -514,6 +549,13 @@ local function arm(bufnr)
           end
         end)
       end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWritePre", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      pcall(normalise_before_write, bufnr)
     end,
   })
   vim.api.nvim_create_autocmd("BufLeave", {
