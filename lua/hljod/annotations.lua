@@ -89,24 +89,56 @@ function M.parse_selector(value)
   return nil
 end
 
---- Why an annotation table is not usable, or nil when it is. A bookmark
---- may be a point or a span; tags and comments need a span and a text.
+local function is_object(value)
+  return type(value) == "table" and (next(value) == nil or not vim.islist(value))
+end
+
+--- True when value is nil or has the given Lua type.
+local function optional(value, kind)
+  return value == nil or type(value) == kind
+end
+
+--- Why an annotation table is not usable, or nil when it is. Every field
+--- the code reads is type-checked here, so a decoded annotation can be
+--- indexed and compared without further checks: a wrong type makes the line
+--- unusable, never a runtime error later. A bookmark may be a point or a
+--- span; tags and comments need a span and a text.
 local function problem(obj)
-  if type(obj) ~= "table" or vim.islist(obj) then
+  if not is_object(obj) then
     return "not an object"
   end
   if type(obj.id) ~= "string" or obj.id == "" then
     return "no id"
   end
-  if not M.MOTIVATIONS[obj.motivation] then
+  if type(obj.motivation) ~= "string" or not M.MOTIVATIONS[obj.motivation] then
     return "no usable motivation"
   end
-  local target = obj.target
-  local selector = type(target) == "table" and target.selector or nil
-  local start, end_
-  if type(selector) == "table" then
-    start, end_ = M.parse_selector(selector.value)
+  if not optional(obj.type, "string") then
+    return "type is not a string"
   end
+  if not optional(obj.created, "string") or not optional(obj.modified, "string") then
+    return "created or modified is not a string"
+  end
+  if obj.creator ~= nil and not is_object(obj.creator) then
+    return "creator is not an object"
+  end
+  local body = obj.body
+  if body ~= nil then
+    if not is_object(body) then
+      return "body is not an object"
+    end
+    if not optional(body.value, "string") or not optional(body.purpose, "string") then
+      return "body text or purpose is not a string"
+    end
+  end
+  local target = obj.target
+  if not is_object(target) or not is_object(target.selector) then
+    return "no target selector"
+  end
+  if not optional(target.source, "string") then
+    return "source is not a string"
+  end
+  local start, end_ = M.parse_selector(target.selector.value)
   if not start then
     return "no valid t= selector"
   end
@@ -114,7 +146,7 @@ local function problem(obj)
     if end_ == nil then
       return "a tag or comment needs a span"
     end
-    if type(obj.body) ~= "table" or type(obj.body.value) ~= "string" then
+    if body == nil or body.value == nil then
       return "no body text"
     end
   end
@@ -274,7 +306,8 @@ function M.sort(list)
     if a.start ~= b.start then
       return a.start < b.start
     end
-    local ca, cb = a.obj.created or "", b.obj.created or ""
+    local ca = type(a.obj.created) == "string" and a.obj.created or ""
+    local cb = type(b.obj.created) == "string" and b.obj.created or ""
     if ca ~= cb then
       return ca < cb
     end
@@ -301,16 +334,28 @@ function M.parse_lines(lines)
   return list, invalid
 end
 
---- Read a sidecar. A missing file is an empty list. Returns annotations,
---- invalid lines, or nil and a message when the file cannot be read.
+--- Read a sidecar. Only a file that does not exist reads as an empty list;
+--- one that exists but cannot be read is an error, so that nothing is
+--- written over it. Returns annotations, invalid lines, or nil and a
+--- message.
 function M.read(path)
-  if vim.fn.filereadable(path) ~= 1 then
-    return {}, {}
+  local stat, _, code = vim.uv.fs_stat(path)
+  if not stat then
+    if code == "ENOENT" or code == "ENOTDIR" then
+      return {}, {}
+    end
+    return nil, "cannot stat " .. path
   end
-  local ok, lines = pcall(vim.fn.readfile, path)
-  if not ok then
-    return nil, tostring(lines)
+  local handle, err = io.open(path, "rb")
+  if not handle then
+    return nil, tostring(err)
   end
+  local text, read_err = handle:read("*a")
+  handle:close()
+  if not text then
+    return nil, tostring(read_err)
+  end
+  local lines = vim.split(text, "\n", { plain = true })
   return M.parse_lines(lines)
 end
 

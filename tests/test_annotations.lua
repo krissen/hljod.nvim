@@ -392,4 +392,141 @@ T["codes"]["a missing list is empty"] = function()
   eq(annotations.read_codes("/nonexistent/codes.txt"), {})
 end
 
+-- Invariant matrix: for every field the code relies on and every wrong JSON
+-- type, the line is unusable (never a runtime error later), is kept
+-- unchanged by a rewrite, and sorting stays total.
+
+--- Valid tag line with every optional field present.
+local function full_tag_obj()
+  local obj = vim.json.decode(annotations.encode(make({ id = "urn:uuid:m", creator = "KN" })))
+  obj.modified = "2025-12-15T09:13:00Z"
+  return obj
+end
+
+local function wrong_cases()
+  return helpers.wrong_type_cases(full_tag_obj())
+end
+
+local function mutated(path, value)
+  local obj = full_tag_obj()
+  local node = obj
+  for k = 1, #path - 1 do
+    node = node[path[k]]
+  end
+  node[path[#path]] = value
+  return vim.json.encode(obj)
+end
+
+T["matrix"] = MiniTest.new_set()
+
+T["matrix"]["a wrong type in any relied-on field makes the line unusable"] = function()
+  local cases = wrong_cases()
+  eq(#cases > 60, true)
+  for _, case in ipairs(cases) do
+    local line = case.line
+    local annotation, why = annotations.decode_line(line)
+    eq(annotation, nil, { fail_reason = case.name })
+    eq(type(why), "string", { fail_reason = case.name })
+  end
+end
+
+T["matrix"]["the unmutated line is usable"] = function()
+  eq(annotations.decode_line(mutated({ "type" }, "Annotation")) ~= nil, true)
+end
+
+T["matrix"]["wrong-typed lines are kept unchanged and in order by a rewrite"] = function()
+  local dir = helpers.fixture_dir("annotations-matrix")
+  local path = dir .. "/clip_annotations.jsonl"
+  for _, case in ipairs(wrong_cases()) do
+    local bad = case.line
+    vim.fn.writefile({ bad, annotations.encode(make({ id = "urn:uuid:ok" })) }, path)
+    local list, invalid = annotations.read(path)
+    eq({ #list, invalid }, { 1, { bad } }, { fail_reason = case.name })
+    list[#list + 1] = make({ start = 1, end_ = 2, id = "urn:uuid:new" })
+    eq(annotations.write(path, list, invalid), true, { fail_reason = case.name })
+    local out = vim.fn.readfile(path)
+    eq(#out, 3, { fail_reason = case.name })
+    eq(out[3], bad, { fail_reason = case.name })
+  end
+  vim.fn.delete(dir, "rf")
+end
+
+T["matrix"]["created and modified of any usable line sort without error"] = function()
+  local list = {
+    make({ id = "urn:uuid:a" }),
+    assert(
+      annotations.decode_line('{"id":"urn:uuid:b","motivation":"bookmarking","target":{"selector":{"value":"t=12.5"}}}')
+    ),
+    assert(
+      annotations.decode_line(
+        '{"id":"urn:uuid:c","motivation":"bookmarking","created":"2020-01-01T00:00:00Z","target":{"selector":{"value":"t=12.5"}}}'
+      )
+    ),
+  }
+  eq(pcall(annotations.sort, list), true)
+end
+
+T["files"] = MiniTest.new_set()
+
+T["files"]["missing reads as empty, empty file reads as empty"] = function()
+  local dir = helpers.fixture_dir("annotations-states")
+  local path = dir .. "/clip_annotations.jsonl"
+  local list, invalid = annotations.read(path)
+  eq({ #list, #invalid }, { 0, 0 })
+  vim.fn.writefile({}, path)
+  list, invalid = annotations.read(path)
+  eq({ #list, #invalid }, { 0, 0 })
+  vim.fn.delete(dir, "rf")
+end
+
+T["files"]["an existing file that cannot be read is an error, not an empty list"] = function()
+  local dir = helpers.fixture_dir("annotations-unreadable")
+  local path = dir .. "/clip_annotations.jsonl"
+  local line = annotations.encode(make({ id = "urn:uuid:keep" }))
+  vim.fn.writefile({ line }, path)
+  vim.uv.fs_chmod(path, tonumber("000", 8))
+  local probe = io.open(path, "rb")
+  if probe then
+    probe:close() -- running as root: the mode does not stop us
+    vim.uv.fs_chmod(path, tonumber("644", 8))
+    vim.fn.delete(dir, "rf")
+    MiniTest.skip("file stays readable (root)")
+  end
+  local list, err = annotations.read(path)
+  eq(list, nil)
+  eq(type(err), "string")
+  vim.uv.fs_chmod(path, tonumber("644", 8))
+  eq(vim.fn.readfile(path), { line })
+  vim.fn.delete(dir, "rf")
+end
+
+T["files"]["a directory in the file's place is an error"] = function()
+  local dir = helpers.fixture_dir("annotations-isdir")
+  local path = dir .. "/clip_annotations.jsonl"
+  vim.fn.mkdir(path)
+  local list = annotations.read(path)
+  eq(list, nil)
+  vim.fn.delete(dir, "rf")
+end
+
+T["files"]["a partial last line is kept unusable, a complete one without newline is read"] = function()
+  local dir = helpers.fixture_dir("annotations-partial")
+  local path = dir .. "/clip_annotations.jsonl"
+  local good = annotations.encode(make({ id = "urn:uuid:g" }))
+  local cut = annotations.encode(make({ id = "urn:uuid:p" })):sub(1, 60)
+  local handle = assert(io.open(path, "wb"))
+  handle:write(good .. "\n" .. cut)
+  handle:close()
+  local list, invalid = annotations.read(path)
+  eq({ #list, invalid }, { 1, { cut } })
+  handle = assert(io.open(path, "wb"))
+  handle:write(good)
+  handle:close()
+  list, invalid = annotations.read(path)
+  eq({ #list, #invalid }, { 1, 0 })
+  eq(annotations.write(path, list, invalid), true)
+  eq(vim.fn.readfile(path), { good })
+  vim.fn.delete(dir, "rf")
+end
+
 return T
