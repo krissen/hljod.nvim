@@ -6,6 +6,7 @@
 -- The first half of this file is pure (lines in, plan out); the second half does the editing.
 local config = require("hljod.config")
 local parser = require("hljod.parser")
+local proof_rules = require("hljod.proof_rules")
 
 local M = {}
 
@@ -45,11 +46,11 @@ end
 --- line without a label (its segment's own speaker) has the transcript's speaker for that start
 --- when the clip has one, otherwise the speaker of the line before. `speaker` is "" only
 --- before any speaker is known.
-function M.sequence(lines, machine)
+function M.sequence(lines, machine, labels)
   local by_start = machine_by_start(machine)
   local entries = {}
   local previous = ""
-  for _, segment in ipairs(parser.parse_lines(lines)) do
+  for _, segment in ipairs(parser.parse_lines(lines, labels)) do
     local base = segment.parts[1].speaker
     if base == "" then
       base = machine_speaker(by_start, segment.start) or previous
@@ -61,6 +62,12 @@ function M.sequence(lines, machine)
     end
   end
   return entries
+end
+
+--- The labels the reader takes as speakers besides those in the buffer: the set of the clip's
+--- files, the same one the session's segment table is built with. Nil without a context.
+local function labels_of(ctx)
+  return ctx and proof_rules.known_labels(ctx.segments, ctx.corrections) or nil
 end
 
 --- The speakers before and after a line, split from a sequence: `before` holds the entries up to
@@ -149,7 +156,7 @@ end
 
 --- The plan for a new reply below line `lnum`: { kind = "reply", lnum, label }.
 function M.plan_reply(lines, lnum, ctx)
-  local before, after = M.around(M.sequence(lines, ctx and ctx.segments), lnum)
+  local before, after = M.around(M.sequence(lines, ctx and ctx.segments, labels_of(ctx)), lnum)
   return { kind = "reply", lnum = lnum, label = M.suggest(before, after, M.known_elsewhere(ctx)) }
 end
 
@@ -163,7 +170,7 @@ end
 function M.plan_split(lines, lnum, col0, ctx)
   local line = lines[lnum]
   local part = nil
-  for _, segment in ipairs(parser.parse_lines(lines)) do
+  for _, segment in ipairs(parser.parse_lines(lines, labels_of(ctx))) do
     for _, candidate in ipairs(segment.parts) do
       if candidate.lnum == lnum then
         part = candidate
@@ -190,7 +197,7 @@ function M.plan_split(lines, lnum, col0, ctx)
   if target == 1 then
     return { reason = "the cursor is on the first word of the text; there is nothing before it to keep" }
   end
-  local before, after = M.around(M.sequence(lines, ctx and ctx.segments), lnum)
+  local before, after = M.around(M.sequence(lines, ctx and ctx.segments, labels_of(ctx)), lnum)
   return {
     kind = "split",
     lnum = lnum,
@@ -355,12 +362,17 @@ local function run(bufnr, plan)
   end)
 end
 
---- What the clip's files say about speakers, for the buffer's session when it has one.
+--- What the clip's files say about speakers, for the buffer's session. Read again now (the set
+--- the reader uses is refreshed with it), so that a label suggested here is one the reader
+--- recognises on the new line. Without a session the reader knows no files, so neither does
+--- the suggestion: only the buffer's own speakers and SPEAKER_nn.
 local function context(bufnr)
   local ok, result = pcall(function()
-    local player = require("hljod.player")
-    local subs = require("hljod.subs")
-    return subs.clip_context(player.get_session_for_buffer(bufnr) or {}, bufnr)
+    local session = require("hljod.player").get_session_for_buffer(bufnr)
+    if not session then
+      return nil
+    end
+    return (require("hljod.subs").refresh_labels(session, bufnr))
   end)
   return ok and result or nil
 end

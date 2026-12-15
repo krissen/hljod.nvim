@@ -3,10 +3,8 @@
 -- starts mpv; a session is enough to hold the segment table and the sidecars.
 
 local coverage = require("hljod.coverage")
-local parser = require("hljod.parser")
 
 local eq = MiniTest.expect.equality
-local helpers = dofile("tests/helpers.lua")
 
 local LINES = {
   "[00:00.00] SPEAKER_00: Hej och välkommen. Jag heter Anna.",
@@ -14,105 +12,15 @@ local LINES = {
   "[00:10.00] SPEAKER_00: Berätta om dig själv.",
 }
 
-local fixture_dir = nil
-local counter = 0
-local children = {}
-
---- Words of a text as the machine transcript has them.
-local function words(text)
-  local out = {}
-  for word in text:gmatch("%S+") do
-    out[#out + 1] = { word = word }
-  end
-  return out
-end
-
---- A clip on disk: proof file, placeholder audio, the machine srt (the proof file's own lines),
---- and, from opts.machine = { { start, text, speaker }, ... }, the machine JSON.
-local function make_clip(lines, opts)
-  opts = opts or {}
-  counter = counter + 1
-  fixture_dir = fixture_dir or helpers.fixture_dir("speaker-flow")
-  local stem = string.format("%s/clip%d", fixture_dir, counter)
-  vim.fn.writefile({ "not audio" }, stem .. ".mp3")
-  vim.fn.writefile(lines, stem .. "_proof.txt")
-  vim.fn.writefile(vim.split(parser.to_srt(lines, 20), "\n"), stem .. ".srt")
-  if opts.machine then
-    local segments = {}
-    for _, segment in ipairs(opts.machine) do
-      segments[#segments + 1] = {
-        start = segment[1],
-        ["end"] = segment[1] + 4,
-        text = segment[2],
-        speaker = segment[3] or "SPEAKER_00",
-        words = words(segment[2]),
-      }
-    end
-    vim.fn.writefile({ vim.json.encode({ segments = segments }) }, stem .. ".json")
-  end
-  return stem
-end
-
---- A child Neovim with the clip's proof file open and attached. opts.config is the setup table,
---- opts.mini_diff turns mini.diff on, opts.runtimepath adds a directory.
-local function open_child(stem, opts)
-  opts = opts or {}
-  local child = MiniTest.new_child_neovim()
-  children[#children + 1] = child
-  child.start({ "--headless", "--noplugin", "-u", "tests/minimal_init.lua" })
-  child.lua("vim.g.maplocalleader = ','")
-  if opts.runtimepath then
-    child.lua("vim.opt.runtimepath:append(...)", { opts.runtimepath })
-  end
-  if opts.mini_diff then
-    child.lua([[local mini_diff = require("mini.diff"); mini_diff.setup({ source = mini_diff.gen_source.none() })]])
-  end
-  local cfg = vim.tbl_extend("force", { window = false, waveform_editor = false }, opts.config or {})
-  child.lua('require("hljod").setup(...)', { cfg })
-  child.lua([[
-    _G.notes = {}
-    vim.notify = function(message) table.insert(_G.notes, message) end
-  ]])
-  child.cmd("edit " .. vim.fn.fnameescape(stem .. "_proof.txt"))
-  return child
-end
-
-local function lines_of(child)
-  return child.api.nvim_buf_get_lines(0, 0, -1, false)
-end
-
-local function wait_mode(child, mode)
-  helpers.wait_until(function()
-    return child.fn.mode() == mode
-  end, "mode " .. mode)
-end
-
---- The cursor as { line, column }.
-local function cursor_of(child)
-  return child.api.nvim_win_get_cursor(0)
-end
-
---- Put the cursor on a line and a byte column (0-based), as the key sees it.
-local function put_cursor(child, line, col)
-  child.api.nvim_win_set_cursor(0, { line, col })
-end
-
---- Leave insert mode and wait until the speaker line is no longer being written.
-local function finish(child)
-  child.type_keys("<Esc>")
-  wait_mode(child, "n")
-  helpers.wait_until(function()
-    return not child.lua_get('require("hljod.speaker").active(vim.api.nvim_get_current_buf())')
-  end, "the speaker line to be finished")
-end
+local child_helpers = dofile("tests/child.lua")
+local make_clip, open_child = child_helpers.make_clip, child_helpers.open_child
+local lines_of, wait_mode = child_helpers.lines_of, child_helpers.wait_mode
+local cursor_of, put_cursor, finish = child_helpers.cursor_of, child_helpers.put_cursor, child_helpers.finish
 
 local T = MiniTest.new_set({
   hooks = {
     post_case = function()
-      for _, child in ipairs(children) do
-        pcall(child.stop)
-      end
-      children = {}
+      child_helpers.stop_all()
     end,
   },
 })
