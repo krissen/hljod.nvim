@@ -14,7 +14,7 @@ check-public:
 lint: check-public
 	./scripts/check-callback-guards.sh
 	./scripts/check-em-dash.sh
-	stylua --check lua/ tests/
-	selene lua/ tests/
+	stylua --check lua/ tests/ scripts/
+	selene lua/ tests/ scripts/
 
 .PHONY: test check-public lint
