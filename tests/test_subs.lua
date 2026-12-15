@@ -120,7 +120,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      MiniTest.expect.equality(helpers.mpv_pids(fixture_dir), "")
+      helpers.expect_no_mpv(fixture_dir)
       MiniTest.expect.equality(vim.fn.getftype(player.socket_path_for(fixture_dir .. "/tone.mp3")), "")
     end,
   },

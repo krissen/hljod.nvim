@@ -290,6 +290,40 @@ function M.mpv_pids(dir)
   return vim.trim(result.stdout or "")
 end
 
+--- Assert that no mpv process whose command line contains dir is left.
+--- Teardown stops mpv asynchronously (quit, then jobstop after 100 ms),
+--- so this checks again every 50 ms for up to timeout_ms (default 5000)
+--- before failing with the PIDs still alive: a process that never exits
+--- still fails, a process that is exiting does not.
+function M.expect_no_mpv(dir, timeout_ms)
+  local attempts = math.max(1, math.ceil((timeout_ms or 5000) / 50))
+  local pids = M.mpv_pids(dir)
+  for _ = 1, attempts do
+    if pids == "" then
+      break
+    end
+    vim.wait(50)
+    pids = M.mpv_pids(dir)
+  end
+  MiniTest.expect.equality(pids, "")
+end
+
+--- Detach bufnr and wait until its session's mpv has exited (the
+--- session's job is cleared by the exit path). session is used when the
+--- buffer no longer leads to it (a case that detached already). Errors
+--- when mpv is still running after timeout_ms (default 5000).
+function M.detach_and_wait(player, bufnr, session, timeout_ms)
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    session = player.get_session_for_buffer(bufnr) or session
+    pcall(player.detach_buffer, bufnr)
+  end
+  if session then
+    M.wait_until(function()
+      return session.job == nil
+    end, "mpv exit after detach", timeout_ms or 5000)
+  end
+end
+
 --- Fields an annotation line is read through, with the Lua type each must
 --- have (the invariant matrix of the annotation sidecar).
 local ANNOTATION_FIELDS = {

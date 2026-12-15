@@ -69,9 +69,10 @@ local T = MiniTest.new_set({
       session = nil
     end,
     post_case = function()
-      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(player.detach_buffer, bufnr)
-      end
+      -- Wait for this case's mpv to exit: the next case uses the same
+      -- audio file, and a session whose mpv is still exiting would be
+      -- reused by its attach.
+      helpers.detach_and_wait(player, bufnr, session)
       pcall(vim.cmd, "silent! %bwipeout!")
       session = nil
       bufnr = nil
@@ -80,7 +81,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      MiniTest.expect.equality(helpers.mpv_pids(fixture_dir), "")
+      helpers.expect_no_mpv(fixture_dir)
     end,
   },
 })
@@ -111,8 +112,16 @@ T["detach while sub-add waits does not error or send commands"] = function()
   MiniTest.expect.equality(pending ~= nil, true)
 
   player.detach_buffer(bufnr)
-  -- Expose the real window: detach cleared binding/srt fields while the
-  -- process callback can still arrive before state settles.
+  -- The window under test: detach cleared the binding and srt fields,
+  -- but the exiting mpv is still the session's process, so only the
+  -- binding guard can reject the late callback.
+  MiniTest.expect.equality(session.process ~= nil and not session.process.cleaned, true)
+  -- Report "connected" while the late callback runs, so that a command
+  -- it leaked would be sent rather than refused as not running. The
+  -- real state is put back afterwards: left forced, the closing socket
+  -- turns it into "dead", and a later start of the same session then
+  -- does nothing while the old mpv exits (hljod.nvim#24).
+  local real_state = session.state
   session.state = "connected"
 
   local cap = capture_errors()
@@ -122,6 +131,7 @@ T["detach while sub-add waits does not error or send commands"] = function()
     return false
   end)
   cap.restore()
+  session.state = real_state
 
   MiniTest.expect.equality(ok, true)
   MiniTest.expect.equality(err, nil)

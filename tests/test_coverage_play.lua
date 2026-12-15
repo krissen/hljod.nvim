@@ -151,7 +151,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      eq(helpers.mpv_pids(fixture_dir), "")
+      helpers.expect_no_mpv(fixture_dir)
     end,
   },
 })
