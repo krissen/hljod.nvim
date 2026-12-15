@@ -10,6 +10,7 @@
 -- kept whole, so fields this module does not know survive a rewrite. `raw`
 -- is the original line of an annotation that has not been edited since it
 -- was read: such a line is written back byte for byte.
+local atomic = require("hljod.atomic")
 local coverage = require("hljod.coverage")
 
 local M = {}
@@ -359,8 +360,8 @@ function M.read(path)
   return M.parse_lines(lines)
 end
 
---- Write the whole file atomically (a temporary file next to it, then a
---- rename). The valid annotations come first, sorted; the invalid lines
+--- Write the whole file atomically (see atomic.lua: unique temporary file,
+--- permissions kept, then a rename). The valid annotations come first, sorted; the invalid lines
 --- follow in their original order, unchanged. Returns true, or nil and a
 --- message.
 function M.write(path, list, invalid)
@@ -376,25 +377,8 @@ function M.write(path, list, invalid)
   for _, line in ipairs(invalid or {}) do
     lines[#lines + 1] = line
   end
-  local target = vim.uv.fs_realpath(path) or path
-  local tmp = target .. ".tmp"
-  local handle, err = io.open(tmp, "wb")
-  if not handle then
-    return nil, err
-  end
   local text = #lines > 0 and (table.concat(lines, "\n") .. "\n") or ""
-  local ok, write_err = handle:write(text)
-  local closed, close_err = handle:close()
-  if not ok or not closed then
-    os.remove(tmp)
-    return nil, tostring(write_err or close_err)
-  end
-  local renamed, rename_err = vim.uv.fs_rename(tmp, target)
-  if not renamed then
-    os.remove(tmp)
-    return nil, tostring(rename_err)
-  end
-  return true
+  return atomic.write(path, text)
 end
 
 -- Code list

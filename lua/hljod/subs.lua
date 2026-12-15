@@ -1,5 +1,6 @@
 -- Revised subtitles generated from the proofreading buffer, and the two mpv
 -- subtitle tracks (revised primary, machine original secondary).
+local atomic = require("hljod.atomic")
 local config = require("hljod.config")
 local parser = require("hljod.parser")
 local paths = require("hljod.paths")
@@ -11,21 +12,9 @@ local function notify(message, level)
 end
 
 local function write_atomic(path, text)
-  local tmp = path .. ".tmp-" .. tostring(vim.fn.getpid())
-  local file = io.open(tmp, "w")
-  if not file then
-    return false, "could not open " .. tmp
-  end
-  local written, write_err = file:write(text)
-  local closed, close_err = file:close()
-  if not written or not closed then
-    os.remove(tmp)
-    return false, "could not write " .. tmp .. ": " .. tostring(write_err or close_err)
-  end
-  local ok = os.rename(tmp, path)
+  local ok, err = atomic.write(path, text)
   if not ok then
-    os.remove(tmp)
-    return false, "could not rename " .. tmp .. " to " .. path
+    return false, "could not write " .. path .. ": " .. tostring(err)
   end
   return true
 end

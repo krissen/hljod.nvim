@@ -319,17 +319,63 @@ T["rewrite"]["the file is LF terminated with no BOM"] = function()
   vim.fn.delete(dir, "rf")
 end
 
-T["rewrite"]["a failed write leaves the old file and no temporary file"] = function()
+local function leftovers(dir)
+  local found = {}
+  for _, name in ipairs(vim.fn.readdir(dir)) do
+    if name:find(".tmp", 1, true) then
+      found[#found + 1] = name
+    end
+  end
+  return found
+end
+
+local function mode_of(path)
+  return vim.uv.fs_stat(path).mode % 4096
+end
+
+T["rewrite"]["a failed write leaves the old content and no temporary file"] = function()
   local dir = helpers.fixture_dir("annotations-fail")
+  -- The target is a directory, so the final rename fails after the
+  -- temporary file was written.
   local path = dir .. "/clip_annotations.jsonl"
-  eq(annotations.write(path, { make({ id = "urn:uuid:keep" }) }, {}), true)
-  local before = lines_of(path)
-  -- A directory where the temporary file should go makes io.open fail.
-  vim.fn.mkdir(path .. ".tmp")
+  vim.fn.mkdir(path .. "/inner", "p")
   local ok, err = annotations.write(path, { make({ id = "urn:uuid:other" }) }, {})
   eq(ok, nil)
   eq(type(err), "string")
-  eq(lines_of(path), before)
+  eq(leftovers(dir), {})
+  eq(vim.fn.isdirectory(path .. "/inner"), 1)
+  vim.fn.delete(dir, "rf")
+end
+
+T["rewrite"]["a stale fixed-name temporary file does not block or get published"] = function()
+  local dir = helpers.fixture_dir("annotations-stale-tmp")
+  local path = dir .. "/clip_annotations.jsonl"
+  vim.fn.mkdir(path .. ".tmp")
+  eq(annotations.write(path, { make({ id = "urn:uuid:one" }) }, {}), true)
+  eq(#vim.fn.readfile(path), 1)
+  vim.fn.delete(dir, "rf")
+end
+
+T["rewrite"]["an existing file keeps its permission bits"] = function()
+  local dir = helpers.fixture_dir("annotations-mode")
+  local path = dir .. "/clip_annotations.jsonl"
+  vim.fn.writefile({}, path)
+  for _, mode in ipairs({ 384, 416 }) do -- 0600, 0640
+    vim.uv.fs_chmod(path, mode)
+    eq(annotations.write(path, { make({ id = "urn:uuid:one" }) }, {}), true)
+    eq(mode_of(path), mode)
+  end
+  eq(leftovers(dir), {})
+  vim.fn.delete(dir, "rf")
+end
+
+T["rewrite"]["a new file is created normally"] = function()
+  local dir = helpers.fixture_dir("annotations-newfile")
+  local path = dir .. "/clip_annotations.jsonl"
+  eq(annotations.write(path, { make() }, {}), true)
+  eq(mode_of(path) % 256 >= 128, true) -- owner can read and write
+  eq(mode_of(path) >= 384, true)
+  eq(leftovers(dir), {})
   vim.fn.delete(dir, "rf")
 end
 
