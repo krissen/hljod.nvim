@@ -415,4 +415,45 @@ T["notice: says the line, what happens and what to do, with or without a clip"] 
   eq(gone:find("Start the line with SPEAKER_nn", 1, true) ~= nil, true)
 end
 
+-- the speaker of the line below, and the width of a typed number
+
+T["below_of: an unlabelled continuation gets the speaker it has now"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "Och sen.", "[00:05.00] SPEAKER_01: Tack." }
+  eq(speaker.below_of(lines, 1, nil), { lnum = 2, label = "SPEAKER_00" })
+  -- Blank lines are skipped, as the reader skips them.
+  eq(speaker.below_of({ lines[1], "", "  ", lines[2], lines[3] }, 1, nil), { lnum = 4, label = "SPEAKER_00" })
+  -- A timestamped line, a labelled line and the end of the file need nothing.
+  eq(speaker.below_of(lines, 2, nil), nil)
+  eq(speaker.below_of({ lines[1], "SPEAKER_01: Svar.", lines[2] }, 1, nil), nil)
+  eq(speaker.below_of({ lines[1] }, 1, nil), nil)
+  -- A timestamp that does not parse is not a continuation.
+  eq(speaker.below_of({ lines[1], "[00:0x.00] Hej" }, 1, nil), nil)
+end
+
+T["below_of: the speaker in force may come from the transcript, or be unknown"] = function()
+  local lines = { "[00:00.00] Hej.", "Och sen." }
+  local machine = { { start = 0, speaker = "Eva", text = "Hej." } }
+  -- Eva is a speaker of the clip: the reader knows her as a label.
+  eq(speaker.below_of(lines, 1, { segments = machine }), { lnum = 2, label = "Eva" })
+  -- Nobody is known: nothing to write.
+  eq(speaker.below_of(lines, 1, nil), { lnum = 2 })
+  -- A name on a timestamped line of the buffer is a label of the reader.
+  eq(speaker.below_of({ "[00:00.00] x: Hej.", "Och sen." }, 1, nil), { lnum = 2, label = "x" })
+end
+
+T["normalise_label: known, same value, or padded, never shortened"] = function()
+  local known = { SPEAKER_00 = true, SPEAKER_01 = true, Eva = true }
+  eq(speaker.normalise_label("SPEAKER_1", known, 2), "SPEAKER_01")
+  eq(speaker.normalise_label("SPEAKER_01", known, 2), nil)
+  eq(speaker.normalise_label("SPEAKER_3", known, 2), "SPEAKER_03")
+  eq(speaker.normalise_label("SPEAKER_03", known, 2), nil)
+  eq(speaker.normalise_label("SPEAKER_007", known, 2), nil)
+  eq(speaker.normalise_label("SPEAKER_7", known, 3), "SPEAKER_007")
+  eq(speaker.normalise_label("SPEAKER_0", known, 2), "SPEAKER_00")
+  eq(speaker.normalise_label("Eva", known, 2), nil)
+  eq(speaker.normalise_label("SPEAKER_Zed", known, 2), nil)
+  -- A known label of another width but the same value wins over padding.
+  eq(speaker.normalise_label("SPEAKER_12", { SPEAKER_012 = true }, 2), "SPEAKER_012")
+end
+
 return T

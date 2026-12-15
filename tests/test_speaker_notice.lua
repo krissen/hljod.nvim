@@ -178,7 +178,7 @@ for _, engine in ipairs(ENGINES) do
     child.jump()
     child.type_keys("Ja.")
     finish(child)
-    eq({ lines_of(child)[2], lines_of(child)[3] }, { "SPEAKER_7: Ja.", "SPEAKER_01: Mm." })
+    eq({ lines_of(child)[2], lines_of(child)[3] }, { "SPEAKER_07: Ja.", "SPEAKER_01: Mm." })
     eq(notes(child), {})
   end
 

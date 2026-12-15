@@ -47,7 +47,7 @@ local SOURCES = {
     lines = { "[00:00.00] SPEAKER_00: " .. FIRST, "[00:05.00] SPEAKER_00: Tack så mycket." },
     machine = { { 0, FIRST }, { 5, "Tack så mycket." } },
     suggested = "SPEAKER_01",
-    typed = "SPEAKER_7",
+    typed = "SPEAKER_07",
   },
 }
 

@@ -171,6 +171,12 @@ local function empty_speaker_label(line, known)
   return nil
 end
 
+--- The set of labels the reader takes as speakers in `lines`: those on timestamped lines, and
+--- `labels` (see parse_lines). SPEAKER_nn labels count besides, see speaker_digits.
+function M.speaker_labels(lines, labels)
+  return known_speakers(lines, labels)
+end
+
 --- Whether the reader takes line `lnum` for a line of its own and not for text of the line above:
 --- a timestamped line, or one that starts with a speaker label it knows (`labels`, see
 --- parse_lines), with or without text after it.

@@ -40,7 +40,7 @@ T["o: an empty reply below the cursor line, the number selected as the first fie
   eq({ child.fn.mode(), cursor_of(child) }, { "i", { 2, #"SPEAKER_3: " } })
   child.type_keys("Ja visst.")
   finish(child)
-  eq(lines_of(child), { LINES[1], "SPEAKER_3: Ja visst.", LINES[2], LINES[3] })
+  eq(lines_of(child), { LINES[1], "SPEAKER_03: Ja visst.", LINES[2], LINES[3] })
 end
 
 T["o: the column does not matter, nor does a count"] = function()
@@ -490,7 +490,7 @@ T["luasnip chosen and installed: the same field, the same jump, the same undo"] 
   eq(cursor_of(child), { 2, #"SPEAKER_4: " })
   type_keys(child, "Ja.")
   finish(child)
-  eq(lines_of(child)[2], "SPEAKER_4: Ja.")
+  eq(lines_of(child)[2], "SPEAKER_04: Ja.")
   type_keys(child, "u")
   eq(lines_of(child), LINES)
   eq(child.lua_get("_G.notes"), {})
