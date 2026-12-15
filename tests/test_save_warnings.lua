@@ -91,7 +91,7 @@ T["an edited timestamp matches no segment"] = function()
   expect.equality(found(lines, { segments = machine }), { "unmatched_timestamp@5" })
 end
 
-T["a removed timestamp that keeps its words is accepted (hljod#132)"] = function()
+T["a removed timestamp that keeps its words is accepted (hljod@abd5ee7)"] = function()
   expect.equality(found(edit(base, 2, "Vi börjar med det praktiska."), { segments = machine }), {})
 end
 
@@ -171,7 +171,7 @@ T["a file missing its first line, with the JSON's own times, loses a segment"] =
   expect.equality(with_machine(lines, SYNTH), { "leading_segment_missing@1" })
 end
 
-T["a shifted file whose first time meets another segment is not refused (hljod#134)"] = function()
+T["a shifted file whose first time meets another segment is not refused (hljod#18)"] = function()
   -- hljod today stops at the plain match when the first line names a segment at its
   -- own time; the shifted match holds here, so nothing is warned about.
   local data = {
@@ -185,7 +185,7 @@ T["a shifted file whose first time meets another segment is not refused (hljod#1
   expect.equality(with_machine(lines, data), {})
 end
 
-T["a deleted first line is still refused when the rest lines up with a shift (hljod#134)"] = function()
+T["a deleted first line is still refused when the rest lines up with a shift (hljod#18)"] = function()
   -- The shifted match is only for clip files: their offset is positive. These two
   -- fit a negative offset and hljod refuses both with leading_segment_missing.
   local two = {

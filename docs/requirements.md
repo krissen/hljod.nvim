@@ -26,8 +26,8 @@ The workflow is a transcript proofreading tool for Neovim (or Neovide) that repl
 - When the file is saved the revised subtitle is updated.
 - Later: the proofreading file is compared with the machine transcript and becomes `corrections.json`, so that `transcript2pandoc --corrections --annotated` builds the proofread document.
 - The proofreading file is the only source of transcript text. Coverage, tags, bookmarks, comments and status live in a sidecar file anchored to the recording time, and speaker display (color, layout) is a toggleable view layer, never text in the file (`docs/research.md` section 5).
-- Annotations (tag, bookmark, comment) are captured while listening (`docs/research.md` section 5) and stored as W3C Web Annotation, one per line (JSONL), time-anchored with Media Fragments (`#t=start,end`). `corrections.json` stays, and REFI-QDA and timestamped text are exports from hljod (krissen/hljod#116, `docs/research.md` section 4b).
-- The word `score` in `_raw.json` is the wav2vec2 forced-alignment score, not Whisper's token probability. Measure precision and recall against `corrections.json` (krissen/hljod#114) before any threshold (`docs/research.md`, the appendix on the word score).
+- Annotations (tag, bookmark, comment) are captured while listening (`docs/research.md` section 5) and stored as W3C Web Annotation, one per line (JSONL), time-anchored with Media Fragments (`#t=start,end`). `corrections.json` stays, and REFI-QDA and timestamped text are exports from hljod (krissen/hljod#10, `docs/research.md` section 4b).
+- The word `score` in `_raw.json` is the wav2vec2 forced-alignment score, not Whisper's token probability. Measure precision and recall against `corrections.json` (krissen/hljod@c61bc26) before any threshold (`docs/research.md`, the appendix on the word score).
 - Low-score words are a to-do list to jump between (`docs/research.md` section 5, item 4), and the marking never counts as review or coverage (`docs/research.md` section 3).
 
 ## Cheap path (to try against the measured gaps)

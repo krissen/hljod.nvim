@@ -103,7 +103,7 @@ Scale: yes, partly, no, [?] not verified.
 
 ## 4. Proposed mapping
 
-Hljod's concepts (see `README.md` lines 320–490 and issues krissen/hljod#114, krissen/hljod#116) against the chosen format. "Own" means the field in `corrections.json` or in the annotation file; export is shown in the right-hand columns.
+Hljod's concepts (see `README.md` lines 320–490 and krissen/hljod@c61bc26, krissen/hljod#10) against the chosen format. "Own" means the field in `corrections.json` or in the annotation file; export is shown in the right-hand columns.
 
 | Hljod concept | Storage (proposal) | REFI-QDA export | Web Annotation | TEI export (optional) |
 |---|---|---|---|---|
@@ -122,7 +122,7 @@ Practical choices that follow:
 - Time is stored as seconds (floating point) in the annotation file, integer ms on REFI export (`round(seconds*1000)`), and `t=` in Media Fragment form in Web Annotation.
 - GUIDs for REFI are created deterministically (for example UUIDv5 of the annotation id) so that the export becomes byte-reproducible and diffable, following Potato's model.
 - Text for export to analysis programs should be generated from the *corrected* transcript with timestamps in a format that ATLAS.ti and MAXQDA already read (`[hh:mm:ss]` or `#hh:mm:ss.x#`), as a complement to `.qdpx`.
-- The annotation file should be separate from `corrections.json` (issue krissen/hljod#116 asks: one or two files). Reasons for two: corrections must never depend on annotations; different lifetime and review; annotations can contain interpretation that does not belong in a text that is shared. One file per layer also follows how ELAN and EXB keep layers in separate tiers.
+- The annotation file should be separate from `corrections.json` (issue krissen/hljod#10 asks: one or two files). Reasons for two: corrections must never depend on annotations; different lifetime and review; annotations can contain interpretation that does not belong in a text that is shared. One file per layer also follows how ELAN and EXB keep layers in separate tiers.
 
 ## 5. What is lost per choice
 
@@ -136,7 +136,7 @@ Practical choices that follow:
 
 - FlowScribe "bookmarks, review confirmations, tags": correct, as `bookmarked`, `confirmed`, `tags` per segment [P: `types.ts`]. But they are booleans/lists per segment, without author, date, basis or certainty, and are exported in a JSON-extended WhisperX format of its own.
 - Potato "error categorization, corrected text": correct [P: the schema source]; format of its own, no standard.
-- The question in krissen/hljod#116 whether REFI-QDA is a reasonable target: yes as export, with the holes described; no as storage.
+- The question in krissen/hljod#10 whether REFI-QDA is a reasonable target: yes as export, with the holes described; no as storage.
 
 ## 7. Open points
 
