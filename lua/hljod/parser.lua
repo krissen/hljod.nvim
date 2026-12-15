@@ -171,6 +171,18 @@ local function empty_speaker_label(line, known)
   return nil
 end
 
+--- Whether the reader takes line `lnum` for a line of its own and not for text of the line above:
+--- a timestamped line, or one that starts with a speaker label it knows (`labels`, see
+--- parse_lines), with or without text after it.
+function M.starts_a_speaker_line(lines, lnum, labels)
+  local line = lines[lnum]
+  if not line or M.parse_line(line) then
+    return line ~= nil
+  end
+  local known = known_speakers(lines, labels)
+  return speaker_label_of(line, known) ~= nil or empty_speaker_label(line, known) ~= nil
+end
+
 --- Parse buffer lines into segments with 1-based line numbers.
 --- A segment is a timestamped line plus any following continuation
 --- lines: a line starting with a speaker label switches
