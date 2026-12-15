@@ -289,13 +289,35 @@ local function attach_buffer(bufnr, audio_override, explicit)
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, {
     group = group,
     buffer = bufnr,
-    callback = function()
+    callback = function(args)
       if not vim.api.nvim_buf_is_valid(bufnr) then
         return
       end
       local current = player.get_session_for_buffer(bufnr)
       if current then
+        -- A save is when the clip's files may have changed (hljod writes them); a plain edit
+        -- never reads a file.
+        if args.event == "BufWritePost" then
+          subs.refresh_labels(current, bufnr)
+        end
         player.rebuild_table(current, bufnr)
+      end
+    end,
+  })
+  -- The clip's files can change while the buffer is not in use: look again when it is entered or
+  -- Neovim gets focus, and rebuild only when the set of labels is not the same.
+  vim.api.nvim_create_autocmd({ "BufEnter", "FocusGained" }, {
+    group = group,
+    callback = function()
+      if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_get_current_buf() ~= bufnr then
+        return
+      end
+      local current = player.get_session_for_buffer(bufnr)
+      if current then
+        local _, changed = subs.refresh_labels(current, bufnr)
+        if changed then
+          player.rebuild_table(current, bufnr)
+        end
       end
     end,
   })

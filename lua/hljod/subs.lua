@@ -40,10 +40,10 @@ function M.write_revised(session, bufnr)
   end
   -- plan
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local unparsed = parser.unparsed_lines(lines)
-  local segments = parser.parse_lines(lines)
+  local unparsed = parser.unparsed_lines(lines, session.clip_labels)
+  local segments = parser.parse_lines(lines, session.clip_labels)
   local time_table = parser.build_time_table(segments)
-  local text, ok = parser.to_srt(lines, last_end_for(session, segments))
+  local text, ok = parser.to_srt(lines, last_end_for(session, segments), session.clip_labels)
   -- validate
   if #unparsed > 0 then
     notify("hljod: " .. parser.unparsed_warning(unparsed), vim.log.levels.WARN)
@@ -147,6 +147,23 @@ function M.clip_context(session, bufnr)
     segments = sources.json and machine_segments(session, sources.json) or nil,
     corrections = corrections_path and corrections_file(session, corrections_path) or nil,
   }
+end
+
+--- Read the clip's speaker labels (the machine transcript's and the names of the corrections
+--- file) into `session.clip_labels`, the set the reader takes (`parser.parse_lines(lines,
+--- labels)`) so that it knows the labels the conversion knows. This reads files (stat-keyed
+--- cache), so it is done at attach, at save, when the buffer is entered again or Neovim gets
+--- focus, and by the speaker keys; never per cursor move or edit. Returns the clip context
+--- and whether the set changed.
+function M.refresh_labels(session, bufnr)
+  local ok, ctx = pcall(M.clip_context, session, bufnr)
+  if not ok then
+    ctx = { segments = nil, corrections = nil }
+  end
+  local labels = proof_rules.known_labels(ctx.segments, ctx.corrections)
+  local changed = not vim.deep_equal(labels, session.clip_labels or {})
+  session.clip_labels = labels
+  return ctx, changed
 end
 
 --- Warn about edits that transcript2pandoc.py --proof refuses (never blocks the

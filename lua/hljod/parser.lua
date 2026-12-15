@@ -139,8 +139,13 @@ function M.parse_line(line)
   }
 end
 
-local function known_speakers(lines)
+--- The labels that make a line a speaker change: those on timestamped lines of the buffer, plus
+--- `labels` (a set: the clip's own, see proof_rules.known_labels), and SPEAKER_00-style ones.
+local function known_speakers(lines, labels)
   local known = {}
+  for label in pairs(labels or {}) do
+    known[label] = true
+  end
   for _, line in ipairs(lines) do
     local segment = M.parse_line(line)
     if segment and segment.speaker ~= "" then
@@ -175,8 +180,11 @@ end
 --- fields describe its first line. Blank lines and orphan lines
 --- before the first timestamped line are skipped here (orphans are
 --- reported by unparsed_lines for the D4 warning).
-function M.parse_lines(lines)
-  local known = known_speakers(lines)
+--- `labels` is an optional set of the clip's own speaker labels (proof_rules.known_labels):
+--- a line that starts with one is a speaker change like one that starts with a label found
+--- on a timestamped line. Without it only those and SPEAKER_00-style labels count.
+function M.parse_lines(lines, labels)
+  local known = known_speakers(lines, labels)
   local segments = {}
   local current = nil
   for i, line in ipairs(lines) do
@@ -215,8 +223,8 @@ end
 --- for each: "orphan" (before the first timestamped segment),
 --- "malformed" (timestamp-like but does not parse), "empty"
 --- (empty speaker label). Each entry is { lnum = n, category = c }.
-function M.unparsed_lines(lines)
-  local known = known_speakers(lines)
+function M.unparsed_lines(lines, labels)
+  local known = known_speakers(lines, labels)
   local bad = {}
   local seen_segment = false
   for i, line in ipairs(lines) do
@@ -340,8 +348,8 @@ end
 --- Each segment ends where the next segment starts; the last segment ends
 --- at last_end. Returns (text, ok). ok is false when the parseable segment
 --- times are not monotonic, in which case text is nil.
-function M.to_srt(lines, last_end)
-  local segments = M.parse_lines(lines)
+function M.to_srt(lines, last_end, labels)
+  local segments = M.parse_lines(lines, labels)
   for i = 2, #segments do
     if segments[i].start < segments[i - 1].start then
       return nil, false

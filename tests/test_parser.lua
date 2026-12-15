@@ -578,6 +578,21 @@ T["parse_line preserves empty speaker utterance (syntax space after colon)"] = f
   MiniTest.expect.equality(segments[1].parts[2].text, "fortsatt rad")
 end
 
+T["labels given by the caller make a line a speaker change, in every reader of the lines"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "Eva: Mm.", "SPEAKER_01: Ja.", "Eva:" }
+  local plain = parser.parse_lines(lines)
+  MiniTest.expect.equality(#plain[1].parts, 4)
+  MiniTest.expect.equality(plain[1].parts[2], { lnum = 2, speaker = "SPEAKER_00", text = "Eva: Mm.", text_col0 = 0 })
+  local named = parser.parse_lines(lines, { Eva = true })
+  MiniTest.expect.equality(named[1].parts[2].speaker, "Eva")
+  MiniTest.expect.equality(named[1].parts[2].text, "Mm.")
+  MiniTest.expect.equality(named[1].parts[2].text_col0, #"Eva: ")
+  MiniTest.expect.equality(parser.unparsed_lines(lines), {})
+  MiniTest.expect.equality(parser.unparsed_lines(lines, { Eva = true }), { { lnum = 4, category = "empty" } })
+  local srt = parser.to_srt({ "[00:00.00] SPEAKER_00: Hej.", "Eva: Mm." }, 5, { Eva = true })
+  MiniTest.expect.equality(srt:find("[Eva]: Mm.", 1, true) ~= nil, true)
+end
+
 T["word_spans cuts words at the spaces the syntax counts, bytes untouched"] = function()
   local nbsp = "\194\160"
   local line = "[00:01.00] SPEAKER_00: Hej " .. nbsp .. "du\227\128\128där\28x"

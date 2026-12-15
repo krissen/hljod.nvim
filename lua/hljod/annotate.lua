@@ -63,7 +63,7 @@ end
 --- index, start, end_, lnum), by_index }.
 local function layout_of(bufnr, session)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local segments = parser.parse_lines(lines)
+  local segments = parser.parse_lines(lines, session.clip_labels)
   local spans = coverage.segment_spans(segments, {
     duration = session.duration,
     last_seconds = config.current.srt_last_seconds,

@@ -359,6 +359,24 @@ local function start_matches(seg, key)
   return seg.time == key
 end
 
+--- The speaker labels the conversion accepts besides SPEAKER_00-style ones, as a set: the
+--- machine transcript's and the names in the corrections file's `speakers`. The reader takes
+--- the same set (`parser.parse_lines(lines, labels)`), so a line the conversion reads as a
+--- reply of a named speaker is read that way by the segment table, the subtitles and the
+--- winbar too.
+function M.known_labels(machine, corrections)
+  local known = {}
+  for _, seg in ipairs(machine or {}) do
+    known[seg.speaker] = true
+  end
+  if corrections and type(corrections.speakers) == "table" then
+    for label in pairs(corrections.speakers) do
+      known[label] = true
+    end
+  end
+  return known
+end
+
 -- hljod: _scan_proof_lines. Segments as { lnum, start, parts = { { lnum, speaker,
 -- text } }, broken } and the problems found, none of which stops the scan. A segment
 -- with a line that cannot be read has broken = true, so the rest of the file can be
@@ -1200,17 +1218,7 @@ function M.save_problems(lines, ctx)
   -- file's, plus SPEAKER_00-style ones. Without machine data this is a lower bound:
   -- the file's own labels are not added, since a word before a colon on a timestamped
   -- line may be text that hljod reads another way.
-  local known = {}
-  if machine then
-    for _, seg in ipairs(machine) do
-      known[seg.speaker] = true
-    end
-  end
-  if corrections and type(corrections.speakers) == "table" then
-    for label in pairs(corrections.speakers) do
-      known[label] = true
-    end
-  end
+  local known = M.known_labels(machine, corrections)
 
   if corrections and refused_by_proof(corrections) then
     found[#found + 1] = { rule = "corrections_global_insert" }
@@ -1219,7 +1227,7 @@ function M.save_problems(lines, ctx)
   local proofs, unreadable = parse_proof(lines, known, machine ~= nil)
   if #unreadable > 0 then
     local reported = {}
-    for _, entry in ipairs(parser.unparsed_lines(lines)) do
+    for _, entry in ipairs(parser.unparsed_lines(lines, known)) do
       reported[entry.lnum] = true
     end
     for _, problem in ipairs(unreadable) do
