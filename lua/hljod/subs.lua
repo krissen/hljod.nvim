@@ -57,6 +57,7 @@ function M.write_revised(session, bufnr)
     session.segments = segments
     session.time_table = time_table
     session.lines = lines
+    session.table_tick = vim.api.nvim_buf_get_changedtick(bufnr)
     session.ref_lines = nil
   end
   local wrote, err = write_atomic(session.revised_srt, text)

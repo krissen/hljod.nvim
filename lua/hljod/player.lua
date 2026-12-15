@@ -298,6 +298,7 @@ function M.rebuild_table(session, bufnr)
   session.segments = parser.parse_lines(lines)
   session.time_table = parser.build_time_table(session.segments)
   session.lines = lines
+  session.table_tick = vim.api.nvim_buf_get_changedtick(bufnr)
   session.ref_lines = nil
   if session.compare_on then
     -- The pairing of machine cues with proofreading lines depends on the
@@ -320,6 +321,22 @@ function M.rebuild_table(session, bufnr)
   coverage_recompute(session)
   announce_segments_changed(bufnr)
   return session.segments
+end
+
+--- Rebuild the segment table only when the buffer changed since the last
+--- build (its changedtick moved). For user actions that map the cursor or
+--- a time to a segment: a macro or a callback can edit the buffer and act
+--- before TextChanged has rebuilt the table. An unchanged buffer is left
+--- alone, so nothing a rebuild redoes (the compare overlay a user turned
+--- off by hand) is touched.
+function M.refresh_table(session, bufnr)
+  bufnr = bufnr or (session and session.bufnr)
+  if session and bufnr and session.bufnr == bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    if session.table_tick ~= vim.api.nvim_buf_get_changedtick(bufnr) then
+      return M.rebuild_table(session, bufnr)
+    end
+  end
+  return session and session.segments or {}
 end
 
 -- Central command dispatch: the ONE place that touches session.ipc.
@@ -1777,6 +1794,9 @@ function M.toggle_loop(bufnr, cb)
     end
     local pos = data
 
+    -- The buffer may have changed since the key was pressed, with no
+    -- TextChanged yet (a macro): map the position on the current text.
+    M.refresh_table(session, bufnr)
     local bstate = M.buf_state(session, bufnr)
     local time_table = bstate and bstate.time_table or {}
 
@@ -1880,6 +1900,7 @@ function M.shift_loop(bufnr, direction, cb)
   if session.duration then
     new_b = math.min(new_b, session.duration)
   end
+  M.refresh_table(session, bufnr)
   local bstate = M.buf_state(session, bufnr)
   local time_table = bstate and bstate.time_table or {}
   local entry = parser.line_for_time(time_table, new_a)
@@ -2082,7 +2103,9 @@ function M.goto_unreviewed(bufnr, direction, count)
     notify("hljod: no coverage for this buffer (not attached to a recording)", vim.log.levels.WARN)
     return nil
   end
-  coverage_load(session)
+  -- Segments and coverage as of now, not as of the last TextChanged: a
+  -- macro can edit the buffer and jump before that fires.
+  M.refresh_table(session, bufnr)
   local result = coverage_derive(session)
   if not result then
     notify("hljod: no coverage loaded for this buffer", vim.log.levels.WARN)
@@ -2125,6 +2148,7 @@ function M.toggle_follow(bufnr)
     vim.b[target].hljod_follow = session.follow_cursor
   end
   if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
+    M.refresh_table(session, bufnr)
     local bstate = M.buf_state(session, bufnr)
     local time_table = bstate and bstate.time_table or {}
     local entry = parser.line_for_time(time_table, session.last_time_pos)
