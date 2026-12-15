@@ -15,9 +15,14 @@ Usage:
   python3 -I scripts/crosscheck-proof.py --hljod DIR --fuzz N [--seed S] [--fuzz-source samtal|synthetic]
       N random edits, of the samtal fixture (default) or of short synthetic
       transcripts with close starts, empty texts, partial word timestamps and
-      random corrections files; every warning must be a refusal and
-      every refusal hljod.nvim checks must be warned about (hljod stops at its
-      first problem, so hljod.nvim may report more)
+      random corrections files, with new replies, rewrites above them and
+      several problems per file. hljod lists every problem it finds in one run
+      and so must hljod.nvim: the two lists must agree problem by problem (rule
+      and line, and the machine words a refusal names), except for the problems
+      hljod.nvim does not check (see docs/design.md)
+  python3 -I scripts/crosscheck-proof.py --hljod DIR --chars
+      every Unicode code point through hljod's _bare_words and hljod.nvim's
+      proof_rules.bare_words (the words that tell a new reply from a speaker change)
 
 DIR is a hljod checkout (it holds transcript2pandoc.py; reading it is enough,
 nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
@@ -56,6 +61,7 @@ HLJOD_RULES = [
     ("har tvetydiga nycklar", "corrections_ambiguous_key"),
     ("inget segment börjar där", "corrections_orphan_note"),
     ("saknas i korrfilen;", "empty_file"),
+    (": repliken ", "corrections_orphan_insert_note"),
     ("segmentet saknar text i transkriptet", "text_added_to_empty"),
     ("saknar ordtidsstämplar", "split_without_words"),
     ("meningar men orden", "split_word_sentences"),
@@ -67,24 +73,110 @@ FILE_LEVEL = {
     "corrections_global_insert",
     "corrections_ambiguous_key",
     "corrections_orphan_note",
+    "corrections_orphan_insert_note",
 }
+# hljod names no line for these (the segment is named by its time, or the file is the
+# subject).
+NO_LINE = FILE_LEVEL | {
+    "leading_segment_missing",
+    "split_without_words",
+    "split_word_sentences",
+    "split_repeated_sentence",
+}
+# What hljod stops at alone, before it reads the rows: hljod.nvim reports the rest too.
+STOPS = {"corrections_global_insert", "corrections_ambiguous_key"}
+# Checks that run only when nothing else was found: hljod.nvim cannot tell that a
+# problem it does not check would have stopped them.
+LATE = {
+    "corrections_orphan_note",
+    "corrections_orphan_insert_note",
+    "split_without_words",
+    "split_word_sentences",
+    "split_repeated_sentence",
+}
+NOTES_PREFIX = "noter i den befintliga korrigeringsfilen kan inte föras över: "
+NOTES_SUFFIX = " (ta bort dem ur filen eller återställ texten de hör till)"
+HINT = re.compile(
+    r"; rad (\d+) räknas inte som en ny replik, eftersom maskinens ord »(.*?)« inte"
+)
+
+
+def classify(text):
+    """The problems one refusal text stands for: [(rule, line or None, hint)].
+
+    ``hint`` is (line, machine words) when the refusal names words that could not be
+    placed. A text no rule matches is "not checked".
+    """
+    found = HINT.search(text)
+    hint = (int(found.group(1)), found.group(2)) if found else None
+    body = text[: found.start()] if found else text
+    rules = [rule for fragment, rule in HLJOD_RULES if fragment in body + ";"]
+    lines = [int(n) for n in re.findall(r"rad (\d+):", body)]
+    if not rules:
+        return [("not checked", lines[0] if lines else None, None)]
+    out = []
+    for rule in rules:
+        if rule in NO_LINE:
+            out.append((rule, None, None))
+        else:
+            out.extend((rule, n, hint) for n in lines or [None])
+    return out
 
 
 def hljod_verdict(t2p, json_path, proof_text, corrections):
-    """(rules, message): the rules hljod's refusal maps to, or an empty set."""
+    """(problems, message, inserts): every problem hljod lists, as (rule, line, hint)."""
     segments = t2p.load_segments_from_json(str(json_path))
     existing = t2p.normalize_corrections(corrections) if corrections else None
     try:
-        t2p.corrections_from_proof(segments, proof_text.split("\n"), existing)
+        data, _ = t2p.corrections_from_proof(segments, proof_text.split("\n"), existing)
     except t2p.CorrectionsError as exc:
         message = str(exc)
-        # An empty file lists every segment as "saknas i korrfilen" with no further text.
-        message_for_rules = message + ";"
-        rules = {
-            rule for fragment, rule in HLJOD_RULES if fragment in message_for_rules
-        }
-        return rules or {"not checked"}, message
-    return set(), ""
+        texts = list(exc.problems) or [message]
+        if message.startswith(NOTES_PREFIX):
+            # One refusal for every note that cannot be carried over: one problem each.
+            texts = message.removeprefix(NOTES_PREFIX).removesuffix(NOTES_SUFFIX).split("; ")
+        problems = [item for text in texts for item in classify(text)]
+        return problems, message, 0
+    return [], "", len(data.get("insert", []))
+
+
+def agreement(hljod, plugin):
+    """Why the two lists of problems disagree, or an empty list.
+
+    Every problem hljod lists and hljod.nvim checks must be warned about, with the
+    same line and the same machine words in its hint; every warning must be a
+    problem hljod lists. Two things are allowed: after a refusal hljod stops at alone
+    (STOPS) hljod.nvim reports more, and when hljod lists a problem hljod.nvim does
+    not check, the problems that hljod.nvim finds only because that one did not stop
+    it may be extra: the later checks of the same row, and the LATE ones.
+    """
+    mine = {
+        (rule, None if rule in NO_LINE else lnum): hint
+        for rule, lnum, hint in hljod
+        if rule != "not checked"
+    }
+    theirs = {
+        (p["rule"], None if p["rule"] in NO_LINE else p.get("lnum")): (
+            (p["hint"]["lnum"], " ".join(p["hint"]["words"])) if p.get("hint") else None
+        )
+        for p in plugin
+    }
+    unchecked = any(rule == "not checked" for rule, _, _ in hljod)
+    unchecked_rows = {lnum for rule, lnum, _ in hljod if rule == "not checked"}
+    stopped = any(rule in STOPS for rule, _, _ in hljod)
+    why = []
+    for key, hint in mine.items():
+        if key not in theirs:
+            why.append(f"hljod.nvim misses {key}")
+        elif theirs[key] != hint:
+            why.append(f"hint of {key}: hljod {hint} nvim {theirs[key]}")
+    if not stopped:
+        for key in theirs:
+            if key not in mine and not (
+                (unchecked and key[0] in LATE) or (key[1] is not None and key[1] in unchecked_rows)
+            ):
+                why.append(f"hljod.nvim warns about {key}, hljod does not list it")
+    return why
 
 
 def nvim_verdicts(manifest):
@@ -128,6 +220,312 @@ def synthetic_json():
             },
         ]
     }
+
+
+def machine(*segments, words=True):
+    """A machine transcript from (start, text[, speaker]) tuples, with word timestamps."""
+    out = []
+    for start, text, *speaker in segments:
+        seg = {
+            "start": start,
+            "end": start + 1.0,
+            "text": text,
+            "speaker": speaker[0] if speaker else "SPEAKER_00",
+        }
+        if words:
+            seg["words"] = [{"word": word} for word in text.split()]
+        out.append(seg)
+    return {"segments": out}
+
+
+def reply_cases():
+    """Cases for new replies (hljod#21): (name, lines, machine json, corrections, expected).
+
+    A name with [reply] marks a file hljod accepts with at least one new reply; any other
+    accepted file must have none.
+    """
+    two = machine((0.0, "Hej alla."), (5.0, "Vad sa du?"))
+    close = machine((0.0, "Hej alla."), (5.0, "Ja visst.", "SPEAKER_01"), (5.04, "Det stämmer.", "SPEAKER_01"))
+    hej = "[00:00.00] SPEAKER_00: Hej alla."
+    vad = "[00:05.00] SPEAKER_00: Vad sa du?"
+    note = {"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "Mm.", "note": "avlyssnat"}
+    return [
+        ("new reply after a row [reply]", [hej, "SPEAKER_01: Mm.", vad], two, None, set()),
+        (
+            "new reply without a timestamp or a sentence end above it [reply]",
+            ["[00:00.00] SPEAKER_00: Det är nog så, men jag vet inte", "SPEAKER_01: Okej."],
+            machine((0.0, "Det är nog så, men jag vet inte")),
+            None,
+            set(),
+        ),
+        (
+            "a repeated last word that was cut down does not make the reply a split [reply]",
+            ["[00:00.00] SPEAKER_00: Jag tror det", "SPEAKER_01: Mm."],
+            machine((0.0, "Jag tror det det")),
+            None,
+            set(),
+        ),
+        (
+            "a last word that was cut away is not a reply",
+            ["[00:00.00] SPEAKER_00: Jag tror det", "SPEAKER_01: Mm."],
+            machine((0.0, "Jag tror det men")),
+            None,
+            {"speaker_change_mid_sentence"},
+        ),
+        (
+            "advice: the cut word left in [reply]",
+            ["[00:00.00] SPEAKER_00: Jag tror det men", "SPEAKER_01: Mm."],
+            machine((0.0, "Jag tror det men")),
+            None,
+            set(),
+        ),
+        (
+            "several words cut near the end name all of them",
+            ["[00:00.00] SPEAKER_00: Vi sågs sen", "SPEAKER_01: Ja."],
+            machine((0.0, "Vi sågs sen igår på torget.")),
+            None,
+            {"speaker_change_mid_sentence"},
+        ),
+        (
+            "advice: the cut words left in [reply]",
+            ["[00:00.00] SPEAKER_00: Vi sågs sen igår på torget.", "SPEAKER_01: Ja."],
+            machine((0.0, "Vi sågs sen igår på torget.")),
+            None,
+            set(),
+        ),
+        (
+            "a moved reply is not new: its words were taken away above",
+            ["[00:00.00] SPEAKER_00: Det är bra", "SPEAKER_01: Ja nej."],
+            machine((0.0, "Ja nej. Det är bra")),
+            None,
+            {"speaker_change_mid_sentence"},
+        ),
+        (
+            "advice: the moved words left in above [reply]",
+            ["[00:00.00] SPEAKER_00: Ja nej. Det är bra", "SPEAKER_01: Ja nej."],
+            machine((0.0, "Ja nej. Det är bra")),
+            None,
+            set(),
+        ),
+        (
+            "the row above a line that matched nothing is not judged",
+            [
+                "[00:00.00] SPEAKER_00: Hej",
+                "SPEAKER_01: Mm",
+                "[00:05.00] SPEAKER_00: Vad sa",
+                "SPEAKER_01: du?",
+                "[00:09.50] SPEAKER_00: Okej.",
+            ],
+            machine((0.0, "Hej alla."), (5.0, "Vad sa du?"), (9.0, "Okej.")),
+            None,
+            {"unmatched_timestamp", "speaker_change_mid_sentence"},
+        ),
+        (
+            "a reply in the middle of a row changes its sentence count",
+            [hej, "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?"],
+            machine((0.0, "Hej alla. Vad sa du?")),
+            None,
+            {"sentence_count"},
+        ),
+        (
+            "a rewritten sentence is read as the speaker change it replaces, not as a reply",
+            ["[00:00.00] SPEAKER_00: A b x y.", "SPEAKER_01: Mm."],
+            machine((0.0, "A b. C d."), words=False),
+            None,
+            {"split_without_words"},
+        ),
+        (
+            "a rewritten sentence is read as a speaker change when the words allow it",
+            ["[00:00.00] SPEAKER_00: A b x y.", "SPEAKER_01: Mm."],
+            machine((0.0, "A b. C d.")),
+            None,
+            set(),
+        ),
+        (
+            "a sentence rewritten away from the reply is a reply [reply]",
+            ["[00:00.00] SPEAKER_00: A b c d.", "SPEAKER_01: Mm."],
+            machine((0.0, "A b. C d.")),
+            None,
+            set(),
+        ),
+        (
+            "several replies in a row [reply]",
+            [hej, "SPEAKER_01: Mm.", "SPEAKER_00: Ja.", "SPEAKER_01: Okej.", vad],
+            two,
+            None,
+            set(),
+        ),
+        (
+            "a reply after a segment that was merged into the row [reply]",
+            ["[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "SPEAKER_01: Mm."],
+            two,
+            None,
+            set(),
+        ),
+        (
+            "a reply after a rewritten text [reply]",
+            ["[00:00.00] SPEAKER_00: Hejsan alla.", "SPEAKER_01: Mm.", vad],
+            two,
+            None,
+            set(),
+        ),
+        (
+            "a reply needs a key for the segment above it",
+            [
+                "[00:00.00] SPEAKER_00: Hej alla.",
+                "[00:05.00] SPEAKER_01: Ja visst.",
+                "SPEAKER_00: Mm.",
+                "[00:05.04] SPEAKER_01: Det stämmer.",
+            ],
+            close,
+            None,
+            {"ambiguous_key"},
+        ),
+        (
+            "a reply needs a key for the last segment of a merged row",
+            [
+                "[00:00.00] SPEAKER_00: Hej alla.",
+                "[00:05.00] SPEAKER_01: Ja visst. Det stämmer.",
+                "SPEAKER_00: Mm.",
+            ],
+            close,
+            None,
+            {"ambiguous_key"},
+        ),
+        (
+            "advice: the reply removed",
+            [
+                "[00:00.00] SPEAKER_00: Hej alla.",
+                "[00:05.00] SPEAKER_01: Ja visst.",
+                "[00:05.04] SPEAKER_01: Det stämmer.",
+            ],
+            close,
+            None,
+            set(),
+        ),
+        (
+            "Swedish capitals and ß fold as casefold does [reply]",
+            ["[00:00.00] SPEAKER_00: ÅSA vet Straße", "SPEAKER_01: Mm."],
+            machine((0.0, "åsa vet Straße Straße")),
+            None,
+            set(),
+        ),
+        (
+            "ß folds to ss, so STRASSE is the repeated word [reply]",
+            ["[00:00.00] SPEAKER_00: Vi vet STRASSE", "SPEAKER_01: Mm."],
+            machine((0.0, "Vi vet Straße Straße")),
+            None,
+            set(),
+        ),
+        (
+            "decomposed å loses its ring in \\w, so it is another word",
+            ["[00:00.00] SPEAKER_00: Vi vet A\u030asa", "SPEAKER_01: Mm."],
+            machine((0.0, "Vi vet Åsa Åsa")),
+            None,
+            {"speaker_change_mid_sentence"},
+        ),
+        (
+            "punctuation and underscore: x_y is a word, dashes and quotes are not [reply]",
+            ["[00:00.00] SPEAKER_00: \u201cx_y\u201d \u2013 x_y", "SPEAKER_01: Mm."],
+            machine((0.0, "x_y \u2013 x_y x_y")),
+            None,
+            set(),
+        ),
+        (
+            "several problems in one file are all listed",
+            [
+                "[00:00.00] Anna: Hej alla.",
+                "[00:05.00] SPEAKER_01: Ja visst. Och så vidare",
+                "SPEAKER_00: Mm.",
+                "[00:09.00] SPEAKER_00: Vad sa du",
+                "SPEAKER_01: Nej.",
+                "[00:12.00] SPEAKER_00: Okej.",
+                "[00:30.00] SPEAKER_00: Tid utan segment.",
+            ],
+            machine(
+                (0.0, "Hej alla."),
+                (5.0, "Ja visst. Och så vidare", "SPEAKER_01"),
+                (9.0, "Vad sa du? Nej. Vad", "SPEAKER_00"),
+                (12.0, "Okej."),
+            ),
+            None,
+            {"unknown_label", "unmatched_timestamp", "speaker_change_mid_sentence"},
+        ),
+        (
+            "the file starts with a line that cannot be read: nothing else is judged",
+            ["[00:00,00] SPEAKER_00: Hej alla.", "[00:05.00] SPEAKER_00: Vad sa", "SPEAKER_01: du?"],
+            two,
+            None,
+            {"malformed_timestamp"},
+        ),
+        (
+            "a first line with an unknown label is a segment: the other rows are judged",
+            ["[00:00.00] Anna: Hej alla.", "[00:05.00] SPEAKER_00: Vad sa", "SPEAKER_01: du?"],
+            two,
+            None,
+            {"unknown_label", "speaker_change_mid_sentence"},
+        ),
+        (
+            "a row with a line that cannot be read is not judged, the others are",
+            [
+                "[00:00.00] SPEAKER_00: Hej alla. [00:01.00] igen",
+                "[00:05.00] SPEAKER_00: Vad sa",
+                "SPEAKER_01: du?",
+            ],
+            two,
+            None,
+            {"inline_timestamp", "speaker_change_mid_sentence"},
+        ),
+        (
+            "an untimed insert of corrections.json is replaced by the file [reply]",
+            [hej, "SPEAKER_01: Mm.", vad],
+            two,
+            {"insert": [note]},
+            set(),
+        ),
+        (
+            "an untimed insert of corrections.json is replaced by the file, with no reply",
+            [hej, vad],
+            two,
+            {"insert": [{**note, "note": None}] and [{k: v for k, v in note.items() if k != "note"}]},
+            set(),
+        ),
+        (
+            "a note on an untimed insert whose reply is gone",
+            [hej, vad],
+            two,
+            {"insert": [note]},
+            {"corrections_orphan_insert_note"},
+        ),
+        (
+            "advice: the note removed",
+            [hej, vad],
+            two,
+            {"insert": [{k: v for k, v in note.items() if k != "note"}]},
+            set(),
+        ),
+        (
+            "advice: the reply put back [reply]",
+            [hej, "SPEAKER_01: Mm.", vad],
+            two,
+            {"insert": [note]},
+            set(),
+        ),
+        (
+            "a note on an untimed insert after a segment that has another reply",
+            [hej, "SPEAKER_01: Okej.", vad],
+            two,
+            {"insert": [note]},
+            {"corrections_orphan_insert_note"},
+        ),
+        (
+            "an insert with times is refused",
+            [hej, vad],
+            two,
+            {"insert": [{"after": "00:00", "start": 1.0, "end": 2.0, "speaker": "SPEAKER_00", "text": "Hm."}]},
+            {"corrections_global_insert"},
+        ),
+    ]
 
 
 def builtin_cases():
@@ -603,33 +1001,64 @@ def builtin_cases():
             {"segments": {"00:01": {"note": "oklart"}}},
             set(),
         ),
+        *reply_cases(),
     ]
 
 
-def report_case(name, expected, hljod, plugin, message, plugin_lnums, hljod_lines):
+def report_case(name, expected, hljod, plugin, message, inserts):
     """Print one case; returns True when the case counts as agreeing."""
-    if hljod == {"not checked"}:
+    rules = {rule for rule, _, _ in hljod}
+    why = agreement(hljod, plugin)
+    if rules == {"not checked"}:
         status = "NOT CHECKED" if not plugin else "FAIL"
-    elif hljod == plugin and (expected is None or hljod == expected):
-        status = "PASS"
-    else:
+    elif why or (expected is not None and rules != expected):
         status = "FAIL"
-    # A line-numbered problem must point at a line hljod names.
-    for rule, lnum in plugin_lnums:
-        if (
-            lnum is not None
-            and rule not in FILE_LEVEL
-            and hljod_lines
-            and lnum not in hljod_lines
-        ):
-            status = "FAIL"
-    print(f"{status:12} {name}: hljod={sorted(hljod)} nvim={sorted(plugin)}", end="")
-    if expected is not None and hljod != expected and hljod != {"not checked"}:
+    else:
+        status = "PASS"
+    # An accepted file has new replies exactly when the case is marked [reply].
+    if not hljod and (inserts > 0) != ("[reply]" in name):
+        status = "FAIL"
+        why.append(f"hljod accepts with {inserts} new replies")
+    shown = sorted({(rule, lnum) for rule, lnum, _ in hljod}, key=str)
+    got = sorted({(p["rule"], p.get("lnum")) for p in plugin}, key=str)
+    print(f"{status:12} {name}: hljod={shown} nvim={got}", end="")
+    if inserts:
+        print(f" inserts={inserts}", end="")
+    if expected is not None and rules != expected and rules != {"not checked"}:
         print(f" expected={sorted(expected)}", end="")
     print()
     if status != "PASS":
+        for line in why:
+            print(f"             {line}")
         print(f"             hljod says: {message[:300]}")
     return status != "FAIL"
+
+
+def random_inserts(rng, segments):
+    """None, or a corrections file with untimed inserts (hljod#21) and their notes.
+
+    The texts come from the replies the fuzz edits write, so some match a reply of
+    the file and some do not. Timed inserts and global rules come from
+    synthetic_corrections.
+    """
+    if rng.random() < 0.7:
+        return None
+    starts = [seg["start"] for seg in segments if seg.get("start") is not None]
+    if not starts:
+        return None
+    inserts = []
+    for _ in range(rng.choice([1, 1, 2])):
+        start = round(rng.choice(starts))
+        entry = {
+            "after": f"{start // 60:02d}:{start % 60:02d}",
+            "untimed": True,
+            "speaker": rng.choice(["SPEAKER_00", "SPEAKER_01"]),
+            "text": rng.choice(REPLIES),
+        }
+        if rng.random() < 0.7:
+            entry["note"] = "n"
+        inserts.append(entry)
+    return {"insert": inserts}
 
 
 def fuzz_samtal_cases(count, seed):
@@ -653,6 +1082,7 @@ def fuzz_samtal_cases(count, seed):
                 "strip_ts",
                 "edit_ts",
                 "word",
+                "word",
                 "join",
                 "split",
                 "label",
@@ -660,6 +1090,11 @@ def fuzz_samtal_cases(count, seed):
                 "blank",
                 "swap",
                 "malform",
+                "reply",
+                "reply",
+                "reply",
+                "cuttail",
+                "cuttail",
             ]
         )
         line = lines[pick]
@@ -712,6 +1147,19 @@ def fuzz_samtal_cases(count, seed):
             lines[pick] = re.sub(
                 r"[.?!]+( |$)", rng.choice([" ", ", ", ". "]), line, count=1
             )
+        elif kind == "reply":
+            # A reply the machine missed, after any line.
+            label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+            lines.insert(pick + 1, f"{label}: {rng.choice(REPLIES)}")
+        elif kind == "cuttail":
+            # The last words of a line go, and somebody else's words follow: said
+            # by the other speaker (a split) or not (a reply and cut-off words).
+            words = line.split(" ")
+            if len(words) > 4:
+                cut = len(words) - rng.randint(1, min(4, len(words) - 3))
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+                tail = " ".join(words[cut:]) if rng.random() < 0.5 else rng.choice(REPLIES)
+                lines[pick : pick + 1] = [" ".join(words[:cut]), f"{label}: {tail}"]
         elif kind == "malform" and match:
             lines[pick] = match.group(1).replace(".", ",") + " " + match.group(2)
         elif kind == "blank":
@@ -723,13 +1171,24 @@ def fuzz_samtal_cases(count, seed):
     cases = []
     for number in range(count):
         lines = base
-        for _ in range(rng.choice([1, 1, 2, 3])):
+        for _ in range(rng.choice([1, 1, 2, 3, 4, 6])):
             lines = mutate(lines)
-        cases.append((f"fuzz {number}", lines, raw, None, None))
+        cases.append(
+            (f"fuzz {number}", lines, raw, random_inserts(rng, raw["segments"]), None)
+        )
     return cases
 
 
+REPLIES = ["Mm.", "Ja.", "Okej", "Precis.", "Nej", "Aha.", "Jaha, okej.", "Ja ja", "Å"]
+
 VOCAB = [
+    "Å",
+    "åsa",
+    "Straße",
+    "STRASSE",
+    "x_y",
+    "\u2013",
+    "1,04",
     "ja",
     "nej",
     "och",
@@ -758,6 +1217,8 @@ def synthetic_transcript(rng):
         text = " ".join(
             rng.choice(VOCAB) for _ in range(rng.choice([0, 1, 2, 3, 4, 5]))
         )
+        if text and rng.random() < 0.15:
+            text += " " + text.split()[-1]  # a repeated last word (_missing_tail)
         seg = {
             "start": round(at, 3),
             "end": round(at + 0.5, 3),
@@ -804,6 +1265,10 @@ def synthetic_edit(rng, lines):
         pick = rng.randrange(len(lines))
         kind = rng.choice(
             ["sentsplit"] * 3
+            + ["reply"] * 4
+            + ["cuttail"] * 3
+            + ["dedup"] * 2
+            + ["dotreply"] * 2
             + ["strip", "word", "label", "split", "delete", "punct", "addtext", "join"]
         )
         line = lines[pick]
@@ -847,6 +1312,32 @@ def synthetic_edit(rng, lines):
                 if rng.random() < 0.3:
                     rest = rest.replace(".", "", 1)
                 lines[pick : pick + 1] = [" ".join(words[:cut]), label + rest]
+        elif kind == "reply":
+            label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+            lines.insert(pick + 1, f"{label}: {rng.choice(REPLIES + VOCAB)}")
+        elif kind == "cuttail":
+            words = line.split(" ")
+            if len(words) > 2:
+                cut = len(words) - rng.randint(1, len(words) - 2)
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_01"])
+                tail = " ".join(words[cut:]) if rng.random() < 0.4 else rng.choice(REPLIES)
+                lines[pick : pick + 1] = [" ".join(words[:cut]), f"{label}: {tail}"]
+        elif kind == "dedup":
+            # A repeated last word cut down to one, and a reply after it.
+            words = line.split(" ")
+            if len(words) > 2 and words[-1].casefold() == words[-2].casefold():
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01"])
+                lines[pick : pick + 1] = [" ".join(words[:-1]), f"{label}: {rng.choice(REPLIES)}"]
+        elif kind == "dotreply":
+            # Two sentences read as one, its last words rewritten, and a reply: a
+            # rewritten sentence that may be read as the speaker change it replaces.
+            words = line.split(" ")
+            if len(words) > 3:
+                words[-1] = rng.choice(["x", "y.", "Okej."])
+                text = " ".join(words)
+                text = re.sub(r"(?<=\S)[.?!]( )", r"\1", text, count=1)
+                label = rng.choice(["SPEAKER_00", "SPEAKER_01"])
+                lines[pick : pick + 1] = [text, f"{label}: {rng.choice(REPLIES)}"]
         elif kind == "delete":
             del lines[pick]
         elif kind == "punct":
@@ -866,9 +1357,11 @@ def synthetic_edit(rng, lines):
 
 
 def synthetic_corrections(rng, data):
-    """None, or a corrections file: notes under time-column and decimal keys, an orphan key, speakers."""
+    """None, or a corrections file: notes under time-column and decimal keys, an orphan key,
+    speakers, untimed inserts with notes (hljod#21), and now and then a refused rule."""
+    inserts = random_inserts(rng, data["segments"])
     if rng.random() < 0.6:
-        return None
+        return inserts
     segments = {}
     for seg in data["segments"]:
         if seg.get("start") is None or rng.random() < 0.6:
@@ -886,6 +1379,12 @@ def synthetic_corrections(rng, data):
         corrections["speakers"] = {"SPEAKER_00": "Anna"}
     if rng.random() < 0.05:
         corrections["global"] = {"x": "y"}
+    if rng.random() < 0.05:
+        corrections["insert"] = [
+            {"after": "00:01", "start": 1.0, "end": 2.0, "speaker": "SPEAKER_00", "text": "Hm."}
+        ]
+    elif inserts:
+        corrections.update(inserts)
     return corrections
 
 
@@ -900,13 +1399,6 @@ def fuzz_synthetic_cases(count, seed):
             (f"synthetic {number}", lines, data, synthetic_corrections(rng, data), None)
         )
     return cases
-
-
-def fuzz_agrees(hljod, plugin):
-    """Every warning is a refusal; every checked refusal is warned about."""
-    if not hljod:
-        return not plugin
-    return hljod == {"not checked"} or hljod <= plugin
 
 
 def run_fuzz(t2p, count, seed, source, tmpdir):
@@ -930,31 +1422,84 @@ def run_fuzz(t2p, count, seed, source, tmpdir):
     verdicts = nvim_verdicts(manifest)
     stats = {"accepted": 0, "refused": 0, "unchecked": 0, "disagree": 0}
     tally = collections.Counter()
+    reached = collections.Counter()
     for name, _, _, corrections, _ in cases:
         try:
-            hljod, message = hljod_verdict(t2p, paths[name], texts[name], corrections)
+            hljod, message, inserts = hljod_verdict(t2p, paths[name], texts[name], corrections)
         except Exception as exc:  # noqa: BLE001 (a crash in hljod is a finding, not a stop)
-            hljod, message = {"crash"}, repr(exc)
-        plugin = {problem["rule"] for problem in verdicts[name]}
-        if "crash" in hljod or not fuzz_agrees(hljod, plugin):
+            hljod, message, inserts = [("crash", None, None)], repr(exc), 0
+        plugin = verdicts[name]
+        why = ["hljod crashed"] if hljod == [("crash", None, None)] else agreement(hljod, plugin)
+        rules = {rule for rule, _, _ in hljod}
+        if why:
             stats["disagree"] += 1
-            print(
-                f"FAIL {name}: hljod={sorted(hljod)} nvim={sorted(plugin)}\n     hljod says: {message[:300]}"
-            )
+            print(f"FAIL {name}: {why}\n     hljod says: {message[:400]}")
             print(texts[name])
         elif not hljod:
             stats["accepted"] += 1
-        elif hljod == {"not checked"}:
+            if inserts:
+                reached["accepted with new replies"] += 1
+                reached["new replies accepted"] += inserts
+        elif rules == {"not checked"}:
             stats["unchecked"] += 1
         else:
             stats["refused"] += 1
-            tally.update(hljod)
+            tally.update(rules)
+            if len(hljod) > 1:
+                reached["refused with several problems"] += 1
+            if any(hint for _, _, hint in hljod):
+                reached["refusal naming machine words (hint)"] += 1
+            if any(p["rule"] == "ambiguous_key" and p.get("kind") == "insert" for p in plugin):
+                reached["refused: no key for the segment a reply follows"] += 1
     print(f"fuzz {source} seed {seed}: {count} cases, {stats}")
     print(
         "refusals by rule: "
         + ", ".join(f"{rule} {n}" for rule, n in sorted(tally.items()))
     )
+    print("reached: " + ", ".join(f"{what} {n}" for what, n in sorted(reached.items())))
     return stats["disagree"] == 0
+
+
+def check_chars():
+    """Compare _bare_words of hljod with proof_rules.bare_words for every code point."""
+    words = []
+    for code in range(0x20, 0x110000):
+        char = chr(code)
+        if 0xD800 <= code < 0xE000 or char.isspace():
+            continue
+        # Alone, and between letters (where the other characters of a word are kept).
+        words += [char, f"a{char}B"]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "words.txt"
+        path.write_text("\n".join(words) + "\n", encoding="utf-8")
+        run = subprocess.run(
+            [
+                "nvim",
+                "--headless",
+                "--noplugin",
+                "-u",
+                "NONE",
+                "-l",
+                str(ROOT / "scripts" / "bare_words.lua"),
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+    if run.returncode != 0:
+        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+    lua = [json.loads(line) for line in run.stdout.split("\n") if line]
+    # hljod's _bare_words, per word.
+    def bare(word):
+        return [re.sub(r"[^\w]+", "", w).casefold() or w for w in word.split()]
+
+    wrong = [(w, bare(w), got) for w, got in zip(words, lua, strict=True) if bare(w) != got]
+    print(f"{len(words)} words, {len(wrong)} differ")
+    for word, want, got in wrong[:10]:
+        print(f"  {word!r}: hljod {want} nvim {got}")
+    return not wrong
 
 
 def main():
@@ -969,6 +1514,11 @@ def main():
     parser.add_argument("--corrections", help="corrections.json for --proof")
     parser.add_argument(
         "--fuzz", type=int, metavar="N", help="compare on N random edits of the fixture"
+    )
+    parser.add_argument(
+        "--chars",
+        action="store_true",
+        help="compare hljod's _bare_words with hljod.nvim's for every code point",
     )
     parser.add_argument(
         "--seed", type=int, default=1, help="seed for --fuzz (default 1)"
@@ -986,6 +1536,8 @@ def main():
     sys.path.insert(0, args.hljod)
     import transcript2pandoc as t2p
 
+    if args.chars:
+        sys.exit(0 if check_chars() else 1)
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         if args.fuzz:
@@ -1034,19 +1586,8 @@ def main():
         verdicts = nvim_verdicts(manifest)
         ok = True
         for name, text, json_path, corrections, expected in cases:
-            hljod, message = hljod_verdict(t2p, json_path, text, corrections)
-            problems = verdicts[name]
-            plugin = {problem["rule"] for problem in problems}
-            plugin_lnums = [
-                (problem["rule"], problem.get("lnum")) for problem in problems
-            ]
-            hljod_lines = {int(n) for n in re.findall(r"rad (\d+)", message)}
-            ok = (
-                report_case(
-                    name, expected, hljod, plugin, message, plugin_lnums, hljod_lines
-                )
-                and ok
-            )
+            hljod, message, inserts = hljod_verdict(t2p, json_path, text, corrections)
+            ok = report_case(name, expected, hljod, verdicts[name], message, inserts) and ok
     sys.exit(0 if ok else 1)
 
 
