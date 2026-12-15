@@ -426,8 +426,11 @@ T["below_of: an unlabelled continuation gets the speaker it has now"] = function
   eq(speaker.below_of(lines, 2, nil), nil)
   eq(speaker.below_of({ lines[1], "SPEAKER_01: Svar.", lines[2] }, 1, nil), nil)
   eq(speaker.below_of({ lines[1] }, 1, nil), nil)
-  -- What the reader takes for a continuation counts, a timestamp that does not parse too.
-  eq(speaker.below_of({ lines[1], "[00:0x.00] Hej" }, 1, nil), { lnum = 2, label = "SPEAKER_00" })
+  -- A line the reader reports as unreadable is never changed, and nothing further down is looked
+  -- at: all three shapes of a timestamp that does not parse.
+  for _, broken in ipairs({ "[00:0x.00] Hej", "[00:05,00] SPEAKER_01: Hej", "[00:05.00]Hej" }) do
+    eq(speaker.below_of({ lines[1], broken, "Och sen." }, 1, nil), nil)
+  end
   -- An empty label is skipped by the reader, so the line after it is the one.
   eq(speaker.below_of({ lines[1], "SPEAKER_01: ", "Och sen." }, 1, nil), { lnum = 3, label = "SPEAKER_00" })
 end

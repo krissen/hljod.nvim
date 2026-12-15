@@ -532,4 +532,84 @@ for _, source in ipairs(GUESSED) do
   end
 end
 
+-- The class: what the save reports about the file is still reported after a key, on the same line
+-- shifted by one. A line the reader cannot read (a timestamp that does not parse) must not be
+-- changed, and no problem may be hidden behind a label or a new line. Each problem the save
+-- reports today, on the line right below the cursor line and on the one after it.
+
+--- Every problem the save reports, as "rule@line" (what unparsed_lines reports counts too).
+local function problems_of(child)
+  return child.lua_get([[(function()
+    local session = require("hljod.player").get_session_for_buffer(0)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local out = {}
+    for _, entry in ipairs(require("hljod.parser").unparsed_lines(lines, session.clip_labels)) do
+      out[#out + 1] = "unparsed:" .. entry.category .. "@" .. entry.lnum
+    end
+    local ctx = require("hljod.subs").clip_context(session, 0)
+    for _, problem in ipairs(require("hljod.proof_rules").save_problems(lines, ctx)) do
+      out[#out + 1] = problem.rule .. "@" .. tostring(problem.lnum)
+    end
+    table.sort(out)
+    return out
+  end)()]])
+end
+
+local PROBLEMS = {
+  { name = "malformed timestamp, a letter", line = "[00:0x.00] Vad sa du?" },
+  { name = "malformed timestamp, a comma", line = "[00:05,00] SPEAKER_01: Vad sa du?" },
+  { name = "malformed timestamp, no space", line = "[00:05.00]Vad sa du?" },
+  { name = "unknown label on a timestamped line", line = "[00:05.00] Zed: Vad sa du?" },
+  { name = "inline timestamp", line = "[00:05.00] SPEAKER_01: Vad [00:06.00] sa du?" },
+  { name = "inline label", line = "[00:05.00] SPEAKER_01: Vad SPEAKER_00: sa du?" },
+  { name = "empty label", line = "SPEAKER_01:" },
+  { name = "unmatched timestamp", line = "[00:07.50] SPEAKER_01: Vad sa du?" },
+}
+
+local CLASS_MACHINE = { { 0, "Hej alla. Ja." }, { 5, "Vad sa du?", "SPEAKER_01" }, { 10, "Tack.", "SPEAKER_00" } }
+
+for _, problem in ipairs(PROBLEMS) do
+  for _, place in ipairs({ "right below", "one further down" }) do
+    T[string.format("class: %s, %s the cursor line", problem.name, place)] = function()
+      local lines = { "[00:00.00] SPEAKER_00: Hej alla. Ja." }
+      if place == "one further down" then
+        lines[#lines + 1] = "Och sen mer."
+      end
+      lines[#lines + 1] = problem.line
+      lines[#lines + 1] = "[00:10.00] SPEAKER_00: Tack."
+      local child = open_child(make_clip(lines, { machine = CLASS_MACHINE }))
+      local before = problems_of(child)
+      eq(#before >= 1, true, { fail_reason = problem.name .. ": the save reports nothing to begin with" })
+      for _, action in ipairs({ "o", "i" }) do
+        local where = string.format("%s, %s, %s", problem.name, place, action)
+        if action == "o" then
+          put_cursor(child, 1, 0)
+          child.type_keys(",o")
+        else
+          put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej alla. ")
+          child.type_keys(",i")
+        end
+        wait_mode(child, "s")
+        child.type_keys("<Tab>")
+        if action == "o" then
+          child.type_keys("Mm.")
+        end
+        finish(child)
+        local after = problems_of(child)
+        local present = {}
+        for _, entry in ipairs(after) do
+          present[entry] = true
+        end
+        for _, entry in ipairs(before) do
+          local rule, lnum = entry:match("^(.-)@(%d+)$")
+          local shifted = rule .. "@" .. (tonumber(lnum) > 1 and tonumber(lnum) + 1 or tonumber(lnum))
+          eq(present[shifted], true, { fail_reason = where .. ": " .. entry .. " is gone; now " .. vim.inspect(after) })
+        end
+        child.type_keys("u")
+        eq(lines_of(child), lines, { fail_reason = where .. ": one u" })
+      end
+    end
+  end
+end
+
 return T

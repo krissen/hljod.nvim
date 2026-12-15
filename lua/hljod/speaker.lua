@@ -175,7 +175,7 @@ end
 --- when that is a fact (a label of its segment or the transcript's speaker for it, see sequence)
 --- and the reader recognises it on that line; { lnum } when there is none to write (the speaker
 --- is carried over from the segment before, or unknown, or not a label); nil when no line below
---- changes.
+--- changes, or when the first one is unreadable to the reader (see parser.unparsed_lines).
 function M.below_of(lines, lnum, ctx)
   local labels = labels_of(ctx)
   local function speakers_of(source)
@@ -188,11 +188,23 @@ function M.below_of(lines, lnum, ctx)
     return out
   end
   local before = speakers_of(lines)
+  -- A line the reader reports as unreadable (a timestamp that does not parse) is never changed:
+  -- no label in front of it, so its own warning stays. What follows it belongs to it once it is
+  -- repaired, so nothing further down is looked at either.
+  local unreadable = {}
+  for _, entry in ipairs(parser.unparsed_lines(lines, labels)) do
+    if entry.category == "malformed" then
+      unreadable[entry.lnum] = true
+    end
+  end
   local simulated = vim.list_slice(lines)
   table.insert(simulated, lnum + 1, "SPEAKER_9999999: x")
   local after = speakers_of(simulated)
   for index = lnum + 1, #lines do
     if before[index] ~= nil and after[index + 1] ~= before[index] then
+      if unreadable[index] then
+        return nil
+      end
       local speaker, source = "", "carried"
       for _, entry in ipairs(M.sequence(lines, ctx and ctx.segments, labels)) do
         if entry.lnum == index then
