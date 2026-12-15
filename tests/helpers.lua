@@ -290,6 +290,24 @@ function M.mpv_pids(dir)
   return vim.trim(result.stdout or "")
 end
 
+--- Assert that no mpv process whose command line contains dir is left.
+--- Teardown stops mpv asynchronously (quit, then jobstop after 100 ms),
+--- so this checks again every 50 ms for up to timeout_ms (default 5000)
+--- before failing with the PIDs still alive: a process that never exits
+--- still fails, a process that is exiting does not.
+function M.expect_no_mpv(dir, timeout_ms)
+  local attempts = math.max(1, math.ceil((timeout_ms or 5000) / 50))
+  local pids = M.mpv_pids(dir)
+  for _ = 1, attempts do
+    if pids == "" then
+      break
+    end
+    vim.wait(50)
+    pids = M.mpv_pids(dir)
+  end
+  MiniTest.expect.equality(pids, "")
+end
+
 --- Fields an annotation line is read through, with the Lua type each must
 --- have (the invariant matrix of the annotation sidecar).
 local ANNOTATION_FIELDS = {
