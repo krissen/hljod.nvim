@@ -579,4 +579,128 @@ T["config"]["the sidecar path follows the proofreading file"] = function()
   eq(layout.annotations, "/data/in/intervju03_annotations.jsonl")
 end
 
+T["robust"] = MiniTest.new_set()
+
+local function good_line(id)
+  return annotations.encode(assert(annotations.new({
+    motivation = "tagging",
+    start = 5,
+    end_ = 10,
+    value = "kept",
+    source = "clip.mp3",
+    id = id or "urn:uuid:good",
+    time = 1765789920,
+  })))
+end
+
+--- Run every operation against a sidecar and fail on any Lua error.
+local function exercise(label)
+  local ok, err = pcall(function()
+    annotate.set_display(bufnr, "both")
+    cursor(3)
+    annotate.add(bufnr, "tagging", { value = "new" })
+    annotate.add(bufnr, "bookmarking", { first = 3, last = 3 })
+    annotate.refresh(bufnr)
+    vim.ui.select = function(items, _, cb)
+      cb(items[1])
+    end
+    answer("edited")
+    annotate.edit(bufnr)
+    annotate.delete(bufnr)
+    annotate.set_display(bufnr, false)
+  end)
+  eq(ok, true, { fail_reason = label .. ": " .. tostring(err) })
+end
+
+T["robust"]["a wrong-typed line never errors an operation and is kept unchanged"] = function()
+  local valid = vim.json.decode(good_line("urn:uuid:wt"))
+  valid.modified = "2025-12-15T09:13:00Z"
+  valid.creator = { type = "Person", nickname = "KN" }
+  valid.body.purpose = "tagging"
+  for _, case in ipairs(helpers.wrong_type_cases(valid)) do
+    vim.fn.writefile({ case.line, good_line() }, sidecar)
+    exercise(case.name)
+    local lines = vim.fn.readfile(sidecar)
+    eq(lines[#lines], case.line, { fail_reason = case.name })
+    local list, invalid = stored()
+    eq(invalid, { case.line }, { fail_reason = case.name })
+    eq(#list >= 2, true, { fail_reason = case.name })
+  end
+end
+
+T["robust"]["a missing file is created by a capture"] = function()
+  eq(vim.fn.filereadable(sidecar), 0)
+  exercise("missing")
+  eq(vim.fn.filereadable(sidecar), 1)
+end
+
+T["robust"]["an empty file is a valid empty list"] = function()
+  vim.fn.writefile({}, sidecar)
+  annotate.add(bufnr, "tagging", { value = "x" })
+  eq(#stored(), 1)
+end
+
+T["robust"]["a partial last line is kept and the capture goes through"] = function()
+  local handle = assert(io.open(sidecar, "wb"))
+  handle:write(good_line() .. "\n" .. good_line("urn:uuid:cut"):sub(1, 50))
+  handle:close()
+  exercise("partial")
+  local list, invalid = stored()
+  eq(#invalid, 1)
+  eq(#list >= 1, true)
+end
+
+T["robust"]["an unreadable file is never written over"] = function()
+  vim.fn.writefile({ good_line() }, sidecar)
+  vim.uv.fs_chmod(sidecar, tonumber("000", 8))
+  local probe = io.open(sidecar, "rb")
+  if probe then
+    probe:close()
+    vim.uv.fs_chmod(sidecar, tonumber("644", 8))
+    MiniTest.skip("file stays readable (root)")
+  end
+  answer("x")
+  cursor(3)
+  eq(annotate.add(bufnr, "tagging"), true)
+  annotate.add(bufnr, "bookmarking")
+  annotate.delete(bufnr)
+  annotate.edit(bufnr)
+  annotate.set_display(bufnr, "sign")
+  vim.uv.fs_chmod(sidecar, tonumber("644", 8))
+  eq(vim.fn.readfile(sidecar), { good_line() })
+  eq(notified("could not read annotations"), true)
+  eq(#marks(), 0)
+end
+
+T["bookmark"]["uses the playing position when the cursor is before the first segment"] = function()
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "" })
+  session.last_time_pos = 12.5
+  cursor(1)
+  eq(annotate.add(bufnr, "bookmarking"), true)
+  eq(only().obj.target.selector.value, "t=12.5")
+end
+
+T["bookmark"]["without a position falls back to the cursor segment"] = function()
+  session.last_time_pos = nil
+  cursor(3)
+  annotate.add(bufnr, "bookmarking")
+  eq(only().obj.target.selector.value, "t=5")
+end
+
+T["bookmark"]["without a position or a segment is refused with a message"] = function()
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "" })
+  session.last_time_pos = nil
+  cursor(1)
+  eq(annotate.add(bufnr, "bookmarking"), false)
+  eq(notified("no segment on this line"), true)
+  eq(vim.fn.filereadable(sidecar), 0)
+end
+
+T["bookmark"]["a selection or loop still wins over the position"] = function()
+  vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "" })
+  session.last_time_pos = 12.5
+  annotate.add(bufnr, "bookmarking", { first = 2, last = 2 })
+  eq(only().obj.target.selector.value, "t=0,5")
+end
+
 return T

@@ -82,6 +82,10 @@ end
 --- selected lines (first..last), else the loop span while a loop is on,
 --- else the segment under the cursor. Returns start, end_, kind (the
 --- source of the span), or nil and a reason.
+local function loop_active(session)
+  return session.loop_on and session.loop_a and session.loop_b and session.loop_b > session.loop_a
+end
+
 local function target_span(ctx, first, last)
   local segments = segments_of(ctx.bufnr, ctx.session)
   if first then
@@ -93,7 +97,7 @@ local function target_span(ctx, first, last)
     return segments[a].start, segments[b].end_, "lines"
   end
   local session = ctx.session
-  if session.loop_on and session.loop_a and session.loop_b and session.loop_b > session.loop_a then
+  if loop_active(session) then
     return session.loop_a, session.loop_b, "loop"
   end
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
@@ -210,14 +214,28 @@ function M.add(bufnr, motivation, opts)
   if not ctx then
     return false
   end
-  local start, end_, kind = target_span(ctx, opts.first, opts.last)
-  if not start then
-    notify("hljod: " .. tostring(end_), vim.log.levels.WARN)
-    return false
-  end
-  if motivation == "bookmarking" and kind == "segment" then
-    local pos = ctx.session.last_time_pos
-    start, end_ = type(pos) == "number" and pos >= 0 and pos or start, nil
+  local start, end_, kind
+  local pos = ctx.session.last_time_pos
+  if
+    motivation == "bookmarking"
+    and not opts.first
+    and not loop_active(ctx.session)
+    and type(pos) == "number"
+    and pos >= 0
+  then
+    -- A bookmark is a point where the audio is; no cursor segment needed.
+    start = pos
+  else
+    local segment
+    start, end_, kind, segment = target_span(ctx, opts.first, opts.last)
+    if not start then
+      notify("hljod: " .. tostring(end_), vim.log.levels.WARN)
+      return false
+    end
+    if motivation == "bookmarking" and kind == "segment" then
+      -- No playback position: a point at the start of the cursor segment.
+      start, end_ = segment.start, nil
+    end
   end
   local function commit(value)
     local created = annotations.new({
