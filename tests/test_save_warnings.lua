@@ -185,6 +185,50 @@ T["a shifted file whose first time meets another segment is not refused (hljod#1
   expect.equality(with_machine(lines, data), {})
 end
 
+T["a deleted first line is still refused when the rest lines up with a shift (hljod#134)"] = function()
+  -- The shifted match is only for clip files: their offset is positive. These two
+  -- fit a negative offset and hljod refuses both with leading_segment_missing.
+  local two = {
+    segments = {
+      { start = 0.0, text = "Hej alla.", speaker = "SPEAKER_00" },
+      { start = 5.0, text = "Ja visst.", speaker = "SPEAKER_01" },
+    },
+  }
+  expect.equality(with_machine({ "[00:05.00] SPEAKER_01: Ja visst." }, two), { "leading_segment_missing@1" })
+end
+
+T["a deleted first line before an empty segment gets no text-added advice"] = function()
+  local three = {
+    segments = {
+      { start = 1.0, text = "", speaker = "SPEAKER_00" },
+      { start = 3.0, text = "Ja visst.", speaker = "SPEAKER_01" },
+      { start = 5.0, text = "Bra.", speaker = "SPEAKER_00" },
+    },
+  }
+  local lines = { "[00:03.00] SPEAKER_01: Ja visst.", "[00:05.00] SPEAKER_00: Bra." }
+  expect.equality(with_machine(lines, three), { "leading_segment_missing@1" })
+end
+
+T["without the JSON a word before a colon on a timestamped line is not a speaker"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Vi pratade om saker och", "Obs: det var bra.", "[00:05.00] Obs: hej." }
+  expect.equality(found(lines, {}), {})
+  -- With the transcript the line is refused for the label, not for line 2.
+  expect.equality(
+    with_machine(lines, {
+      segments = {
+        { start = 0, text = "Vi pratade om saker och det var bra.", speaker = "SPEAKER_00" },
+        { start = 5, text = "hej.", speaker = "SPEAKER_00" },
+      },
+    }),
+    { "unknown_label@3" }
+  )
+  -- SPEAKER_00-style labels still decide without it.
+  expect.equality(
+    found({ "[00:00.00] SPEAKER_00: Vi pratade om saker och", "SPEAKER_01: det var bra." }, {}),
+    { "speaker_change_mid_sentence@2" }
+  )
+end
+
 T["an empty file for a nonempty transcript is refused"] = function()
   expect.equality(with_machine({ "" }, raw), { "empty_file" })
   expect.equality(with_machine({}, { segments = {} }), {})
