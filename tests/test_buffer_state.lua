@@ -110,12 +110,7 @@ local T = MiniTest.new_set({
         end
       end
       if dir then
-        local pids = helpers.mpv_pids(dir)
-        if pids ~= "" then
-          for pid in pids:gmatch("%d+") do
-            vim.fn.system({ "kill", "-9", pid })
-          end
-        end
+        helpers.expect_no_mpv(dir)
         pcall(vim.fn.delete, dir, "rf")
       end
       vim.cmd("silent! %bwipeout!")
