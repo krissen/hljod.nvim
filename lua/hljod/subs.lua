@@ -135,6 +135,20 @@ local function corrections_file(session, path)
   return data
 end
 
+--- What the files next to the clip say, as `proof_rules.save_problems` takes it:
+--- { segments = the machine transcript, corrections = the decoded corrections file }, each nil
+--- when the clip has none (or it cannot be read). The files are parsed once per change.
+function M.clip_context(session, bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
+  local sources = paths.find_sources(dir, stem, config.current.proof_suffix)
+  local corrections_path = paths.find_corrections(dir, stem)
+  return {
+    segments = sources.json and machine_segments(session, sources.json) or nil,
+    corrections = corrections_path and corrections_file(session, corrections_path) or nil,
+  }
+end
+
 --- Warn about edits that transcript2pandoc.py --proof refuses (never blocks the
 --- save). One message per problem, with the line number and what to do; the rule
 --- set lives in proof_rules.save_problems. Lines that unparsed_lines already warns
@@ -144,15 +158,7 @@ function M.warn_proof_problems(session, bufnr)
     return
   end
   local ok, problems = pcall(function()
-    local name = vim.api.nvim_buf_get_name(bufnr)
-    local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
-    local sources = paths.find_sources(dir, stem, config.current.proof_suffix)
-    local corrections_path = paths.find_corrections(dir, stem)
-    local ctx = {
-      segments = sources.json and machine_segments(session, sources.json) or nil,
-      corrections = corrections_path and corrections_file(session, corrections_path) or nil,
-    }
-    return proof_rules.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), ctx)
+    return proof_rules.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), M.clip_context(session, bufnr))
   end)
   if not ok then
     if not session.save_check_failed then
