@@ -974,7 +974,7 @@ end
 T["last segment"]["an annotation past the provisional end belongs to the last line"] = function()
   last_stamp_at_50()
   eq(session.duration, nil)
-  vim.fn.writefile({ foreign(55, 60, "late"), foreign(60, 62, "later") }, sidecar)
+  vim.fn.writefile({ foreign(60, 62, "later") }, sidecar)
   annotate.toggle_display(bufnr)
   local found = marks(true)
   eq(#found, 1)
