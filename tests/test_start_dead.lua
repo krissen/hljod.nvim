@@ -138,23 +138,85 @@ T["start while dead with mpv still running is refused with a notice"] = function
   MiniTest.expect.equality(session.state, "dead")
 end
 
-T["play while dead with mpv still running is refused"] = function()
-  local job = enter_dead_window()
+-- Every play action that starts mpv (all go through start_for_play) in
+-- the dead window: the callback gets NOT_RUNNING_ERR, no command is sent
+-- or queued, and the user sees exactly one notice, the shutting-down one
+-- (a dispatch after the refusal would add "mpv not running").
+local play_actions = {
+  {
+    "toggle_pause",
+    function(cb)
+      player.toggle_pause(bufnr, cb)
+    end,
+  },
+  {
+    "play_from_start",
+    function(cb)
+      player.play_from_start(bufnr, cb)
+    end,
+  },
+  {
+    "play_from_line (play_segment_start)",
+    function(cb)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      player.play_from_line(bufnr, cb)
+    end,
+  },
+  {
+    "play_range",
+    function(cb)
+      player.play_range(bufnr, 1, 2, cb)
+    end,
+  },
+  {
+    "loop_range",
+    function(cb)
+      player.loop_range(bufnr, 1, 2, cb)
+    end,
+  },
+}
 
-  local done, err = false, nil
-  local cap = capture_notify()
-  player.toggle_pause(bufnr, function(e)
-    done, err = true, e
-  end)
-  wait_until(function()
-    return done
-  end, "play callback", 2000)
-  cap.restore()
+for _, action in ipairs(play_actions) do
+  local name, run = action[1], action[2]
+  T["play while dead with mpv still running is refused: " .. name] = function()
+    local job = enter_dead_window()
+    -- Re-arm the once-per-state not-running warning, so that any dispatch
+    -- after the refusal shows up as a second notice.
+    session.not_running_warned = false
+    local sent = {}
+    local ipc = session.ipc
+    local orig_send = ipc.send
+    ipc.send = function(self, command, cb)
+      sent[#sent + 1] = command
+      return orig_send(self, command, cb)
+    end
 
-  MiniTest.expect.equality(err, player.NOT_RUNNING_ERR)
-  MiniTest.expect.equality(session.job, job)
-  MiniTest.expect.equality(session.restart_pending, false)
-  MiniTest.expect.equality(find_message(cap.messages, "still shutting down") ~= nil, true)
+    local calls, err = 0, nil
+    local cap = capture_notify()
+    run(function(e)
+      calls = calls + 1
+      err = e
+    end)
+    wait_until(function()
+      return calls > 0
+    end, "callback of " .. name, 2000)
+    vim.wait(200)
+    cap.restore()
+    ipc.send = orig_send
+
+    MiniTest.expect.equality(calls, 1)
+    MiniTest.expect.equality(err, player.NOT_RUNNING_ERR)
+    MiniTest.expect.equality(#sent, 0)
+    MiniTest.expect.equality(#session.command_queue, 0)
+    MiniTest.expect.equality(session.job, job)
+    MiniTest.expect.equality(session.restart_pending, false)
+    local texts = {}
+    for _, m in ipairs(cap.messages) do
+      texts[#texts + 1] = m.msg
+    end
+    -- Exactly one notice, the shutting-down one (the list shows any extra).
+    MiniTest.expect.equality(texts, { "hljod: mpv is still shutting down; start again when it has exited" })
+  end
 end
 
 T["start works again once the old mpv has exited"] = function()
