@@ -402,9 +402,9 @@ T["save warnings: i at a sentence boundary gives none"] = function()
   eq(problems_of(child), {})
 end
 
--- krissen/hljod#25: until --proof accepts a speaker change anywhere between two words, a split in
--- the middle of a sentence is a refusal and the plugin warns about it at save. When #25 is built
--- this case changes (the cross-check says so): the expectation becomes an empty list.
+-- krissen/hljod#25 (merged) accepts a speaker change anywhere between two words; the save
+-- warnings still mirror hljod at 99b2589, where a split in the middle of a sentence is a refusal,
+-- until krissen/hljod.nvim#36. Then this case changes: the expectation becomes an empty list.
 T["save warnings: i in the middle of a sentence warns, as --proof refuses it (krissen/hljod#25)"] = function()
   local child = open_child(make_clip(SENTENCES, { machine = SENTENCES_MACHINE }))
   child.type_keys("1G", "/sa<CR>", ",i")
