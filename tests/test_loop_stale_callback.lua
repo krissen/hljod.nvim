@@ -68,9 +68,7 @@ local T = MiniTest.new_set({
       session = nil
     end,
     post_case = function()
-      if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(player.detach_buffer, bufnr)
-      end
+      helpers.detach_and_wait(player, bufnr, session)
       pcall(vim.cmd, "silent! %bwipeout!")
       session = nil
       bufnr = nil
@@ -79,7 +77,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      MiniTest.expect.equality(helpers.mpv_pids(fixture_dir), "")
+      helpers.expect_no_mpv(fixture_dir)
     end,
   },
 })
@@ -183,8 +181,15 @@ T["loop on and shift_loop with delayed response, detach first sends no commands 
 
   -- Detach before any further response arrives.
   player.detach_buffer(bufnr)
-  -- Expose the real window: detach cleared the binding and process
-  -- fields while the pending command callbacks can still arrive.
+  -- The window under test: detach cleared the binding, but the exiting
+  -- mpv is still the session's process, so only the binding guard can
+  -- reject the late callbacks.
+  MiniTest.expect.equality(session.process ~= nil and not session.process.cleaned, true)
+  -- Report "connected" while the late callbacks run, so that a command
+  -- they leaked would be sent rather than refused as not running. The
+  -- real state is put back afterwards (left forced, the closing socket
+  -- turns it into "dead"; see hljod.nvim#24).
+  local real_state = session.state
   session.state = "connected"
   local detach_index = #pending
 
@@ -202,6 +207,7 @@ T["loop on and shift_loop with delayed response, detach first sends no commands 
     return false
   end)
   cap.restore()
+  session.state = real_state
 
   MiniTest.expect.equality(#pending, detach_index)
   MiniTest.expect.equality(#cap.errors, 0)

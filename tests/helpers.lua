@@ -308,6 +308,22 @@ function M.expect_no_mpv(dir, timeout_ms)
   MiniTest.expect.equality(pids, "")
 end
 
+--- Detach bufnr and wait until its session's mpv has exited (the
+--- session's job is cleared by the exit path). session is used when the
+--- buffer no longer leads to it (a case that detached already). Errors
+--- when mpv is still running after timeout_ms (default 5000).
+function M.detach_and_wait(player, bufnr, session, timeout_ms)
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    session = player.get_session_for_buffer(bufnr) or session
+    pcall(player.detach_buffer, bufnr)
+  end
+  if session then
+    M.wait_until(function()
+      return session.job == nil
+    end, "mpv exit after detach", timeout_ms or 5000)
+  end
+end
+
 --- Fields an annotation line is read through, with the Lua type each must
 --- have (the invariant matrix of the annotation sidecar).
 local ANNOTATION_FIELDS = {
