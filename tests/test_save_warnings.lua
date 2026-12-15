@@ -621,6 +621,25 @@ T["advice: a note under a key that names no segment gets the key corrected or is
   expect.equality(all_problems(base, nil, { segments = {} }), {})
 end
 
+T["a speaker change in a row of thousands of words does not overflow the word copy"] = function()
+  local tokens, words = {}, {}
+  for index = 1, 9000 do
+    words[index] = "w" .. index
+    tokens[index] = { word = "w" .. index }
+  end
+  words[9000] = "w9000."
+  tokens[9000] = { word = "w9000." }
+  local data = {
+    segments = {
+      { start = 0, ["end"] = 1, text = table.concat(words, " "), speaker = "SPEAKER_00", words = tokens },
+      { start = 5, ["end"] = 6, text = "Ja.", speaker = "SPEAKER_00", words = { { word = "Ja." } } },
+    },
+  }
+  local lines = { "[00:00.00] SPEAKER_00: " .. table.concat(words, " "), "SPEAKER_01: Ja." }
+  local ok, err = pcall(all_problems, lines, data)
+  expect.equality({ ok, ok and "" or err }, { true, "" })
+end
+
 T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",

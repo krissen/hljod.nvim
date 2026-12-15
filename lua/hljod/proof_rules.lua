@@ -592,16 +592,24 @@ end
 --- they cover the joined text only if every part that has text has words.
 local function joined_words(group)
   local head, words = group[1].text, group[1].words
+  local copied = false -- `words` is the first segment's own list until it is copied
   for index = 2, #group do
     local tail = group[index]
     local complete = (#words > 0 or head == "") and (#tail.words > 0 or tail.text == "")
     if complete then
-      words = { unpack(words) }
+      if not copied then
+        -- Not { unpack(words) }: a row can have more words than a call can take.
+        local own = {}
+        for _, word in ipairs(words) do
+          own[#own + 1] = word
+        end
+        words, copied = own, true
+      end
       for _, word in ipairs(tail.words) do
         words[#words + 1] = word
       end
     else
-      words = {}
+      words, copied = {}, true
     end
     head = (head ~= "" and tail.text ~= "") and (head .. " " .. tail.text) or (head ~= "" and head or tail.text)
   end
