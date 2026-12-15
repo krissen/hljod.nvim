@@ -294,6 +294,38 @@ T["the keys and commands are wired, and take a count"] = function()
   eq(bufnr, vim.api.nvim_get_current_buf())
 end
 
+T["the jump is a jump: the start is on the jumplist and folds open"] = function()
+  local bufnr = open_buffer(DEFAULT_SPANS)
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  eq(jump(bufnr, 1, 1), 4)
+  vim.cmd("normal! ``")
+  eq(vim.api.nvim_win_get_cursor(0)[1], 1)
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  jump(bufnr, 1, 1)
+  eq(vim.api.nvim_win_get_cursor(0)[1], 4)
+  vim.cmd("normal! \15") -- <C-o>
+  eq(vim.api.nvim_win_get_cursor(0)[1], 1)
+  -- a closed fold around the target is opened
+  vim.wo.foldmethod = "manual"
+  vim.cmd("3,5fold")
+  eq(vim.fn.foldclosed(4), 3)
+  jump(bufnr, 1, 1)
+  eq(vim.api.nvim_win_get_cursor(0)[1], 4)
+  eq(vim.fn.foldclosed(4), -1)
+end
+
+T["the winbar never shows 100 % while a segment is unreviewed"] = function()
+  local status = require("hljod.status")
+  local function bar(percent)
+    return status.format({ state = "idle", coverage_percent = percent, speed_cache = 1 })
+  end
+  eq(bar(99.4):find("listened 99 %", 1, true) ~= nil, true)
+  eq(bar(99.5):find("listened 99 %", 1, true) ~= nil, true)
+  eq(bar(99.99):find("listened 99 %", 1, true) ~= nil, true)
+  eq(bar(100):find("listened 100 %", 1, true) ~= nil, true)
+  eq(bar(42.6):find("listened 43 %", 1, true) ~= nil, true)
+end
+
 T["help lists both keys"] = function()
   local joined = table.concat(require("hljod.help").lines(), "\n")
   eq(joined:find("<localleader>n ", 1, true) ~= nil, true)
@@ -311,9 +343,9 @@ T["walk: pure, from a derive result"] = function()
   eq({ coverage.unreviewed_target(result, 1, -1, 1) }, { 5, true })
   eq({ coverage.unreviewed_target(result, 3, -1, 2) }, { 5, true })
   eq(coverage.unreviewed_target({ segments = {} }, 0, 1, 1), nil)
-  eq(coverage.segment_at_line(segments, 0), 0)
-  eq(coverage.segment_at_line(segments, 3), 3)
-  eq(coverage.segment_at_line({ { lnum = 2 }, { lnum = 5 } }, 4), 1)
+  eq(player.segment_index_at(segments, 0), nil)
+  eq(player.segment_index_at(segments, 3), 3)
+  eq(player.segment_index_at({ { lnum = 2 }, { lnum = 5 } }, 4), 1)
 end
 
 return T

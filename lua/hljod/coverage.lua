@@ -250,24 +250,6 @@ function M.derive(segments, spans, opts)
   return result
 end
 
---- The segment (index into the segment list, in file order) that line
---- `lnum` belongs to: the last segment starting at or before it, so
---- continuation and blank lines count with the segment above. 0 when the
---- line is before the first segment.
----
---- segments: list of { lnum }, in file order
-function M.segment_at_line(segments, lnum)
-  local current = 0
-  for index, segment in ipairs(segments) do
-    if segment.lnum <= lnum then
-      current = index
-    else
-      break
-    end
-  end
-  return current
-end
-
 --- Where "next unreviewed" / "previous unreviewed" goes. Walks the
 --- unreviewed segments of a `derive` result in file order, `count` steps
 --- from `current` (a segment index, 0 for before the first segment), and

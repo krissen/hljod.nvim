@@ -28,7 +28,12 @@ function M.format(session)
   local percent = math.floor(speed * 100 + 0.5)
   local listened = ""
   if type(session.coverage_percent) == "number" then
-    listened = string.format(" · listened %d %%", math.floor(session.coverage_percent + 0.5))
+    -- Rounded, but never 100 while something is left (99.5 % and above).
+    local shown = math.floor(session.coverage_percent + 0.5)
+    if shown >= 100 and session.coverage_percent < 100 then
+      shown = 99
+    end
+    listened = string.format(" · listened %d %%", shown)
   end
   local back, forward = config.current.seek_back_seconds, config.current.seek_forward_seconds
   local seek = back == forward and string.format("±%gs", back) or string.format("-%g/+%gs", back, forward)

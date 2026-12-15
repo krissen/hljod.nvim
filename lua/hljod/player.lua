@@ -2089,8 +2089,6 @@ function M.toggle_compare(bufnr)
   return wanted
 end
 
---- Flip cursor following for a buffer's session. Returns the new state.
---- Enabling syncs the cursor to the currently heard line immediately.
 --- Move the cursor to the next (direction 1) or previous (-1) segment
 --- that is not yet listened to, `count` unreviewed segments on, wrapping
 --- past either end with a notice. The cursor moves; the player is not
@@ -2120,14 +2118,20 @@ function M.goto_unreviewed(bufnr, direction, count)
   end
   local segments = session.segments or {}
   local lnum = vim.api.nvim_win_get_cursor(win)[1]
-  local current = coverage.segment_at_line(segments, lnum)
+  local current = M.segment_index_at(segments, lnum) or 0
   local target, wrapped = coverage.unreviewed_target(result, current, direction, count)
   if not target then
     notify("hljod: every segment is listened to", vim.log.levels.INFO)
     return nil
   end
   local target_lnum = segments[target].lnum
-  vim.api.nvim_win_set_cursor(win, { target_lnum, 0 })
+  -- Like Vim's n: the start goes on the jumplist (`` and <C-o> return to
+  -- it) and a fold around the target opens.
+  vim.api.nvim_win_call(win, function()
+    vim.cmd("normal! m'")
+    vim.api.nvim_win_set_cursor(win, { target_lnum, 0 })
+    vim.cmd("normal! zv")
+  end)
   if wrapped then
     notify(
       direction > 0 and "hljod: search hit BOTTOM, continuing at TOP" or "hljod: search hit TOP, continuing at BOTTOM",
@@ -2137,6 +2141,8 @@ function M.goto_unreviewed(bufnr, direction, count)
   return target_lnum
 end
 
+--- Flip cursor following for a buffer's session. Returns the new state.
+--- Enabling syncs the cursor to the currently heard line immediately.
 function M.toggle_follow(bufnr)
   local session = require_session(bufnr)
   if not session then
