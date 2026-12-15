@@ -22,6 +22,32 @@ T["parse_line without speaker keeps the whole rest as text"] = function()
   MiniTest.expect.equality(segment.text, "just text here")
 end
 
+T["a Unicode space after the timestamp or the label is a space, as in Python's \\s"] = function()
+  local nbsp = "\194\160"
+  local segment = parser.parse_line("[01:23.45]" .. nbsp .. "SPEAKER_00:" .. nbsp .. "hello" .. nbsp .. "world")
+  MiniTest.expect.equality(segment.start, 83.45)
+  MiniTest.expect.equality(segment.speaker, "SPEAKER_00")
+  -- The text keeps its own characters and its column is a byte column of the line.
+  MiniTest.expect.equality(segment.text, "hello" .. nbsp .. "world")
+  MiniTest.expect.equality(segment.text_col0, #("[01:23.45]" .. nbsp .. "SPEAKER_00:" .. nbsp))
+  MiniTest.expect.equality(parser.parse_line("[00:01.00]\227\128\128: x").speaker, "")
+  -- A line of Unicode spaces only is blank.
+  MiniTest.expect.equality(#parser.unparsed_lines({ "[00:01.00] SPEAKER_00: a", nbsp .. nbsp }), 0)
+end
+
+T["a speaker change line and an empty label with a no-break space keep their meaning"] = function()
+  local nbsp = "\194\160"
+  local lines = { "[00:01.00] SPEAKER_00: Hej.", "SPEAKER_01:" .. nbsp .. "Mm.", "SPEAKER_00:" .. nbsp }
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(#segments[1].parts, 2)
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_01")
+  MiniTest.expect.equality(segments[1].parts[2].text, "Mm.")
+  MiniTest.expect.equality(segments[1].parts[2].text_col0, #("SPEAKER_01:" .. nbsp))
+  MiniTest.expect.equality(parser.unparsed_lines(lines), { { lnum = 3, category = "empty" } })
+  -- A timestamp followed by a no-break space is a timestamp, not a malformed line.
+  MiniTest.expect.equality(parser.unparsed_lines({ "[00:01.00]" .. nbsp .. "SPEAKER_00: Hej." }), {})
+end
+
 T["parse_line rejects non-segment lines"] = function()
   MiniTest.expect.equality(parser.parse_line(""), nil)
   MiniTest.expect.equality(parser.parse_line("plain text"), nil)

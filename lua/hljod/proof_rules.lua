@@ -35,23 +35,7 @@ local function py_spaces(text)
   )
 end
 
--- The same text with every Unicode space written as as many ASCII spaces as it has
--- bytes, so a Lua pattern ("%s", "%S") sees what Python's \s and \S see and its
--- positions still index the original line, whose bytes stay as they were.
-local function padded_spaces(text)
-  if not text:find("[\28-\31\194\225\226\227]") then
-    return text
-  end
-  return (
-    text
-      :gsub("\194[\133\160]", "  ")
-      :gsub("\225\154\128", "   ")
-      :gsub("\226\128[\128-\138\168\169\175]", "   ")
-      :gsub("\226\129\159", "   ")
-      :gsub("\227\128\128", "   ")
-      :gsub("[\28-\31]", " ")
-  )
-end
+local padded_spaces = parser.flat_spaces
 
 local function py_split(text)
   local words = {}

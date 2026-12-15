@@ -23,6 +23,25 @@ function M.normalize_line(line)
   return (line:gsub("\r+$", ""))
 end
 
+--- The line with every Unicode space (no-break, em, ideographic ... and the control
+--- characters 0x1c-0x1f, all of them spaces to Python's \s, which hljod's conversion
+--- reads the file with) written as as many ASCII spaces as it has bytes. A Lua pattern
+--- with "%s" then sees what the conversion sees, and its positions index the original.
+function M.flat_spaces(line)
+  if not line:find("[\28-\31\194\225\226\227]") then
+    return line
+  end
+  return (
+    line
+      :gsub("\194[\133\160]", "  ")
+      :gsub("\225\154\128", "   ")
+      :gsub("\226\128[\128-\138\168\169\175]", "   ")
+      :gsub("\226\129\159", "   ")
+      :gsub("\227\128\128", "   ")
+      :gsub("[\28-\31]", " ")
+  )
+end
+
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
 --- text_col0 is the 0-based byte column where the text part starts.
 function M.parse_line(line)
@@ -30,12 +49,17 @@ function M.parse_line(line)
     return nil
   end
   line = M.normalize_line(line)
-  local minutes, seconds, fraction, rest = line:match("^%[(%d+):(%d+)%.(%d+)%]%s+(.*)$")
+  local flat = M.flat_spaces(line)
+  local minutes, seconds, fraction, at = flat:match("^%[(%d+):(%d+)%.(%d+)%]%s+()")
   if not minutes then
     return nil
   end
-  local speaker, text = rest:match("^(.-):%s+(.*)$")
-  if not speaker then
+  local rest = line:sub(at)
+  local colon, text_at = flat:sub(at):match("^.-():%s+()")
+  local speaker, text
+  if colon then
+    speaker, text = rest:sub(1, colon - 1), rest:sub(text_at)
+  else
     speaker = ""
     text = rest
   end
@@ -62,15 +86,19 @@ local function known_speakers(lines)
 end
 
 local function speaker_label_of(line, known)
-  local label, text = line:match("^(.-):%s+(.+)$")
-  if label and (known[label] or label:match("^SPEAKER_%d+$")) then
-    return label, text
+  local colon, text_at = M.flat_spaces(line):match("^.-():%s+()")
+  if colon and text_at <= #line then
+    local label = line:sub(1, colon - 1)
+    if known[label] or label:match("^SPEAKER_%d+$") then
+      return label, line:sub(text_at)
+    end
   end
   return nil
 end
 
 local function empty_speaker_label(line, known)
-  local label = line:match("^(.-):%s*$")
+  local colon = M.flat_spaces(line):match("^.-():%s*$")
+  local label = colon and line:sub(1, colon - 1)
   if label and (known[label] or label:match("^SPEAKER_%d+$")) then
     return label
   end
@@ -99,7 +127,7 @@ function M.parse_lines(lines)
       }
       segments[#segments + 1] = segment
       current = segment
-    elseif current and line:match("%S") then
+    elseif current and M.flat_spaces(line):match("%S") then
       local speaker, text = speaker_label_of(line, known)
       if speaker then
         current.parts[#current.parts + 1] = {
@@ -133,7 +161,9 @@ function M.unparsed_lines(lines)
   for i, line in ipairs(lines) do
     if M.parse_line(line) then
       seen_segment = true
-    elseif line:match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known)) then
+    elseif
+      M.flat_spaces(line):match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known))
+    then
       local category = "orphan"
       if line:match("^%[%d") then
         category = "malformed"
