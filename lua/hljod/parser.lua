@@ -539,7 +539,7 @@ end
 
 --- The machine transcript as hljod's load_segments_from_json reads it, from
 --- decoded JSON (a list of segments or { segments = list }). Each entry is
---- { time, speaker, text, start, end_ } where time is the start of the time
+--- { time, speaker, text, start, words } where words are the word tokens and time is the start of the time
 --- column ("MM:SS"), speaker is "UNKNOWN" when the segment has none, and start
 --- is nil when the segment has no numeric start.
 function M.machine_segments(data)
@@ -558,7 +558,16 @@ function M.machine_segments(data)
       if type(speaker) ~= "string" or speaker == "" then
         speaker = (speaker ~= nil and speaker ~= vim.NIL and speaker ~= false) and tostring(speaker) or "UNKNOWN"
       end
+      -- hljod: normalize_words. Only the word tokens matter here.
+      local words = {}
+      for _, entry in ipairs(type(seg.words) == "table" and seg.words or {}) do
+        local word = type(entry) == "table" and type(entry.word) == "string" and py_strip(entry.word) or ""
+        if word ~= "" then
+          words[#words + 1] = word
+        end
+      end
       segments[#segments + 1] = {
+        words = words,
         time = seconds_to_timestamp(start) or seconds_to_timestamp(finish) or "",
         speaker = speaker,
         text = py_strip(seg.text == nil and "" or (seg.text == vim.NIL and "None" or tostring(seg.text))),
@@ -966,6 +975,53 @@ local function key_is_ambiguous(seg, all)
   return true
 end
 
+--- hljod: _merge_into. The word timestamps of machine segments joined by merges:
+--- they cover the joined text only if every part that has text has words.
+local function joined_words(group)
+  local head, words = group[1].text, group[1].words
+  for index = 2, #group do
+    local tail = group[index]
+    local complete = (#words > 0 or head == "") and (#tail.words > 0 or tail.text == "")
+    if complete then
+      words = { unpack(words) }
+      for _, word in ipairs(tail.words) do
+        words[#words + 1] = word
+      end
+    else
+      words = {}
+    end
+    head = (head ~= "" and tail.text ~= "") and (head .. " " .. tail.text) or (head ~= "" and head or tail.text)
+  end
+  return words
+end
+
+--- hljod: split_segment_by_sentences. The first problem of a row with a speaker
+--- change: no word timestamps, a sentence count that differs from the words',
+--- or a sentence that occurs more than once in the text.
+local function split_word_problem(row)
+  local words = joined_words(row.group)
+  if #words == 0 then
+    return { lnum = row.lnum, rule = "split_without_words" }
+  end
+  local sentences = group_sentences(py_split(row.new_text))
+  local word_sentences = group_sentences(words)
+  if #sentences ~= #word_sentences then
+    return { lnum = row.lnum, rule = "split_word_sentences", text = #sentences, words = #word_sentences }
+  end
+  local counts = {}
+  for _, sentence in ipairs(sentences) do
+    local text = table.concat(sentence, " ")
+    counts[text] = (counts[text] or 0) + 1
+  end
+  for _, entry in ipairs(row.split) do
+    local text = table.concat(py_split(entry.text), " ")
+    if (counts[text] or 0) > 1 then
+      return { lnum = row.lnum, rule = "split_repeated_sentence", sentence = text, count = counts[text] }
+    end
+  end
+  return nil
+end
+
 local function nonempty_table(value)
   return type(value) == "table" and next(value) ~= nil
 end
@@ -1012,6 +1068,7 @@ function M.save_problems(lines, ctx)
   local corrections = type(ctx.corrections) == "table" and ctx.corrections or nil
   local found = {}
   local matched = false
+  local splits = {} -- rows with a speaker change, for the word checks at the end
 
   -- Speaker labels the conversion accepts: the transcript's, the corrections
   -- file's, and (without machine data, as a lower bound) the file's own.
@@ -1107,18 +1164,26 @@ function M.save_problems(lines, ctx)
               end
             else
               local mismatch = sentence_mismatch(row.base, row.new_text, runs, split)
+              local added = #py_split(row.base) == 0 and #py_split(row.new_text) > 0
               if mismatch then
                 found[#found + 1] =
                   { lnum = proof.lnum, rule = "sentence_count", old = mismatch.old, new = mismatch.new }
-              end
-              local changed = speaker ~= seg.speaker
-                or table.concat(py_split(row.base), " ") ~= table.concat(py_split(row.new_text), " ")
-                or #split > 0
-              if changed then
-                ruled[#ruled + 1] = { seg = seg, lnum = proof.lnum }
-              end
-              for index = 2, #group do
-                ruled[#ruled + 1] = { seg = group[index], lnum = proof.lnum }
+              elseif added then
+                -- hljod: _text_replacements, text added to a segment that has none.
+                found[#found + 1] = { lnum = proof.lnum, rule = "text_added_to_empty" }
+              else
+                local changed = speaker ~= seg.speaker
+                  or table.concat(py_split(row.base), " ") ~= table.concat(py_split(row.new_text), " ")
+                  or #split > 0
+                if changed then
+                  ruled[#ruled + 1] = { seg = seg, lnum = proof.lnum }
+                end
+                for index = 2, #group do
+                  ruled[#ruled + 1] = { seg = group[index], lnum = proof.lnum }
+                end
+                if #split > 0 then
+                  splits[#splits + 1] = { lnum = proof.lnum, group = group, new_text = row.new_text, split = split }
+                end
               end
             end
           end
@@ -1188,6 +1253,18 @@ function M.save_problems(lines, ctx)
     end
   end
 
+  -- hljod: apply_corrections / split_segment_by_sentences, the last step: the
+  -- rules are applied to the machine transcript and a speaker change needs the
+  -- word timestamps. It runs when nothing earlier was found, as in hljod.
+  if #found == 0 then
+    for _, row in ipairs(splits) do
+      local problem = split_word_problem(row)
+      if problem then
+        found[#found + 1] = problem
+      end
+    end
+  end
+
   table.sort(found, function(a, b)
     if (a.lnum or 0) ~= (b.lnum or 0) then
       return (a.lnum or 0) < (b.lnum or 0)
@@ -1235,6 +1312,20 @@ function M.save_problem_text(problem)
     corrections_ambiguous_key = "corrections.json key '" .. tostring(problem.key) .. "' names " .. tostring(
       problem.count
     ) .. " segments; use MM:SS.s",
+    text_added_to_empty = "the transcript has no text in this segment, so text cannot be added to it;"
+      .. " keep it empty or restore the original",
+    split_without_words = "a speaker change in this segment needs its word timestamps, and the transcript JSON has none"
+      .. " for it (or for a segment merged into it); remove the speaker change",
+    split_word_sentences = "the text has "
+      .. tostring(problem.text)
+      .. " sentences but the word timestamps "
+      .. tostring(problem.words)
+      .. "; a speaker change needs the sentence ends to match them",
+    split_repeated_sentence = "the sentence '"
+      .. tostring(problem.sentence)
+      .. "' occurs "
+      .. tostring(problem.count)
+      .. " times in the segment, so a speaker change cannot point at one of them; reword one or drop the speaker change",
     corrections_orphan_note = "corrections.json key '"
       .. tostring(problem.key)
       .. "' names no segment but carries a note ("
