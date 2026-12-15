@@ -5,6 +5,7 @@
 -- rewritten whole, so another tool's edits in between are not lost.
 local annotations = require("hljod.annotations")
 local config = require("hljod.config")
+local coverage = require("hljod.coverage")
 local parser = require("hljod.parser")
 local player = require("hljod.player")
 
@@ -17,6 +18,8 @@ local ns = vim.api.nvim_create_namespace("hljod_annotations")
 local TOLERANCE = 0.001
 
 local MAX_COMMENT_SHOWN = 40
+
+local CHANGED = "hljod: the annotation changed on disk; nothing was changed"
 
 -- bufnr -> "sign" | "text" | "both" (absent: display off)
 local display = {}
@@ -52,30 +55,52 @@ local function context(bufnr, notify_missing)
   }
 end
 
---- Segments of the buffer with their end times and line ranges. The last
---- segment ends at the recording's duration when known (as in coverage),
---- else after srt_last_seconds.
-local function segments_of(bufnr, session)
+--- Segments of the buffer and their spans. The spans come from
+--- coverage.segment_spans, the same rule coverage uses (sorted by start,
+--- each ending where the next starts, the last at the recording's duration
+--- or after srt_last_seconds), so an annotation and the coverage of a line
+--- never disagree. Returns { segments (document order), spans (sorted;
+--- index, start, end_, lnum), by_index }.
+local function layout_of(bufnr, session)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local segments = parser.parse_lines(lines)
-  for i, segment in ipairs(segments) do
-    local following = segments[i + 1]
-    if following then
-      segment.end_ = following.start
-      segment.last_lnum = following.lnum - 1
-    else
-      if session.duration and session.duration > segment.start then
-        segment.end_ = session.duration
-      else
-        segment.end_ = segment.start + config.current.srt_last_seconds
-      end
-      segment.last_lnum = #lines
-    end
-    if segment.end_ <= segment.start then
-      segment.end_ = segment.start + config.current.srt_last_seconds
+  local spans = coverage.segment_spans(segments, {
+    duration = session.duration,
+    last_seconds = config.current.srt_last_seconds,
+  })
+  local by_index = {}
+  for _, span in ipairs(spans) do
+    span.lnum = segments[span.index].lnum
+    by_index[span.index] = span
+  end
+  return { segments = segments, spans = spans, by_index = by_index }
+end
+
+--- The span of the segment a line belongs to (a continuation line belongs
+--- to the segment above it), or nil before the first stamp.
+local function span_at_line(layout, lnum)
+  local index = player.segment_index_at(layout.segments, lnum)
+  return index and layout.by_index[index] or nil
+end
+
+--- The span an annotation starting at time t belongs to: the one that
+--- contains t, or the first one when t is before it. nil after the last.
+--- The one mapping from a start time to a line, used by display, edit and
+--- delete.
+local function span_at_time(layout, t)
+  local first = layout.spans[1]
+  if not first then
+    return nil
+  end
+  if t < first.start - TOLERANCE then
+    return first
+  end
+  for _, span in ipairs(layout.spans) do
+    if t >= span.start - TOLERANCE and t < span.end_ - TOLERANCE then
+      return span
     end
   end
-  return segments
+  return nil
 end
 
 --- The span an action applies to, chosen when the key is pressed: the
@@ -87,25 +112,24 @@ local function loop_active(session)
 end
 
 local function target_span(ctx, first, last)
-  local segments = segments_of(ctx.bufnr, ctx.session)
+  local layout = layout_of(ctx.bufnr, ctx.session)
   if first then
-    local a = player.segment_index_at(segments, math.min(first, last))
-    local b = player.segment_index_at(segments, math.max(first, last))
+    local a = span_at_line(layout, math.min(first, last))
+    local b = span_at_line(layout, math.max(first, last))
     if not a or not b then
       return nil, "no segment on the selected lines"
     end
-    return segments[a].start, segments[b].end_, "lines"
+    return math.min(a.start, b.start), math.max(a.end_, b.end_), "lines"
   end
   local session = ctx.session
   if loop_active(session) then
     return session.loop_a, session.loop_b, "loop"
   end
-  local lnum = vim.api.nvim_win_get_cursor(0)[1]
-  local index = player.segment_index_at(segments, lnum)
-  if not index then
+  local span = span_at_line(layout, vim.api.nvim_win_get_cursor(0)[1])
+  if not span then
     return nil, "no segment on this line"
   end
-  return segments[index].start, segments[index].end_, "segment", segments[index]
+  return span.start, span.end_, "segment", span
 end
 
 --- Read the sidecar, warning once per path about lines that are not
@@ -267,19 +291,45 @@ function M.add(bufnr, motivation, opts)
   return true
 end
 
---- Annotations whose start lies in the segment of line lnum, in file
---- order. A start before the first segment belongs to no line.
+--- Annotations that belong to the line of lnum (see span_at_time), in file
+--- order, each with its position in the list as `pos`.
 local function on_line(ctx, list, lnum)
-  local segments = segments_of(ctx.bufnr, ctx.session)
-  local index = player.segment_index_at(segments, lnum)
-  if not index then
+  local layout = layout_of(ctx.bufnr, ctx.session)
+  local span = span_at_line(layout, lnum)
+  if not span then
     return {}
   end
-  local segment = segments[index]
   local found = {}
-  for _, annotation in ipairs(list) do
-    if annotation.start >= segment.start - TOLERANCE and annotation.start < segment.end_ - TOLERANCE then
+  for position, annotation in ipairs(list) do
+    if span_at_time(layout, annotation.start) == span then
+      annotation.pos = position
       found[#found + 1] = annotation
+    end
+  end
+  return found
+end
+
+--- Position in a freshly read list of exactly the annotation that was
+--- picked: the entry at its old position when it still has the same id,
+--- motivation and selector, else the only entry that matches. nil when it
+--- is gone or ambiguous, so nothing else is changed in its place.
+local function find_picked(list, picked)
+  local function same(annotation)
+    return annotation.obj.id == picked.obj.id
+      and annotation.obj.motivation == picked.obj.motivation
+      and annotation.obj.target.selector.value == picked.obj.target.selector.value
+  end
+  local at = list[picked.pos]
+  if at and same(at) then
+    return picked.pos
+  end
+  local found
+  for position, annotation in ipairs(list) do
+    if same(annotation) then
+      if found then
+        return nil
+      end
+      found = position
     end
   end
   return found
@@ -343,22 +393,20 @@ function M.delete(bufnr)
     end,
     "delete",
     function(ctx, chosen)
-      local id = chosen.obj.id
-      local removed = false
+      local found = false
       local written = change(ctx, function(list)
-        for i, annotation in ipairs(list) do
-          if annotation.obj.id == id then
-            table.remove(list, i)
-            removed = true
-            return true
-          end
+        local position = find_picked(list, chosen)
+        if not position then
+          return false
         end
-        return false
+        found = true
+        table.remove(list, position)
+        return true
       end)
       if written then
         notify("hljod: deleted " .. describe(chosen))
-      elseif not removed then
-        notify("hljod: that annotation is already gone", vim.log.levels.WARN)
+      elseif not found then
+        notify(CHANGED, vim.log.levels.WARN)
       end
     end
   )
@@ -375,26 +423,24 @@ function M.edit(bufnr, value)
     end,
     "edit",
     function(ctx, chosen)
-      local id = chosen.obj.id
       local function apply(text)
         if text == chosen.obj.body.value then
           return
         end
-        local missing = true
+        local found = false
         local written = change(ctx, function(list)
-          for _, annotation in ipairs(list) do
-            if annotation.obj.id == id then
-              missing = false
-              annotations.set_value(annotation, text)
-              return true
-            end
+          local position = find_picked(list, chosen)
+          if not position then
+            return false
           end
-          return false
+          found = true
+          annotations.set_value(list[position], text)
+          return true
         end)
         if written then
           notify("hljod: updated " .. (LABEL[chosen.obj.motivation] or "annotation"))
-        elseif missing then
-          notify("hljod: that annotation is already gone", vim.log.levels.WARN)
+        elseif not found then
+          notify(CHANGED, vim.log.levels.WARN)
         end
       end
       if value and vim.trim(value) ~= "" then
@@ -444,17 +490,15 @@ function M.refresh(bufnr)
     return
   end
   annotations.sort(list)
-  local segments = segments_of(bufnr, ctx.session)
+  local layout = layout_of(bufnr, ctx.session)
   local per_line = {}
   for _, annotation in ipairs(list) do
-    for _, segment in ipairs(segments) do
-      if annotation.start >= segment.start - TOLERANCE and annotation.start < segment.end_ - TOLERANCE then
-        local entry = per_line[segment.lnum] or { kinds = {}, texts = {} }
-        per_line[segment.lnum] = entry
-        entry.kinds[annotation.obj.motivation] = true
-        entry.texts[#entry.texts + 1] = shown_text(annotation)
-        break
-      end
+    local span = span_at_time(layout, annotation.start)
+    if span then
+      local entry = per_line[span.lnum] or { kinds = {}, texts = {} }
+      per_line[span.lnum] = entry
+      entry.kinds[annotation.obj.motivation] = true
+      entry.texts[#entry.texts + 1] = shown_text(annotation)
     end
   end
   for lnum, entry in pairs(per_line) do

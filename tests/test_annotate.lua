@@ -772,4 +772,183 @@ T["bookmark"]["a selection or loop still wins over the position"] = function()
   eq(only().obj.target.selector.value, "t=0,5")
 end
 
+T["permissions"] = MiniTest.new_set()
+
+local function sidecar_mode()
+  return vim.uv.fs_stat(sidecar).mode % 4096
+end
+
+T["permissions"]["a 0600 sidecar stays 0600 after capture, edit and delete"] = function()
+  vim.fn.writefile({}, sidecar)
+  vim.uv.fs_chmod(sidecar, 384)
+  cursor(3)
+  annotate.add(bufnr, "tagging", { value = "a" })
+  eq(sidecar_mode(), 384)
+  annotate.edit(bufnr, "b")
+  eq(only().obj.body.value, "b")
+  eq(sidecar_mode(), 384)
+  annotate.delete(bufnr)
+  eq(#stored(), 0)
+  eq(sidecar_mode(), 384)
+end
+
+T["permissions"]["a new sidecar is created and leaves no temporary file"] = function()
+  cursor(3)
+  annotate.add(bufnr, "tagging", { value = "a" })
+  eq(vim.fn.filereadable(sidecar), 1)
+  for _, name in ipairs(vim.fn.readdir(fixture_dir)) do
+    eq(name:find(".tmp", 1, true), nil, name)
+  end
+end
+
+T["early start"] = MiniTest.new_set()
+
+local function late_first_stamp()
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+    "[00:03.20] SPEAKER_00: first speech",
+    "[00:08.00] SPEAKER_01: second",
+  })
+end
+
+T["early start"]["a bookmark before the first stamp shows on, and deletes from, the first line"] = function()
+  late_first_stamp()
+  session.last_time_pos = 1.5
+  cursor(2)
+  annotate.add(bufnr, "bookmarking")
+  eq(only().obj.target.selector.value, "t=1.5")
+  annotate.toggle_display(bufnr)
+  local found = marks(true)
+  eq(#found, 1)
+  eq(found[1][2], 0)
+  annotate.delete(bufnr) -- cursor is on line 2: nothing there
+  eq(#stored(), 1)
+  cursor(1)
+  annotate.delete(bufnr)
+  eq(#stored(), 0)
+  eq(#marks(), 0)
+end
+
+T["early start"]["a comment before the first stamp can be edited from the first line"] = function()
+  late_first_stamp()
+  local line = annotations.encode(assert(annotations.new({
+    motivation = "commenting",
+    start = 1,
+    end_ = 2,
+    value = "intro",
+    source = "clip.mp3",
+  })))
+  vim.fn.writefile({ line }, sidecar)
+  cursor(1)
+  annotate.edit(bufnr, "changed")
+  eq(only().obj.body.value, "changed")
+end
+
+T["duplicate ids"] = MiniTest.new_set()
+
+local function two_with_one_id()
+  local function line(start, end_, text)
+    return annotations.encode(assert(annotations.new({
+      motivation = "tagging",
+      start = start,
+      end_ = end_,
+      value = text,
+      source = "clip.mp3",
+      id = "urn:uuid:same",
+    })))
+  end
+  vim.fn.writefile({ line(0, 5, "one"), line(5, 10, "two") }, sidecar)
+end
+
+T["duplicate ids"]["delete from the second line removes the second annotation"] = function()
+  two_with_one_id()
+  cursor(3)
+  annotate.delete(bufnr)
+  local list = stored()
+  eq(#list, 1)
+  eq(list[1].obj.body.value, "one")
+end
+
+T["duplicate ids"]["edit on the second line changes the second annotation"] = function()
+  two_with_one_id()
+  cursor(3)
+  annotate.edit(bufnr, "changed")
+  local values = {}
+  for _, annotation in ipairs(stored()) do
+    values[annotation.start] = annotation.obj.body.value
+  end
+  eq(values, { [0] = "one", [5] = "changed" })
+end
+
+T["duplicate ids"]["an entry that is gone from the fresh read is refused, nothing else changes"] = function()
+  two_with_one_id()
+  cursor(3)
+  vim.ui.input = function(_, cb)
+    vim.fn.writefile({ vim.fn.readfile(sidecar)[1] }, sidecar) -- another tool removed the second
+    cb("changed")
+  end
+  annotate.edit(bufnr)
+  eq(notified("changed on disk"), true)
+  local list = stored()
+  eq(#list, 1)
+  eq(list[1].obj.body.value, "one")
+end
+
+T["duplicate ids"]["an entry that moved is still found when it is the only match"] = function()
+  two_with_one_id()
+  cursor(3)
+  vim.ui.input = function(_, cb)
+    local lines = vim.fn.readfile(sidecar)
+    vim.fn.writefile({ lines[2], lines[1] }, sidecar) -- another tool reordered
+    cb("changed")
+  end
+  annotate.edit(bufnr)
+  local values = {}
+  for _, annotation in ipairs(stored()) do
+    values[annotation.start] = annotation.obj.body.value
+  end
+  eq(values, { [0] = "one", [5] = "changed" })
+end
+
+T["segment spans"] = MiniTest.new_set()
+
+T["segment spans"]["follow the coverage rule with out-of-order and duplicate stamps"] = function()
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+    "[00:10.00] SPEAKER_00: a",
+    "[00:00.00] SPEAKER_00: b",
+    "[00:05.00] SPEAKER_00: c",
+  })
+  session.duration = 40
+  local derived = require("hljod.coverage").derive(
+    require("hljod.parser").parse_lines(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)),
+    {},
+    { duration = 40, last_seconds = config.current.srt_last_seconds }
+  )
+  local expected = {}
+  for _, segment in ipairs(derived.segments) do
+    expected[segment.index] = annotations.format_selector(segment.start, segment.end_)
+  end
+  for lnum = 1, 3 do
+    vim.fn.delete(sidecar)
+    cursor(lnum)
+    annotate.add(bufnr, "tagging", { value = "x" })
+    eq(only().obj.target.selector.value, expected[lnum], "line " .. lnum)
+  end
+  eq(expected, { "t=10,40", "t=0,5", "t=5,10" })
+end
+
+T["segment spans"]["a zero-length duplicate segment is refused, its twin works"] = function()
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+    "[00:05.00] SPEAKER_00: a",
+    "[00:05.00] SPEAKER_00: b",
+  })
+  session.duration = 9
+  cursor(1)
+  annotate.add(bufnr, "tagging", { value = "x" })
+  eq(vim.fn.filereadable(sidecar), 0)
+  eq(notified("nothing to annotate"), true)
+  cursor(2)
+  annotate.add(bufnr, "tagging", { value = "x" })
+  eq(only().obj.target.selector.value, "t=5,9")
+end
+
 return T
