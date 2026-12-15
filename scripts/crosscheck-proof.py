@@ -281,6 +281,22 @@ def reply_cases():
         ("new reply after a row [reply]", [hej, "SPEAKER_01: Mm.", vad], two, None, set()),
         # What the new-reply key (`o`) leaves: a label and a typed reply below a line, in the
         # middle of the file, at its end, and of more than one sentence.
+        # A named speaker that only the transcript or only corrections.json knows (the label the
+        # key suggests then), written as a reply: hljod reads it as that speaker's.
+        (
+            "new reply of a named speaker that only the transcript has [reply]",
+            [hej, "Eva: Mm.", "[00:05.00] Vad sa du?"],
+            machine((0.0, "Hej alla."), (5.0, "Vad sa du?", "Eva")),
+            None,
+            set(),
+        ),
+        (
+            "new reply of a named speaker that only corrections.json has [reply]",
+            [hej, "Eva: Mm.", vad],
+            two,
+            {"speakers": {"Eva": "Eva"}},
+            set(),
+        ),
         ("new reply after the last row [reply]", [hej, vad, "SPEAKER_01: Mm."], two, None, set()),
         (
             "new reply of two sentences after a row [reply]",
