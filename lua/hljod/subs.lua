@@ -66,6 +66,113 @@ function M.write_revised(session, bufnr)
   return true
 end
 
+local MAX_SAVE_WARNINGS = 8
+
+local function read_json_file(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil, "cannot read the file"
+  end
+  local text = file:read("*a")
+  file:close()
+  local ok, data = pcall(vim.json.decode, text)
+  if not ok then
+    return nil, "not valid JSON"
+  end
+  return data
+end
+
+local function stat_key(path)
+  local uv = vim.uv or vim.loop
+  local stat = uv.fs_stat(path)
+  if not stat then
+    return nil
+  end
+  return string.format("%d:%d:%d", stat.mtime.sec, stat.mtime.nsec, stat.size)
+end
+
+--- The machine transcript (WhisperX JSON) of the clip, parsed once per change of
+--- the file. Nil when the clip has no usable JSON: the rules that need it are skipped.
+local function machine_segments(session, json_path)
+  local key = stat_key(json_path)
+  local cache = session.machine_cache
+  if cache and cache.path == json_path and cache.key == key then
+    return cache.segments
+  end
+  local data = read_json_file(json_path)
+  local segments = data and parser.machine_segments(data) or nil
+  if segments and #segments == 0 then
+    segments = nil
+  end
+  session.machine_cache = { path = json_path, key = key, segments = segments }
+  return segments
+end
+
+--- The decoded corrections file next to the clip, or nil. A file that cannot be
+--- read warns once per version of the file.
+local function corrections_file(session, path)
+  local data, err = read_json_file(path)
+  if data ~= nil and (type(data) ~= "table" or data[1] ~= nil) then
+    data, err = nil, "not a JSON object"
+  end
+  if data == nil then
+    local key = path .. ":" .. tostring(stat_key(path))
+    if session.corrections_warned ~= key then
+      session.corrections_warned = key
+      notify(
+        "hljod: "
+          .. vim.fn.fnamemodify(path, ":t")
+          .. " is unreadable ("
+          .. err
+          .. "); save checks that need it are skipped",
+        vim.log.levels.WARN
+      )
+    end
+    return nil
+  end
+  session.corrections_warned = nil
+  return data
+end
+
+--- Warn about edits that transcript2pandoc.py --proof refuses (never blocks the
+--- save). One message per problem, with the line number and what to do; the rule
+--- set lives in parser.save_problems. Lines that unparsed_lines already warns
+--- about are not repeated.
+function M.warn_proof_problems(session, bufnr)
+  if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  local ok, problems = pcall(function()
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
+    local sources = paths.find_sources(dir, stem, config.current.proof_suffix)
+    local corrections_path = paths.find_corrections(dir, stem)
+    local ctx = {
+      segments = sources.json and machine_segments(session, sources.json) or nil,
+      corrections = corrections_path and corrections_file(session, corrections_path) or nil,
+    }
+    return parser.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), ctx)
+  end)
+  if not ok then
+    if not session.save_check_failed then
+      session.save_check_failed = true
+      notify("hljod: the save check failed (" .. tostring(problems) .. "); saving is not affected", vim.log.levels.WARN)
+    end
+    return
+  end
+  for index, problem in ipairs(problems) do
+    if index > MAX_SAVE_WARNINGS then
+      notify(
+        "hljod: " .. (#problems - MAX_SAVE_WARNINGS) .. " more problems that --proof would refuse",
+        vim.log.levels.WARN
+      )
+      break
+    end
+    local where = problem.lnum and ("line " .. problem.lnum) or "the file"
+    notify("hljod: --proof refuses " .. where .. ": " .. parser.save_problem_text(problem), vim.log.levels.WARN)
+  end
+end
+
 --- BufWritePost handler: regenerate and reload the primary track in mpv.
 -- Reload is queued until track selection is ready so it never lands on
 -- the wrong (auto-selected) track during startup.
@@ -76,7 +183,9 @@ function M.on_buf_write(session, bufnr)
   local player = require("hljod.player")
   local proc = session.process
   local bound = session.bufnr
-  if not M.write_revised(session, bufnr) then
+  local written = M.write_revised(session, bufnr)
+  M.warn_proof_problems(session, bufnr)
+  if not written then
     return
   end
   local subs_ready = session.subs_ready and session.sub_ids and session.sub_ids.revised

@@ -1197,15 +1197,14 @@ function M.save_problems(lines, ctx)
   return found
 end
 
---- One-line wording for a save_problems entry.
+--- One-line wording for a save_problems entry (without its line number).
 function M.save_problem_text(problem)
   local rule = problem.rule
-  local where = problem.lnum and ("line " .. problem.lnum .. ": ") or ""
   local texts = {
     inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line or remove the timestamp",
-    inline_label = "the speaker label "
+    inline_label = "a speaker label ("
       .. tostring(problem.label)
-      .. ": stands inside the line (two lines joined?); a label is only read first on a line",
+      .. ":) stands inside the line (two lines joined?); a label is only read first on a line",
     unknown_label = "'"
       .. tostring(problem.label)
       .. "' is not a speaker of the transcript; write ': ' first on the line if the text has no speaker",
@@ -1242,7 +1241,7 @@ function M.save_problem_text(problem)
       .. tostring(problem.note)
       .. "); remove the rule or restore the timestamp",
   }
-  return where .. (texts[rule] or rule)
+  return texts[rule] or rule
 end
 
 return M
