@@ -94,7 +94,9 @@ local KINDS = {
 }
 
 local KEYS = { "w", "b", "e", "ge", "W", "B", "E", "gE", ")", "(" }
-local COUNTS = FULL and { "", "2", "3" } or { "", "2" }
+-- Two lines of text lie on each side of the line without text, so a count of two reaches the end of
+-- the buffer; a count of three fails in Vim, and ours stops at the end (a rule, see test_motions_keys.lua).
+local COUNTS = { "", "2" }
 
 local function columns(line)
   local out = {}
