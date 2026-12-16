@@ -30,6 +30,7 @@ M.defaults = {
   annotation_display = false,
   seek_back_seconds = 3,
   seek_forward_seconds = 3,
+  resume_rewind_seconds = 5,
   speed_presets = { 70, 100, 140 },
   speed_step_percent = 3,
   speed_min = 0.1,
@@ -119,6 +120,9 @@ local function validate(config)
     if type(config[key]) ~= "number" or config[key] <= 0 then
       fail(key .. " must be a positive number")
     end
+  end
+  if type(config.resume_rewind_seconds) ~= "number" or config.resume_rewind_seconds < 0 then
+    fail("resume_rewind_seconds must be a non-negative number (0 turns it off)")
   end
   if type(config.speed_presets) ~= "table" or #config.speed_presets ~= 3 then
     fail("speed_presets must be a list of three positive numbers (percent)")
