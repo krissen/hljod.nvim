@@ -195,8 +195,8 @@ T["an interjection left empty is an empty label, and the save says so"] = functi
   finish(child)
   eq(lines_of(child)[3], "SPEAKER_00: ")
   child.cmd("silent write")
-  local saved = table.concat(notes(child), "\n")
-  eq(saved:find("empty speaker label", 1, true) ~= nil, true, { fail_reason = saved })
+  local found = child.lua_get("vim.tbl_map(function(d) return { d.lnum + 1, d.code } end, vim.diagnostic.get(0))")
+  eq(found, { { 3, "empty_label" } })
 end
 
 T["a speaker of the cursor line that is only a guess is not written on the moved text"] = function()

@@ -36,6 +36,7 @@ M.defaults = {
   speed_max = 4.0,
   diff_overlay = true,
   notify = true,
+  save_warnings = "diagnostics",
   subs_original = true,
   keys_prefix = "<localleader>",
   keys = {},
@@ -142,6 +143,10 @@ local function validate(config)
         )
       end
     end
+  end
+  local warnings = config.save_warnings
+  if warnings ~= "diagnostics" and warnings ~= "messages" and warnings ~= "both" then
+    fail('save_warnings must be "diagnostics", "messages" or "both"')
   end
   if type(config.keys_prefix) ~= "string" or config.keys_prefix == "" then
     fail("keys_prefix must be a non-empty string")
