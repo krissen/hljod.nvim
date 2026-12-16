@@ -1465,9 +1465,9 @@ local function send_seek(session, command, cb, user)
   local proc = session.process
   session.own_seeks = (session.own_seeks or 0) + 1
   session.seeks_unanswered = (session.seeks_unanswered or 0) + 1
+  -- The answer counts for the process the seek was sent to only: its counts were reset when it went.
   local sent = dispatch(session, command, function(err, ...)
-    -- Not for a process that has gone: its counts were reset with it.
-    if session.process == proc and (session.seeks_unanswered or 0) > 0 then
+    if M.callback_live(session, proc) and (session.seeks_unanswered or 0) > 0 then
       session.seeks_unanswered = session.seeks_unanswered - 1
       if err ~= nil then
         session.own_seeks = math.max((session.own_seeks or 0) - 1, 0)
