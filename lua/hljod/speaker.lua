@@ -724,9 +724,39 @@ local function settle_written(bufnr)
   end
 end
 
+-- The snippet session this module started in a buffer, to end it with the line: bufnr ->
+-- { engine, handle }. The handle is the session (built-in) or the snippet (LuaSnip), and a
+-- session is only ended when it is still the one the module started: a snippet of the user's
+-- own that came after it is theirs.
+local own_snippet = {}
+
+--- End the snippet session that the key started, when it is still the current one. A snippet that
+--- stays jumpable after the line is finished would turn a later <Tab> of the user's own mapping
+--- into a jump to the stops of this line.
+local function end_own_snippet(bufnr)
+  local own = own_snippet[bufnr]
+  own_snippet[bufnr] = nil
+  if not own or not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  pcall(vim.api.nvim_buf_call, bufnr, function()
+    if own.engine == "luasnip" then
+      local ok, luasnip = pcall(require, "luasnip")
+      local node = ok and luasnip.session and luasnip.session.current_nodes[bufnr]
+      local snippet = node and node.parent and node.parent.snippet
+      if snippet and snippet == own.handle then
+        luasnip.unlink_current()
+      end
+    elseif vim.snippet._session ~= nil and vim.snippet._session == own.handle then
+      vim.snippet.stop()
+    end
+  end)
+end
+
 local function disarm(bufnr)
   local group = armed[bufnr]
   armed[bufnr] = nil
+  end_own_snippet(bufnr)
   forget_written(bufnr)
   if group then
     pcall(vim.api.nvim_del_augroup_by_name, group)
@@ -816,17 +846,21 @@ end
 
 --- Put the label in at the cursor (column 0 of the new line) and select its field. `third` is for
 --- an interjection (see snippet_body).
-local function expand(label, third)
+local function expand(label, third, bufnr)
   local kind, luasnip = engine()
   local body = M.snippet_body(label, third)
   if kind == "luasnip" then
     luasnip.lsp_expand(body)
+    local node = luasnip.session and luasnip.session.current_nodes[bufnr]
+    local snippet = node and node.parent and node.parent.snippet
+    own_snippet[bufnr] = snippet and { engine = "luasnip", handle = snippet } or nil
     return
   end
   if vim.snippet.active() then
     vim.snippet.stop()
   end
   vim.snippet.expand(body)
+  own_snippet[bufnr] = vim.snippet._session and { engine = "builtin", handle = vim.snippet._session } or nil
 end
 
 --- Plain text instead of a snippet, for when insert mode could not be entered.
@@ -889,7 +923,7 @@ local function perform(bufnr, plan)
   if plan.kind == "interject" then
     third = plan.own
   end
-  expand(plan.label, third)
+  expand(plan.label, third, bufnr)
   local digits = parser.speaker_digits(plan.label)
   mark_written(bufnr, row, digits and #digits or 2)
 end

@@ -274,4 +274,95 @@ T["the command does the same as the key, and a macro is refused"] = function()
   eq(messages:find("do not work in a macro", 1, true) ~= nil, true, { fail_reason = messages })
 end
 
+-- After the line is finished the snippet is over: a <Tab> of the user's own mapping (jump when a
+-- snippet is jumpable, else a plain <Tab>) must not jump to the stops of the finished line.
+
+--- The mapping that completion setups use: a jump when there is a snippet to jump in, else a Tab.
+local function map_user_tab(child, engine)
+  if engine == "luasnip" then
+    child.lua([[
+      local ls = require("luasnip")
+      vim.keymap.set({ "i", "s" }, "<Tab>", function()
+        if ls.locally_jumpable(1) then
+          ls.jump(1)
+        else
+          vim.api.nvim_feedkeys(vim.keycode("<Tab>"), "n", false)
+        end
+      end)
+      vim.keymap.set({ "i", "s" }, "<S-Tab>", function()
+        if ls.locally_jumpable(-1) then
+          ls.jump(-1)
+        end
+      end)
+    ]])
+  else
+    child.lua([[
+      vim.keymap.set({ "i", "s" }, "<Tab>", function()
+        if vim.snippet.active({ direction = 1 }) then
+          vim.snippet.jump(1)
+        else
+          vim.api.nvim_feedkeys(vim.keycode("<Tab>"), "n", false)
+        end
+      end)
+      vim.keymap.set({ "i", "s" }, "<S-Tab>", function()
+        if vim.snippet.active({ direction = -1 }) then
+          vim.snippet.jump(-1)
+        end
+      end)
+    ]])
+  end
+end
+
+for _, engine in ipairs({ "builtin", "luasnip" }) do
+  for _, key in ipairs({ ",i", ",I", ",o" }) do
+    T["a Tab of the user's own after the line is finished does not jump into it, " .. key .. " (" .. engine .. ")"] = function()
+      local child = child_for(engine, TURN)
+      map_user_tab(child, engine)
+      put_cursor(child, 2, #"[00:10.00] SPEAKER_01: bla ")
+      child.keys(key)
+      wait_mode(child, "s")
+      child.jump()
+      child.keys("mm")
+      finish(child)
+      local finished = lines_of(child)
+      -- A, Tab, X on the line that was written, and on the line after it: X ends the line, with
+      -- the Tab before it, and no line was added.
+      for _, row in ipairs({ 3, 4 }) do
+        local before = lines_of(child)[row]
+        put_cursor(child, row, 0)
+        child.keys("A<Tab>X<Esc>")
+        local after = lines_of(child)[row]
+        eq(after:sub(1, #before), before, { fail_reason = after })
+        eq(after:sub(#before + 1):match("^%s*X$") ~= nil, true, { fail_reason = after })
+        eq(#lines_of(child), #finished)
+      end
+      -- After an undo as well.
+      child.keys("uuu")
+      eq(lines_of(child), TURN)
+      put_cursor(child, 2, 0)
+      child.keys("A<Tab>X<Esc>")
+      eq(lines_of(child)[2]:sub(#TURN[2] + 1):match("^%s*X$") ~= nil, true, { fail_reason = lines_of(child)[2] })
+    end
+  end
+
+  T["a save at the second stop leaves typing and the jump to the third (" .. engine .. ")"] = function()
+    local child = child_for(engine, TURN)
+    put_cursor(child, 2, #"[00:10.00] SPEAKER_01: bla ")
+    child.keys(",i")
+    wait_mode(child, "s")
+    child.jump()
+    child.keys("mm")
+    child.keys("<C-o>:write<CR>")
+    child.keys("nn")
+    eq(lines_of(child)[3], "SPEAKER_00: mmnn")
+    child.jump()
+    child.keys("X")
+    finish(child)
+    eq(lines_of(child)[3], "SPEAKER_00: mmnn")
+    eq(lines_of(child)[4], "SPEAKER_01: Xbla bla")
+    child.keys("u")
+    eq(lines_of(child), TURN)
+  end
+end
+
 return T
