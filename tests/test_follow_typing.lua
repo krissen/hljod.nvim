@@ -330,6 +330,80 @@ T["<C-o> in insert mode: follow stays off, and on when turned on there, without 
   eq(lines_of(child)[2], "[00:05.00] SPEAKER_01: XYTack så mycket.")
 end
 
+-- modes in which follow holds the cursor
+
+T["follow holds the cursor in visual and operator-pending mode, and it goes on when the mode is left"] = function()
+  for _, case in ipairs({
+    { "v", "v", "l" },
+    { "V", "V", "j" },
+    { "<C-v>", "\22", "l" },
+    { "d", "no", nil },
+  }) do
+    local child = open_following()
+    type_from(child, { 2, 23 }, case[1])
+    helpers.wait_until(function()
+      return child.fn.mode(1) == case[2]
+    end, "mode " .. case[2])
+    if case[3] then
+      type_slowly(child, case[3])
+    end
+    local held = cursor_of(child)
+    local before = events_since(child, 0)
+    events_since(child, before)
+    eq(cursor_of(child), held, { fail_reason = case[1] })
+    eq(follow_state(child), { true, true })
+    type_slowly(child, "<Esc>")
+    wait_mode(child, "n")
+    before = events_since(child, before)
+    events_since(child, before)
+    local line = cursor_of(child)[1]
+    eq(line == 1 or line == 3, true, { fail_reason = case[1] .. " line " .. line })
+  end
+end
+
+T["follow holds the cursor in the command line: a range typed there means the cursor line"] = function()
+  local child = open_following()
+  type_from(child, { 2, 23 }, ":")
+  wait_mode(child, "c")
+  local before = events_since(child, 0)
+  events_since(child, before)
+  type_slowly(child, ".s/^/X/", "<CR>")
+  wait_mode(child, "n")
+  eq(lines_of(child)[2], "X" .. LINES[2])
+  eq(lines_of(child)[1], LINES[1])
+  eq(lines_of(child)[3], LINES[3])
+  eq(follow_state(child), { true, true })
+end
+
+T["the keys that use a visual range act on the selected range while follow is on"] = function()
+  for _, case in ipairs({ { "V", "j", { 2, 3 } }, { "v", "j", { 2, 3 } }, { "<C-v>", "j", { 2, 3 } } }) do
+    local child = open_following()
+    child.lua([[
+      _G.got = {}
+      require("hljod.annotate").add = function(_, motivation, opts)
+        table.insert(_G.got, { motivation, opts.first, opts.last })
+      end
+    ]])
+    type_from(child, { 2, 23 }, case[1])
+    type_slowly(child, case[2])
+    -- Events arrive for a while before the key is pressed.
+    local before = events_since(child, 0)
+    events_since(child, before)
+    type_slowly(child, ",m")
+    wait_mode(child, "n")
+    eq(child.lua_get("_G.got"), { { "bookmarking", case[3][1], case[3][2] } }, { fail_reason = case[1] })
+    -- Same for the other two annotation keys.
+    for key, motivation in pairs({ [",t"] = "tagging", [",c"] = "commenting" }) do
+      child.lua("_G.got = {}")
+      type_from(child, { 2, 23 }, case[1])
+      type_slowly(child, case[2])
+      type_slowly(child, key)
+      wait_mode(child, "n")
+      eq(child.lua_get("_G.got"), { { motivation, case[3][1], case[3][2] } }, { fail_reason = case[1] .. key })
+    end
+  end
+end
+
 -- text changes in normal mode, repeats and macros
 
 T["changing text in normal mode does not turn follow off"] = function()

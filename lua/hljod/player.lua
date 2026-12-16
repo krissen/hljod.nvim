@@ -2157,16 +2157,21 @@ end
 
 --- Set cursor following for a session and say so. The one path for the follow key and for
 --- insert mode turning follow off, so state, buffer choice and message cannot differ.
---- Turning it on does not move the cursor while insert, replace or select mode is on (or the
---- one-key normal mode of <C-o>): the cursor is synced when that mode is left.
+--- Turning it on while a mode that holds the cursor (follow.moves_in: insert, visual, the
+--- command line ...) is on does not move the cursor: the first position event after the mode is
+--- left does.
 local function set_follow(session, bufnr, on)
   local target = session.bufnr or bufnr
   session.follow_cursor = on
   if target and vim.api.nvim_buf_is_valid(target) then
     vim.b[target].hljod_follow = on
   end
-  if on and not (target == vim.api.nvim_get_current_buf() and follow.editing(vim.fn.mode(1))) then
-    sync_cursor_to_heard_line(session, bufnr)
+  if on then
+    if target == vim.api.nvim_get_current_buf() and not follow.moves_in(vim.fn.mode(1)) then
+      session.cursor_pending = true
+    else
+      sync_cursor_to_heard_line(session, bufnr)
+    end
   end
   action_notify("follow", on and "Follow on" or "Follow off")
   return on
@@ -2185,8 +2190,7 @@ end
 -- Typing must not be moved to another line: entering insert or replace mode in the proofreading
 -- buffer turns follow off, as the follow key does, and the follow key turns it on again. Select
 -- mode is entered from insert mode (a snippet's field) or by the user on purpose, and never
--- turns follow off by itself. Leaving the editing modes with follow on (turned on meanwhile)
--- syncs the cursor then. Only the current buffer counts: a prompt or another window changes
+-- turns follow off by itself. Only the current buffer counts: a prompt or another window changes
 -- nothing. A snippet's jump passes through normal mode inside one command, so leaving is only
 -- believed once the command is done (`editing`, bufnr -> true, is cleared then).
 local editing = {}
@@ -2217,9 +2221,6 @@ vim.api.nvim_create_autocmd("ModeChanged", {
           return
         end
         editing[bufnr] = nil
-        if session.follow_cursor then
-          sync_cursor_to_heard_line(session, bufnr)
-        end
       end)
     end
   end,
