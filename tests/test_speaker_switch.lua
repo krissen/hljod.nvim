@@ -459,6 +459,40 @@ T["UNKNOWN is never taken"] = function()
   eq(lines_of(child)[2], "[00:10.00] SPEAKER_00: Ja.")
 end
 
+-- UNKNOWN is the transcript's name for a voice it could not place: the plain line below it is the
+-- same unplaced voice, so it follows the new speaker, with a notice naming it, and the switch is
+-- not refused. When UNKNOWN has another timestamped line the plain line gets its own label.
+
+T["the last UNKNOWN turn followed by a plain line: the line follows, with a notice"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] UNKNOWN: Ja.", "och mer." }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 2, 0)
+  child.lua("_G.notes = {}")
+  child.type_keys(",p")
+  eq(lines_of(child), { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] SPEAKER_00: Ja.", "och mer." })
+  local got = notes(child)
+  eq(#got, 1)
+  eq(contains(got[1], "line 3 has no speaker label"), true, { fail_reason = got[1] })
+  child.type_keys("u")
+  eq(lines_of(child), lines)
+end
+
+T["an UNKNOWN turn followed by a plain line, with UNKNOWN on another line: the label is written"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_00: Hej.",
+    "[00:10.00] UNKNOWN: Ja.",
+    "och mer.",
+    "[00:20.00] UNKNOWN: Nej.",
+  }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 2, 0)
+  child.lua("_G.notes = {}")
+  child.type_keys(",p")
+  eq(lines_of(child)[2], "[00:10.00] SPEAKER_00: Ja.")
+  eq(lines_of(child)[3], "UNKNOWN: och mer.")
+  eq(notes(child), {})
+end
+
 -- Which speaker comes next.
 
 T["with two speakers it is the other one, and it goes back and forth"] = function()

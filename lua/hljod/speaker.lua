@@ -434,7 +434,8 @@ local function readers_of(lines, labels)
   return out
 end
 
---- The line numbers as text for a notice: "4", "4 and 6", "4, 6 and 9", at most five.
+--- The line numbers as text for a notice: "4", "4 and 6", "4, 6 and 9", at most five, then
+--- "(and more)" when there are more (keep_others stops looking a little past five).
 local function list_lines(lnums)
   local shown = {}
   for index = 1, math.min(#lnums, 5) do
@@ -444,7 +445,7 @@ local function list_lines(lnums)
   if #shown > 1 then
     text = text .. " and " .. shown[#shown]
   end
-  return #lnums > 5 and text .. " (and " .. (#lnums - 5) .. " more)" or text
+  return #lnums > 5 and text .. " (and more)" or text
 end
 
 --- The finished lines of a switch, checked by the reader: every line but the cursor line must have
@@ -456,7 +457,10 @@ end
 --- the label on it. A line whose speaker was only a guess is never written, however many presses
 --- there have been, and is listed in `guessed`; a line whose speaker was a fact but cannot be
 --- written (a name the reader knows only from the line that was switched: an untimed `Eva:` is
---- text of the speaker above without it) is listed in `lost`. A timestamped line without a label
+--- text of the speaker above without it) is listed in `lost`, and the search stops at the sixth
+--- (the notice shows five). A line whose speaker was UNKNOWN is a guess in that sense: it is the
+--- same voice the transcript could not place, so it follows the new speaker and is listed in
+--- `guessed`. Lines the reader calls unreadable (see unreadable_lines) are left alone. A timestamped line without a label
 --- whose speaker is a guess is left out: the file does not say whose it is before or after.
 --- Passes repeat, since a label written on one line may be what keeps the lines after it right.
 local function keep_others(base_lines, finished, lnum, ctx)
@@ -486,7 +490,17 @@ local function keep_others(base_lines, finished, lnum, ctx)
             end
             finished[index] = before
           end
-          lost[#lost + 1] = index
+          if base.speaker == "UNKNOWN" and not parser.parse_line(finished[index]) then
+            -- The transcript's name for a voice it could not place: the plain line is the same
+            -- unplaced voice, so it follows the new speaker (a notice names it) and nothing known is lost.
+            guessed[#guessed + 1] = index
+          else
+            lost[#lost + 1] = index
+            if #lost > 5 then
+              -- The notice shows five, and every line costs a reading of the whole buffer.
+              return writes, guessed, lost, base_entry
+            end
+          end
         elseif not parser.parse_line(finished[index]) then
           guessed[#guessed + 1] = index
         end
@@ -1193,12 +1207,11 @@ function M.interject(bufnr)
   return cut_and_run(bufnr, M.plan_interject)
 end
 
--- The run of presses on one line: bufnr -> { lnum, lines, known, states }. `lines` are the
--- lines before the first press, `known` the speakers chosen from, `states` every text the run
--- has left the buffer in (the lines before the first press, and after each press, the last 32).
--- Another press on the same line while the buffer is exactly one of them belongs to the run,
--- and is judged against its lines, so an undo or a redo inside the run does not end it; any other
--- edit does. A write is no edit, and neither is an autosave, since they leave the text as it is.
+-- The run of presses on one line: bufnr -> { lnum, lines, known, snapshot }. `lines` are the
+-- lines before the first press, `known` the speakers chosen from, `snapshot` the lines the last
+-- press left. Another press on the same line while the buffer is still exactly the snapshot
+-- belongs to the run, and is judged against its lines; any other edit (an undo too) ends it. A
+-- write is no edit, and neither is an autosave, since they leave the text as it is.
 local switched = {}
 
 --- Change the speaker of the cursor line to the next one the reader knows, the label only. It
@@ -1211,19 +1224,7 @@ function M.switch(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
   local series = switched[bufnr]
-  -- A run goes on from any state it has been in: the lines before the first press, and those after
-  -- each press, so an undo or a redo inside the run does not start a new one (and a guess would
-  -- be taken for a fact).
-  local matches = false
-  if series and series.lnum == lnum then
-    for _, state in ipairs(series.states) do
-      if vim.deep_equal(state, lines) then
-        matches = true
-        break
-      end
-    end
-  end
-  if not matches then
+  if not (series and series.lnum == lnum and vim.deep_equal(series.snapshot, lines)) then
     series = nil
   end
   local plan = M.plan_switch(lines, lnum, context(bufnr), series)
@@ -1242,12 +1243,7 @@ function M.switch(bufnr)
     plan.to,
     { plan.label .. (plan.from == plan.to and ": " or "") }
   )
-  local states = series and series.states or { plan.base_lines }
-  if #states >= 32 then
-    table.remove(states, 2)
-  end
-  states[#states + 1] = plan.finished
-  switched[bufnr] = { lnum = plan.lnum, lines = plan.base_lines, known = plan.known, states = states }
+  switched[bufnr] = { lnum = plan.lnum, lines = plan.base_lines, known = plan.known, snapshot = plan.finished }
   for _, index in ipairs(stretch_starts(plan.guessed)) do
     notify(
       string.format(
