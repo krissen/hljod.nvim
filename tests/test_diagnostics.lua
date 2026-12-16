@@ -26,6 +26,7 @@ end
 local HEJ, OKEJ = "[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "[00:05.00] SPEAKER_00: Okej då."
 local HEARD = { seg(0, "Hej alla. Vad sa du?"), seg(5, "Okej då.") }
 local CLOSE = { seg(0, "Hej."), seg(5, "Ja visst."), seg(5.04, "Det stämmer.") }
+local SAME = { seg(0, "Hej."), seg(5, "Ja visst."), seg(5, "Det stämmer.") }
 local CLOSE_LINES =
   { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_00: Ja visst.", "[00:05.04] SPEAKER_00: Det stämmer." }
 local FIRST = { speaker = "SPEAKER_00", words = { 0, 2 }, old = "Hej alla.", text = "Hej alla." }
@@ -59,9 +60,15 @@ local CASES = {
     at = 1,
     text = "Åh, hm.",
   },
+  segments_start_together = {
+    lines = { CLOSE_LINES[1], "[00:05.00] SPEAKER_00: Ja visst. Det stämmer." },
+    heard = SAME,
+    at = 2,
+    text = "[00:05.00]",
+  },
   ambiguous_key = {
-    lines = { CLOSE_LINES[1], "[00:05.00] SPEAKER_00: Ja nej.", CLOSE_LINES[3] },
-    heard = CLOSE,
+    lines = { CLOSE_LINES[1], "[00:05.00] SPEAKER_00: Ja nej.", "[00:05.00] SPEAKER_00: Det stämmer." },
+    heard = SAME,
     at = 2,
     text = "[00:05.00]",
   },
@@ -181,7 +188,6 @@ end
 
 -- WARN: hljod accepts the file. INFO: nobody knows.
 local MILDER = {
-  damaged_label = "WARN",
   skipped_label = "WARN",
   corrections_unreadable = "WARN",
   check_failed = "WARN",
@@ -238,18 +244,19 @@ T["a damaged label the machine wrote is shown only where it was not the machine'
   }
   local got, bufnr = check_case(case)
   eq(#got, 1)
-  eq({ got[1].code, got[1].lnum, got[1].severity }, { "damaged_label", 1, vim.diagnostic.severity.WARN })
+  eq({ got[1].code, got[1].lnum, got[1].severity }, { "damaged_label", 1, vim.diagnostic.severity.ERROR })
   local line = vim.api.nvim_buf_get_lines(bufnr, 1, 2, false)[1]
   eq(line:sub(got[1].col + 1, got[1].end_col), "SPEAKER_O1:")
 end
 
-T["the messages say that --proof refuses what is an ERROR, and only that"] = function()
+T["the messages say that --proof refuses the problems, and leave out what it accepts"] = function()
   config.current.save_warnings = "messages"
   local ok, err = pcall(function()
     local _, _, refused = check_case(CASES.unknown_label)
     eq(refused[1]:find("hljod: --proof refuses line 2: ", 1, true), 1)
-    local got, _, accepted = check_case(CASES.damaged_label)
-    eq(accepted[1]:find("hljod: line 2: 'SPEAKER_:'", 1, true), 1)
+    local got, _, beside = check_case(CASES.skipped_label)
+    eq(#beside, 1)
+    eq(beside[1]:find("hljod: --proof refuses line 2: 'Anna'", 1, true), 1)
     eq(got, {})
   end)
   config.current.save_warnings = "diagnostics"
@@ -477,7 +484,8 @@ T["diagnostics turned off: the message still says how many there are"] = functio
 end
 
 T["what could not be checked is said, with and without problems"] = function()
-  local child = open({ "[00:00.00] SPEAKER_00: Hej alla. Vad sa du? Okej då nu." })
+  local machine = { MACHINE[1], MACHINE[2], { 9, "Nej." } }
+  local child = open({ "[00:00.00] SPEAKER_00: Hej alla. Vad sa du? Okej då nu." }, { machine = machine })
   child.lua('require("hljod.proof_rules").work_limit = 1')
   child.cmd("write")
   eq(seen(child), { "1 row_not_checked" })
@@ -489,7 +497,7 @@ T["what could not be checked is said, with and without problems"] = function()
   child.type_keys("gg", "O", "Före", "<Esc>")
   child.cmd("write")
   eq(seen(child), { "1 orphan_line" }) -- (hljod judges nothing below an unreadable first line)
-  child.type_keys("u", "G", "o", "SPEAKER_: Ja", "<Esc>")
+  child.type_keys("u", "G", "o", "[00:09.00] SPEAKER_01 Nej.", "<Esc>")
   child.lua("_G.notes = {}")
   child.cmd("write")
   eq(seen(child), { "1 row_not_checked", "2 damaged_label" })
@@ -540,8 +548,9 @@ T["the sign column: a problem is seen beside the loop, annotation and diff signs
 end
 
 T["the user's own settings hold, for signs too"] = function()
-  local child = open(LINES)
-  wait_seen(child, BOTH)
+  local lines, rules = CASES.skipped_label.lines, { "2 unknown_label", "3 skipped_label" }
+  local child = open(lines)
+  wait_seen(child, rules)
   local function signs(set)
     child.lua(set)
     child.cmd("silent write")
@@ -553,18 +562,18 @@ T["the user's own settings hold, for signs too"] = function()
       return out
     end)()]])
   end
-  eq(signs(""), { "W4100", "E4100" })
-  eq(signs('vim.diagnostic.config({ signs = { text = { "X", "Y" } } })'), { "Y4100", "X4100" })
-  eq(signs("vim.diagnostic.config({ signs = { priority = 7 } })"), { "W7", "E7" })
+  eq(signs(""), { "E4100", "W4100" })
+  eq(signs('vim.diagnostic.config({ signs = { text = { "X", "Y" } } })'), { "X4100", "Y4100" })
+  eq(signs("vim.diagnostic.config({ signs = { priority = 7 } })"), { "E7", "W7" })
   eq(signs("vim.diagnostic.config({ signs = false })"), {})
   -- For the namespace alone.
   eq(
     signs('vim.diagnostic.config({ signs = { priority = 3 } }, require("hljod.diagnostics").namespace())'),
-    { "W3", "E3" }
+    { "E3", "W3" }
   )
   -- Nothing of ours is set for everybody else.
-  local fresh = open(LINES)
-  wait_seen(fresh, BOTH)
+  local fresh = open(lines)
+  wait_seen(fresh, rules)
   eq(fresh.lua_get("type(vim.diagnostic.config().signs)") ~= "function", true)
 end
 
