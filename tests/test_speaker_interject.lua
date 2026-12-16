@@ -365,4 +365,50 @@ for _, engine in ipairs({ "builtin", "luasnip" }) do
   end
 end
 
+-- A label typed on the third line after a guess is settled and judged like the one on the reply line.
+
+local GUESS = { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] bla bla bla" }
+
+for _, engine in ipairs({ "builtin", "luasnip" }) do
+  local function guess_to_third(child)
+    put_cursor(child, 2, #"[00:10.00] bla ")
+    child.keys(",i")
+    wait_mode(child, "s")
+    child.jump()
+    child.keys("mm")
+    child.jump()
+    child.lua("_G.notes = {}")
+  end
+
+  T["a label typed on the third line is written with the width of the clip's labels (" .. engine .. ")"] = function()
+    local child = child_for(engine, GUESS)
+    guess_to_third(child)
+    child.keys("SPEAKER_0: ")
+    finish(child)
+    eq(lines_of(child)[4], "SPEAKER_00: bla bla")
+    eq(notes(child), {})
+    child.keys("u")
+    eq(lines_of(child), GUESS)
+  end
+
+  T["a label typed on the third line that the reader does not know gets the notice (" .. engine .. ")"] = function()
+    local child = child_for(engine, GUESS)
+    guess_to_third(child)
+    child.keys("Zed: ")
+    finish(child)
+    eq(lines_of(child)[4], "Zed: bla bla")
+    local got = notes(child)
+    eq(#got, 1)
+    eq(got[1]:find("line 4:", 1, true) ~= nil and got[1]:find("Zed", 1, true) ~= nil, true, { fail_reason = got[1] })
+  end
+
+  T["the third line left as it is gives no second notice (" .. engine .. ")"] = function()
+    local child = child_for(engine, GUESS)
+    guess_to_third(child)
+    finish(child)
+    eq(lines_of(child)[4], "bla bla")
+    eq(notes(child), {})
+  end
+end
+
 return T

@@ -567,22 +567,32 @@ local key_namespace = vim.api.nvim_create_namespace("hljod_speaker_keys")
 
 -- The line the keys wrote, until insert mode is left: an extmark over it, which follows the line
 -- when lines are typed above or below. Once the line is deleted or undone the mark is empty (and
--- an emptied line is blank, which gets no notice either). bufnr -> { id, width }, `width` being
--- the number of digits of the suggested label, which a number typed over the field is padded to.
+-- an emptied line is blank, which gets no notice either). bufnr -> { id, width, third }, `width`
+-- being the number of digits of the suggested label, which a number typed over the field is
+-- padded to. `third` is the same kind of mark over the line of moved text of an interjection
+-- whose label was left for the reader to write ({ id, original }, the text it had), so that a
+-- label typed there is settled and judged like the one on the reply line.
 local written_namespace = vim.api.nvim_create_namespace("hljod_speaker_written")
 local written = {}
 
-local function mark_written(bufnr, row, width)
+local function mark_line(bufnr, row)
   local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1] or ""
-  written[bufnr] = {
-    width = width,
-    id = vim.api.nvim_buf_set_extmark(bufnr, written_namespace, row - 1, 0, {
-      end_row = row - 1,
-      end_col = #line,
-      right_gravity = false,
-      end_right_gravity = true,
-    }),
-  }
+  return vim.api.nvim_buf_set_extmark(bufnr, written_namespace, row - 1, 0, {
+    end_row = row - 1,
+    end_col = #line,
+    right_gravity = false,
+    end_right_gravity = true,
+  })
+end
+
+local function mark_written(bufnr, row, width, third_row)
+  written[bufnr] = { width = width, id = mark_line(bufnr, row) }
+  if third_row then
+    written[bufnr].third = {
+      id = mark_line(bufnr, third_row),
+      original = vim.api.nvim_buf_get_lines(bufnr, third_row - 1, third_row, false)[1] or "",
+    }
+  end
 end
 
 local function forget_written(bufnr)
@@ -594,12 +604,12 @@ end
 
 --- The line the keys wrote, now: the first line inside the mark that is not blank (a <CR> typed
 --- before the text leaves the mark starting on a blank line). Nil when the line is gone.
-local function written_line(bufnr)
+local function written_line(bufnr, id)
   local entry = written[bufnr]
   if not entry or not vim.api.nvim_buf_is_valid(bufnr) then
     return nil
   end
-  local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, written_namespace, entry.id, { details = true })
+  local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, written_namespace, id or entry.id, { details = true })
   local details = mark[3]
   if not mark[1] or not details or (details.end_row == mark[1] and details.end_col == mark[2]) then
     return nil
@@ -700,27 +710,42 @@ end
 --- then finds nothing to change, and typing goes on where the cursor is. Not while the number is
 --- still being typed (it may get another digit), then the file has it as typed.
 local function normalise_before_write(bufnr)
-  local lnum = written_line(bufnr)
-  if not lnum or typing_in_label(bufnr, lnum) then
-    return
+  local session = require("hljod.player").get_session_for_buffer(bufnr)
+  local entry = written[bufnr]
+  for _, id in ipairs({ entry and entry.id or -1, entry and entry.third and entry.third.id or -1 }) do
+    local lnum = id ~= -1 and written_line(bufnr, id) or nil
+    if lnum and not typing_in_label(bufnr, lnum) then
+      normalise_written(bufnr, lnum, session)
+    end
   end
-  normalise_written(bufnr, lnum, require("hljod.player").get_session_for_buffer(bufnr))
 end
 
 --- What is left of the speaker line when insert mode is left (or the buffer is): the number
 --- written with the width of the clip's labels, then the one notice if the reader does not know
---- the label. Nothing for a line that is gone, undone or blank.
+--- the label. Nothing for a line that is gone, undone or blank. The same for the line of moved
+--- text of an interjection when a label was typed on it (it is left alone when its text is as it
+--- was: then the notice that it has no label has been given).
 local function settle_written(bufnr)
-  local lnum = written_line(bufnr)
-  if not lnum then
+  local entry = written[bufnr]
+  if not entry then
     return
   end
   local session = require("hljod.player").get_session_for_buffer(bufnr)
-  normalise_written(bufnr, lnum, session)
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local problem = M.judge(lines, lnum, session and session.clip_labels)
-  if problem then
-    notify(M.notice(problem, session ~= nil))
+  local marks = { entry.id }
+  if entry.third then
+    marks[#marks + 1] = entry.third.id
+  end
+  for index, id in ipairs(marks) do
+    local lnum = written_line(bufnr, id)
+    local line = lnum and vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1]
+    if lnum and not (index == 2 and line == entry.third.original) then
+      normalise_written(bufnr, lnum, session)
+      local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+      local problem = M.judge(lines, lnum, session and session.clip_labels)
+      if problem then
+        notify(M.notice(problem, session ~= nil))
+      end
+    end
   end
 end
 
@@ -925,7 +950,7 @@ local function perform(bufnr, plan)
   end
   expand(plan.label, third, bufnr)
   local digits = parser.speaker_digits(plan.label)
-  mark_written(bufnr, row, digits and #digits or 2)
+  mark_written(bufnr, row, digits and #digits or 2, plan.kind == "interject" and not plan.own and row + 1 or nil)
 end
 
 --- Run a plan: from normal mode, insert mode is entered first and the editing runs in it.
