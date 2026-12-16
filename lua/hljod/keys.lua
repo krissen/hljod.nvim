@@ -5,6 +5,7 @@
 -- "'" shadows the mark jumps listed in README and design.md in
 -- proofreading buffers.
 local config = require("hljod.config")
+local maps = require("hljod.maps")
 
 local M = {}
 
@@ -149,20 +150,7 @@ local function register_which_key_group(bufnr)
   pcall(which_key.add, { spec })
 end
 
-local function key_lhs(lhs)
-  return vim.api.nvim_replace_termcodes(lhs, true, true, true)
-end
-
-local function find_buf_map(bufnr, mode, lhs)
-  local wanted = key_lhs(lhs)
-  for _, m in ipairs(vim.api.nvim_buf_get_keymap(bufnr, mode)) do
-    local mlhs = m.lhsraw or m.lhs or ""
-    if key_lhs(mlhs) == wanted or key_lhs(m.lhs or "") == wanted then
-      return m
-    end
-  end
-  return nil
-end
+local find_buf_map = maps.find
 
 local function restore_prev(bufnr, item)
   local prev = item.prev
@@ -216,19 +204,21 @@ function M.apply(bufnr, actions)
   -- do: install mappings; rollback on failure
   local installed = 0
   for i, item in ipairs(plan) do
+    saved[i].callback = function()
+      actions[item.action](bufnr)
+    end
     local ok, err = pcall(vim.api.nvim_buf_set_keymap, bufnr, item.mode, item.lhs, "", {
       noremap = true,
       silent = true,
       desc = "hljod: " .. M.describe(item.action),
-      callback = function()
-        actions[item.action](bufnr)
-      end,
+      callback = saved[i].callback,
     })
     if not ok then
       for j = installed, 1, -1 do
         local s = saved[j]
-        pcall(vim.api.nvim_buf_del_keymap, bufnr, s.mode, s.lhs)
-        restore_prev(bufnr, s)
+        if maps.delete_ours(bufnr, s.mode, s.lhs, maps.by_callback(s.callback)) ~= "theirs" then
+          restore_prev(bufnr, s)
+        end
       end
       vim.notify("hljod: could not apply keymaps: " .. tostring(err), vim.log.levels.ERROR)
       return false
@@ -249,10 +239,15 @@ function M.restore(bufnr)
     return
   end
   snapshots[bufnr] = nil
+  -- Only a mapping that is still ours is taken away, and what was there before comes back only
+  -- then: a mapping put on the key since is the user's (or another plugin's) and stays.
+  local restore = {}
   for _, item in ipairs(saved) do
-    pcall(vim.api.nvim_buf_del_keymap, bufnr, item.mode, item.lhs)
+    if maps.delete_ours(bufnr, item.mode, item.lhs, maps.by_callback(item.callback)) ~= "theirs" then
+      restore[#restore + 1] = item
+    end
   end
-  for _, item in ipairs(saved) do
+  for _, item in ipairs(restore) do
     restore_prev(bufnr, item)
   end
 end
