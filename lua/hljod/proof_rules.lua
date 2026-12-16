@@ -1636,7 +1636,9 @@ local function place_notes(tokens, items, rows, word_offset)
   local function with_places(list)
     list.at = {}
     for _, found in ipairs(list) do
-      list.at[found.place[1] .. ":" .. found.place[2]] = found
+      -- Two places are the same only for a text without words; the first of them counts.
+      local key = found.place[1] .. ":" .. found.place[2]
+      list.at[key] = list.at[key] or found
     end
     return list
   end
