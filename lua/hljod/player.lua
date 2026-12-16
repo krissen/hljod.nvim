@@ -2175,6 +2175,11 @@ local function set_follow(session, bufnr, on)
     -- The follow key pressed outside the editing modes ends the typing it came after, whatever
     -- ModeChanged has been told: an insert that follows is a new one.
     editing[target] = nil
+  elseif on and target == vim.api.nvim_get_current_buf() then
+    -- Follow turned on while in insert mode (`<C-o>` and the key or the command), also in insert
+    -- mode that was carried in and has seen no text yet: it is meant to stay on through this
+    -- insert, so the decision has been made.
+    editing[target] = true
   end
   if on then
     if target == vim.api.nvim_get_current_buf() and not follow.moves_in(mode) then
@@ -2220,6 +2225,35 @@ vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
   end,
 })
 
+-- The changedtick of each buffer as it was last seen with nothing being typed: when the buffer
+-- becomes current in a window, after an edit in normal mode, and when typing ends. Neovim fires
+-- `TextChangedI` when insert mode is carried in after an earlier change, and that is not typing:
+-- only a tick that differs from this one is. bufnr -> changedtick; dropped when the buffer is
+-- wiped.
+local ticks = {}
+local function note_tick(bufnr)
+  if vim.api.nvim_buf_is_valid(bufnr) then
+    ticks[bufnr] = vim.api.nvim_buf_get_changedtick(bufnr)
+  end
+end
+vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TextChanged" }, {
+  group = typing_group,
+  callback = function(args)
+    note_tick(args.event == "TextChanged" and args.buf or vim.api.nvim_get_current_buf())
+  end,
+})
+vim.api.nvim_create_autocmd("BufWipeout", {
+  group = typing_group,
+  callback = function(args)
+    ticks[args.buf] = nil
+  end,
+})
+
+--- The typing state kept for a buffer: whether typing is under way, and the last quiet changedtick.
+function M.typing_state(bufnr)
+  return { editing[bufnr], ticks[bufnr] }
+end
+
 --- The session of the current buffer, when it is its proofreading buffer.
 local function typing_session()
   local bufnr = vim.api.nvim_get_current_buf()
@@ -2234,15 +2268,23 @@ vim.api.nvim_create_autocmd("ModeChanged", {
   group = typing_group,
   callback = function()
     local session, bufnr = typing_session()
+    local old, new = vim.v.event.old_mode, vim.v.event.new_mode
+    if new == "n" then
+      note_tick(bufnr)
+    end
     if not session then
       return
     end
-    local old, new = vim.v.event.old_mode, vim.v.event.new_mode
     if follow.typing(new) then
-      if not editing[bufnr] and session.follow_cursor then
+      -- Coming back from `<C-o>` or a completion mode of insert or replace mode is not an entry
+      -- even when no typing is known (insert mode carried in): the first text is.
+      local returning = old:match("^[iR]") or old:match("^ni") or old:match("^c")
+      if not editing[bufnr] and session.follow_cursor and not returning then
         set_follow(session, bufnr, false)
       end
-      editing[bufnr] = true
+      if not returning or editing[bufnr] then
+        editing[bufnr] = true
+      end
     elseif new == "n" and editing[bufnr] then
       -- Normal mode ends the typing, whichever mode it was left from (`<C-o>:stopinsert<CR>` too),
       -- except on the way through of a snippet's jump or a speaker line.
@@ -2261,12 +2303,14 @@ vim.api.nvim_create_autocmd("ModeChanged", {
 })
 
 -- Text changed in insert or replace mode (a typed character, <BS>, <CR>, a paste, a completion)
--- in a buffer where no typing is known: the mode came in without a mode change.
+-- in a buffer where no typing is known: the mode came in without a mode change. A change made
+-- earlier is not that (see `ticks`).
 vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
   group = typing_group,
   callback = function()
     local session, bufnr = typing_session()
-    if session and not editing[bufnr] then
+    -- A tick that is the one last seen quiet is Neovim reporting an earlier change.
+    if session and not editing[bufnr] and ticks[bufnr] ~= vim.api.nvim_buf_get_changedtick(bufnr) then
       editing[bufnr] = true
       if session.follow_cursor then
         set_follow(session, bufnr, false)
