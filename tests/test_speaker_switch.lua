@@ -24,6 +24,11 @@ local function contains(text, part)
   return text:find(part, 1, true) ~= nil
 end
 
+--- A line with a timestamp: it has no speaker the reader reads from the line below.
+local function parser_parse_line(line)
+  return require("hljod.parser").parse_line(line) ~= nil
+end
+
 local function notes(child)
   return child.lua_get("_G.notes")
 end
@@ -173,6 +178,246 @@ for _, kind in ipairs(KINDS) do
       end
     end
   end
+end
+
+-- The invariant over what a switch may take away from other lines. A line keeps the speaker it had
+-- before the first press, or a notice names it, or (a name that only the switched line has) the
+-- press is refused with a notice that names the lines and changes nothing. A speaker that was only
+-- a guess is never written on a line, however many presses there have been; a label that is
+-- written is the line's own speaker from before the run, and one `u` restores each press.
+--
+-- {SPEAKER_nn only, a name on one timestamped line, a name on several, the name also in the JSON,
+-- the name in `speakers` of corrections.json} x {JSON, no JSON} x {nothing below, a plain line, a
+-- line labelled with the same speaker, a blank line and a plain one, the next segment without a
+-- label} x {four presses in a row: one, two, three and a full cycle, checked after each}.
+
+--- Every line's speaker and where it comes from, as `sequence` gives them: { [lnum] = { speaker, source } }.
+local function sequence_of(child)
+  return child.lua_get([[(function()
+    local session = require("hljod.player").get_session_for_buffer(0)
+    local ctx = require("hljod.subs").clip_context(session, 0)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local out = {}
+    for _, entry in ipairs(require("hljod.speaker").sequence(lines, ctx.segments, session.clip_labels)) do
+      out[tostring(entry.lnum)] = { entry.speaker, entry.source }
+    end
+    return out
+  end)()]])
+end
+
+local SETS = {
+  { name = "SPEAKER_nn only", cursor = "SPEAKER_02" },
+  { name = "a name on one timestamped line", cursor = "Eva" },
+  { name = "a name on several timestamped lines", cursor = "Eva", more = true },
+  { name = "the name also in the JSON", cursor = "Eva", json_name = true },
+  { name = "the name in corrections.json", cursor = "Eva", corrections = true },
+}
+
+local BELOW_SETS = {
+  { name = "nothing below", lines = {} },
+  { name = "a plain line below", lines = { "Och mer." } },
+  { name = "a line labelled with the same speaker below", lines = { "$: Svar." } },
+  { name = "a blank line and a plain one", lines = { "", "Och mer." } },
+  { name = "the next segment without a label", lines = { "[00:15.00] Och sen." } },
+}
+
+for _, set in ipairs(SETS) do
+  for _, with_json in ipairs({ true, false }) do
+    for _, below in ipairs(BELOW_SETS) do
+      for _, labelled in ipairs({ true, false }) do
+        -- The name is in the JSON by definition, so there is no such case without one.
+        if with_json or not set.json_name then
+          T[string.format(
+            "invariant: %s, %s, %s, %s",
+            set.name,
+            with_json and "JSON" or "no JSON",
+            below.name,
+            labelled and "the cursor line labelled" or "the cursor line without a label"
+          )] = function()
+            local lines = vim.list_slice(HEAD)
+            lines[#lines + 1] = labelled and ("[00:10.00] " .. set.cursor .. ": Berätta.") or "[00:10.00] Berätta."
+            for _, line in ipairs(below.lines) do
+              lines[#lines + 1] = (line:gsub("^%$", set.cursor))
+            end
+            if set.more then
+              lines[#lines + 1] = "[00:25.00] " .. set.cursor .. ": Mm."
+            end
+            lines[#lines + 1] = "[00:30.00] SPEAKER_01: Nej."
+            local opts = {}
+            if with_json then
+              opts.machine = {
+                { 0, "Hej.", "SPEAKER_00" },
+                { 5, "Tack.", "SPEAKER_01" },
+                { 10, "Berätta.", set.json_name and "Eva" or "SPEAKER_02" },
+                { 30, "Nej.", "SPEAKER_01" },
+              }
+            end
+            if set.corrections then
+              opts.corrections = { speakers = { Eva = "Eva" } }
+            end
+            local child = open_child(make_clip(lines, opts))
+            local base = sequence_of(child)
+            local cursor = 3
+            local function say(press, what)
+              return {
+                fail_reason = string.format("%s, %s, %s, press %d: %s", set.name, with_json, below.name, press, what),
+              }
+            end
+            local steps = { lines }
+            for press = 1, 4 do
+              put_cursor(child, cursor, 0)
+              child.lua("_G.notes = {}")
+              child.type_keys(",p")
+              local now = lines_of(child)
+              local named = table.concat(notes(child), "\n")
+              local previous = steps[#steps]
+              eq(child.fn.mode(), "n", say(press, "mode"))
+              eq(#now, #lines, say(press, "the number of lines"))
+              if now == previous or vim.deep_equal(now, previous) then
+                -- Refused: nothing changed, and the notice says why and names the lines.
+                eq(
+                  contains(named, "nothing is changed: line "),
+                  true,
+                  say(press, "refused without a notice: " .. named)
+                )
+              else
+                steps[#steps + 1] = now
+                local after = sequence_of(child)
+                for lnum = 1, #lines do
+                  if lnum ~= cursor and base[tostring(lnum)] then
+                    local was, is = base[tostring(lnum)], after[tostring(lnum)]
+                    if was[2] == "carried" then
+                      -- A guess is never written: the text is what it was, and a line that follows the new
+                      -- speaker is named.
+                      eq(
+                        now[lnum],
+                        lines[lnum],
+                        say(press, "a guess was written on line " .. lnum .. ": " .. now[lnum])
+                      )
+                      if is[1] ~= was[1] and not parser_parse_line(lines[lnum]) then
+                        eq(contains(named, "line " .. lnum .. " has no speaker label"), true, say(press, named))
+                      end
+                    else
+                      eq(
+                        is[1],
+                        was[1],
+                        say(press, "line " .. lnum .. " has the speaker " .. is[1] .. ", not " .. was[1])
+                      )
+                      if now[lnum] ~= lines[lnum] then
+                        -- Only the line's own label, from before the run, was written in front.
+                        eq(now[lnum], was[1] .. ": " .. lines[lnum], say(press, "line " .. lnum .. ": " .. now[lnum]))
+                      end
+                    end
+                  end
+                end
+                eq(now[cursor]:sub(-#"Berätta."), "Berätta.", say(press, "the text of the cursor line"))
+              end
+            end
+            -- One u per press that changed something.
+            for index = #steps - 1, 1, -1 do
+              child.type_keys("u")
+              eq(lines_of(child), steps[index], { fail_reason = "undo to step " .. index })
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+-- The cases the review found, typed as they were.
+
+T["a name that only the switched line has: refused, nothing changes, the lines are named"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] Eva: Ja.", "[00:20.00] SPEAKER_00: Tack.", "Eva: Precis." }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 2, 0)
+  child.type_keys(",p")
+  eq(lines_of(child), lines)
+  local got = notes(child)
+  eq(#got, 1)
+  eq(contains(got[1], "line 4"), true, { fail_reason = got[1] })
+  eq(contains(got[1], "Eva"), true, { fail_reason = got[1] })
+  child.type_keys(":silent write<CR>")
+  eq(#notes(child) <= 1, true, { fail_reason = vim.inspect(notes(child)) })
+  -- A JSON that has the name makes it known: the switch is made and line 4 is still Eva's.
+  child = open_child(make_clip(lines, { machine = { { 0, "Hej." }, { 10, "Ja.", "Eva" }, { 20, "Tack. Precis." } } }))
+  put_cursor(child, 2, 0)
+  child.type_keys(",p")
+  eq(lines_of(child)[2], "[00:10.00] SPEAKER_00: Ja.")
+  eq(speakers(child)["4"], "Eva")
+  eq(notes(child), {})
+end
+
+T["a speaker that was a guess before the run is never written, however many presses"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_02: Hej.",
+    "[00:05.00] SPEAKER_00: Tack.",
+    "[00:10.00] Ja.",
+    "och mer.",
+    "[00:20.00] SPEAKER_01: Nej.",
+  }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 3, 0)
+  local seen = {}
+  for press = 1, 4 do
+    child.lua("_G.notes = {}")
+    child.type_keys(",p")
+    seen[#seen + 1] = lines_of(child)[3]:match("SPEAKER_%d+")
+    eq(lines_of(child)[4], "och mer.", { fail_reason = "press " .. press })
+    local got = table.concat(notes(child), "\n")
+    -- The line follows the new speaker, which is a change from the guess (SPEAKER_00, the one
+    -- before the cursor line): the notice says so every time, except when the guess comes true.
+    eq(
+      contains(got, "line 4 has no speaker label"),
+      seen[press] ~= "SPEAKER_00",
+      { fail_reason = "press " .. press .. ": " .. got }
+    )
+  end
+  eq(seen, { "SPEAKER_01", "SPEAKER_02", "SPEAKER_00", "SPEAKER_01" })
+end
+
+T["a speaker only the cursor line has comes back after a write and after an autosave between presses"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_02: Ja.", "[00:10.00] SPEAKER_01: Tack." }
+  for _, how in ipairs({ "a write", "an autosave on TextChanged" }) do
+    local child = open_child(make_clip(lines))
+    if how ~= "a write" then
+      child.lua('vim.api.nvim_create_autocmd("TextChanged", { callback = function() vim.cmd("silent write") end })')
+    end
+    put_cursor(child, 3, 0)
+    local seen = {}
+    for _ = 1, 4 do
+      child.type_keys(",p")
+      if how == "a write" then
+        child.type_keys(":silent write<CR>")
+      end
+      seen[#seen + 1] = lines_of(child)[3]:match("SPEAKER_%d+")
+    end
+    eq(seen, { "SPEAKER_02", "SPEAKER_00", "SPEAKER_01", "SPEAKER_02" }, { fail_reason = how })
+  end
+end
+
+T["an edit between presses ends the run, and so does an undo"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_02: Ja.", "[00:10.00] SPEAKER_01: Tack." }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 3, 0)
+  child.type_keys(",p")
+  eq(lines_of(child)[3]:match("SPEAKER_%d+"), "SPEAKER_02")
+  -- An edit elsewhere: SPEAKER_01 is gone from the buffer, and not remembered.
+  child.type_keys("1GA x<Esc>3G")
+  child.type_keys(",p")
+  eq(lines_of(child)[3]:match("SPEAKER_%d+"), "SPEAKER_00")
+  child.type_keys(",p")
+  eq(lines_of(child)[3]:match("SPEAKER_%d+"), "SPEAKER_02")
+end
+
+T["UNKNOWN is never taken"] = function()
+  local lines = { "[00:00.00] UNKNOWN: Hej.", "[00:10.00] SPEAKER_00: Ja." }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 2, 0)
+  child.type_keys(",p")
+  eq(lines_of(child)[2], "[00:10.00] SPEAKER_01: Ja.")
+  child.type_keys(",p")
+  eq(lines_of(child)[2], "[00:10.00] SPEAKER_00: Ja.")
 end
 
 -- Which speaker comes next.

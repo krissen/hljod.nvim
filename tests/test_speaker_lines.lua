@@ -783,4 +783,59 @@ T["existing: an empty label of an earlier reply counts as a speaker, the written
   eq(lines_of(other)[3], "SPEAKER_01: Mm.")
 end
 
+-- A name that only the cursor line has. The keys that put in lines (`o`, `i`, `I`) cannot take it
+-- away from the reader: the cursor line stays where it is and keeps its label (the cut keeps the
+-- front of the line, and the label with it), so every timestamped line that has a name keeps it.
+-- What they can change is the speaker of a line below, which is what the matrix above covers.
+-- This pins that for names, with the cursor line the only one that has the name, and with the name
+-- also on the line below.
+
+local NAMED_BELOW = {
+  { name = "nothing below", lines = {} },
+  { name = "a plain line below", lines = { "Och mer." } },
+  { name = "a line below labelled with the name", lines = { "Eva: Svar." } },
+}
+
+for _, below in ipairs(NAMED_BELOW) do
+  T["a name that only the cursor line has stays known: " .. below.name] = function()
+    local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] Eva: Berätta för mig." }
+    vim.list_extend(lines, below.lines)
+    lines[#lines + 1] = "[00:20.00] SPEAKER_00: Tack."
+    local child = open_child(make_clip(lines))
+    local base = speakers(child)
+    for _, action in ipairs({ "o", "I", "i" }) do
+      if action == "o" then
+        put_cursor(child, 2, 0)
+      else
+        put_cursor(child, 2, #"[00:10.00] Eva: Berätta ")
+      end
+      child.type_keys("," .. action)
+      wait_mode(child, "s")
+      child.type_keys("<Tab>")
+      if action ~= "I" then
+        child.type_keys("Mm.")
+      end
+      finish(child)
+      local after = speakers(child)
+      local texts = lines_of(child)
+      -- Every line the key did not write or move has the speaker it had.
+      for lnum, line in ipairs(lines) do
+        if lnum ~= 2 then
+          local text = line:gsub("^%[[^%]]*%] ", ""):gsub("^%a+: ", "")
+          for final, written in ipairs(texts) do
+            if written:find(text, 1, true) then
+              eq(after[tostring(final)], base[tostring(lnum)], { fail_reason = action .. ": " .. line })
+            end
+          end
+        end
+      end
+      eq(after["2"], "Eva", { fail_reason = action })
+      eq(table.concat(notes(child), ""), "", { fail_reason = action })
+      child.type_keys("u")
+      eq(lines_of(child), lines, { fail_reason = action .. ": one u" })
+      child.lua("_G.notes = {}")
+    end
+  end
+end
+
 return T

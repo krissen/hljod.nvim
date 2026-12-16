@@ -368,10 +368,54 @@ T["plan_switch: a label in front of a line with Unicode spaces and a BOM keeps e
   eq(line:sub(plan.from + 1, plan.to), "SPEAKER_00")
 end
 
-T["plan_switch: the line below that followed the cursor line keeps its speaker"] = function()
-  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_01: Tack.", "Och mer." }
-  eq(speaker.plan_switch(lines, 2).below, { lnum = 3, label = "SPEAKER_01" })
-  eq(speaker.plan_switch(lines, 3).below, nil)
+T["plan_switch: the lines below that followed the cursor line keep their speaker, as a label"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_00: Hej.",
+    "[00:05.00] SPEAKER_01: Tack.",
+    "Och mer.",
+    "Och mer.",
+    "[00:10.00] SPEAKER_00: Ja.",
+  }
+  local plan = speaker.plan_switch(lines, 2)
+  -- One label is enough: the line after it follows it.
+  eq(plan.writes, { [3] = "SPEAKER_01" })
+  eq(plan.guessed, {})
+  -- Switching the first plain line gives the one after it its own speaker.
+  eq(speaker.plan_switch(lines, 3).writes, { [4] = "SPEAKER_01" })
+end
+
+T["plan_switch: a speaker that is only a guess is not written, however many presses"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_02: Hej.",
+    "[00:05.00] SPEAKER_00: Tack.",
+    "[00:10.00] Ja.",
+    "och mer.",
+    "[00:20.00] SPEAKER_01: Nej.",
+  }
+  local first = speaker.plan_switch(lines, 3)
+  eq({ first.label, first.writes, first.guessed }, { "SPEAKER_01", {}, { 4 } })
+  -- The second press starts from the lines of the first, judged against the lines before it.
+  local second = speaker.plan_switch(first.finished, 3, nil, { lines = lines, known = first.known })
+  eq({ second.label, second.writes, second.guessed }, { "SPEAKER_02", {}, { 4 } })
+end
+
+T["plan_switch: a name that only the cursor line has is refused, with the lines named"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] Eva: Ja.", "[00:20.00] SPEAKER_00: Tack.", "Eva: Precis." }
+  local plan = speaker.plan_switch(lines, 2)
+  eq(plan.kind, nil)
+  eq(
+    plan.reason:find("line 4 would become text of the speaker above", 1, true) ~= nil,
+    true,
+    { fail_reason = plan.reason }
+  )
+  eq(plan.reason:find("Eva is known to the reader only from this line", 1, true) ~= nil, true)
+  -- With the name on another timestamped line, in the transcript or in corrections.json it is known.
+  local more = vim.list_extend(vim.list_slice(lines), { "[00:30.00] Eva: Nej." })
+  eq(speaker.plan_switch(more, 2).kind, "switch")
+  local ctx = { segments = { { start = 10, speaker = "Eva" } } }
+  eq(speaker.plan_switch(lines, 2, ctx).kind, "switch")
+  ctx = { segments = {}, corrections = { speakers = { Eva = "Eva" } } }
+  eq(speaker.plan_switch(lines, 2, ctx).kind, "switch")
 end
 
 T["plan_switch: no speaker to change, and the reason"] = function()
