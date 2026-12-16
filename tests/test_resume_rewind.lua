@@ -40,7 +40,7 @@ local T = MiniTest.new_set({
       fixture_dir = helpers.fixture_dir("resume_rewind")
       local mp3 = fixture_dir .. "/tone.mp3"
       helpers.ensure_socket_free(mp3)
-      local ffmpeg_cmd = "ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=30' -c:a libmp3lame -b:a 128k "
+      local ffmpeg_cmd = "ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:duration=150' -c:a libmp3lame -b:a 128k "
         .. vim.fn.shellescape(mp3)
       local output = run_system(ffmpeg_cmd)
       if vim.fn.filereadable(mp3) ~= 1 then
@@ -129,7 +129,10 @@ end
 
 --- Seek (paused), play until `seconds` have passed in the recording, pause
 --- and wait until the pause has been seen. Returns the position noted.
-local function play_and_pause(from, seconds)
+--- The listening is taken to have begun long before (listen_start unset)
+--- unless keep_start: the cases that are about the rewind itself need room
+--- to go back, and the start of the listening has its own cases.
+local function play_and_pause(from, seconds, keep_start)
   helpers.seek_confirmed(player, session, from, "seek to " .. from)
   player.set_pause(session, false)
   helpers.wait_until(function()
@@ -137,6 +140,9 @@ local function play_and_pause(from, seconds)
       and type(session.last_time_pos) == "number"
       and session.last_time_pos >= from + seconds
   end, "played " .. seconds .. " s from " .. from, 20000)
+  if not keep_start then
+    session.listen_start = nil
+  end
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "pause seen and noted")
   -- Let the last position event land.
@@ -311,18 +317,18 @@ T["the rewind stops at the start of the loop span"] = function()
 end
 
 T["paused at the end of the file resumes there"] = function()
-  helpers.seek_confirmed(player, session, 29, "seek near the end")
+  helpers.seek_confirmed(player, session, 149, "seek near the end")
   player.set_pause(session, false)
   helpers.wait_until(function()
     return session.paused == true and session.pause_note ~= nil
   end, "mpv paused at the end (keep-open)", 15000)
-  MiniTest.expect.equality(session.pause_note.pos >= 29.5, true)
+  MiniTest.expect.equality(session.pause_note.pos >= 149.5, true)
   toggle()
   -- mpv may stay paused at the end or start over; either way no rewind.
   vim.wait(800)
   local pos = current_pos()
-  -- Not rewound by 5 s from the end (25).
-  MiniTest.expect.equality(near(pos, 25, 1.5), false)
+  -- Not rewound by 5 s from the end (145).
+  MiniTest.expect.equality(near(pos, 145, 1.5), false)
 end
 
 T["two quick presses end paused, as the cycle did"] = function()
@@ -399,7 +405,7 @@ T["three presses, the first chain has written its seek and unpause"] = function(
   three_presses(function(n)
     if n == 1 then
       helpers.wait_until(function()
-        return session.resume_point ~= nil
+        return session.listen_start ~= nil
       end, "first chain wrote its seek")
     end
   end)
@@ -456,6 +462,197 @@ T["a rewound resume from the end of a range played once stays inside it"] = func
   local pos = resume_and_read(toggle)
   -- 15 - 8 = 7 would be before the range (10 s).
   MiniTest.expect.equality(pos >= 9.9 and pos <= 13, true, { fail_reason = "position " .. pos })
+end
+
+--- Wait until the position has landed near `time`, then until mpv has
+--- reported it (the observer, not only the property).
+local function seek_landed(time)
+  helpers.wait_until(function()
+    return near(session.last_time_pos, time, 0.2)
+  end, "seek landed at " .. time)
+end
+
+T["a resume in place is the start of the listening: pausing soon after does not go back before it"] = function()
+  play_and_pause(40, 1.5)
+  player.seek_absolute(session, 60)
+  seek_landed(60)
+  local first = resume_and_read(toggle)
+  MiniTest.expect.equality(first >= 59.9, true)
+  helpers.wait_until(function()
+    return session.last_time_pos >= 61
+  end, "played 1 s", 20000)
+  player.set_pause(session, true)
+  helpers.wait_until(paused_with_note, "paused again")
+  vim.wait(150)
+  local pos = resume_and_read(toggle)
+  MiniTest.expect.equality(pos >= 59.7, true, { fail_reason = "went back before the start: " .. pos })
+end
+
+T["the first start of the key is a start too"] = function()
+  helpers.seek_confirmed(player, session, 60, "seek to 60")
+  local first = resume_and_read(toggle)
+  MiniTest.expect.equality(first >= 59.9, true)
+  helpers.wait_until(function()
+    return session.last_time_pos >= 61
+  end, "played 1 s", 20000)
+  player.set_pause(session, true)
+  helpers.wait_until(paused_with_note, "paused")
+  vim.wait(150)
+  local pos = resume_and_read(toggle)
+  MiniTest.expect.equality(pos >= 59.7, true, { fail_reason = "went back before the start: " .. pos })
+end
+
+T["a position slightly before the start of the listening resumes at the start"] = function()
+  local noted = play_and_pause(40, 1.5)
+  -- mpv reports up to 0.27 s before the place it landed on.
+  session.listen_start = noted + 0.2
+  local pos = resume_and_read(toggle)
+  MiniTest.expect.equality(pos >= noted + 0.15 and pos <= noted + 2.5, true, { fail_reason = "position " .. pos })
+end
+
+for _, rewind in ipairs({ 5, 0 }) do
+  T["the play key and a seek key in one tick: playing, with rewind " .. rewind] = function()
+    config.current.resume_rewind_seconds = rewind
+    play_and_pause(40, 1.5)
+    toggle()
+    player.seek_relative(session, 3)
+    vim.wait(1200)
+    MiniTest.expect.equality(session.paused, false)
+    local _, _, paused = wait_property(session, "pause", function(value)
+      return type(value) == "boolean"
+    end)
+    MiniTest.expect.equality(paused, false)
+  end
+end
+
+T["turning the loop off while paused moves nothing: the resume still rewinds"] = function()
+  config.current.loop_back_seconds = 0
+  helpers.seek_confirmed(player, session, 40, "seek to 40")
+  player.toggle_loop(bufnr)
+  helpers.wait_until(function()
+    return session.loop_on and session.paused == false and session.last_time_pos >= 45.5
+  end, "looping", 20000)
+  player.set_pause(session, true)
+  helpers.wait_until(paused_with_note, "paused")
+  vim.wait(150)
+  local noted = session.pause_note.pos
+  session.listen_start = nil
+  player.toggle_loop(bufnr)
+  helpers.wait_until(function()
+    return not session.loop_on
+  end, "loop off")
+  vim.wait(300)
+  local pos = resume_and_read(toggle)
+  MiniTest.expect.equality(pos <= noted - 4, true, { fail_reason = "resumed in place: " .. pos })
+end
+
+T["turning the loop off while playing leaves the start of the listening"] = function()
+  config.current.loop_back_seconds = 0
+  helpers.seek_confirmed(player, session, 40, "seek to 40")
+  player.toggle_loop(bufnr)
+  helpers.wait_until(function()
+    return session.loop_on and session.paused == false and session.listen_start ~= nil
+  end, "looping", 20000)
+  local start = session.listen_start
+  player.toggle_loop(bufnr)
+  helpers.wait_until(function()
+    return not session.loop_on
+  end, "loop off")
+  vim.wait(300)
+  MiniTest.expect.equality(session.listen_start, start)
+end
+
+T["a loop wrap ends the listening: the next resume goes back to the loop start"] = function()
+  config.current.loop_back_seconds = 0
+  config.current.loop_seconds = 3
+  helpers.seek_confirmed(player, session, 60, "seek to 60")
+  player.toggle_loop(bufnr)
+  helpers.wait_until(function()
+    return session.loop_on and session.paused == false and session.listen_start ~= nil
+  end, "looping", 20000)
+  helpers.wait_until(function()
+    return session.listen_start == nil
+  end, "wrap seen", 20000)
+  player.set_pause(session, true)
+  helpers.wait_until(paused_with_note, "paused")
+  vim.wait(150)
+  local pos = resume_and_read(toggle)
+  -- 5 s back is before the loop start (60): it stops there.
+  MiniTest.expect.equality(pos >= 59.5 and pos <= 62.9, true, { fail_reason = "position " .. pos })
+end
+
+T["a seek in mpv's own window while playing ends the listening"] = function()
+  play_and_pause(40, 1.5, true)
+  MiniTest.expect.equality(session.listen_start ~= nil, true)
+  player.set_pause(session, false)
+  helpers.wait_until(function()
+    return session.paused == false
+  end, "playing")
+  player.dispatch(session, { "seek", 90, "absolute+exact" })
+  helpers.wait_until(function()
+    return session.listen_start == nil
+  end, "start cleared")
+end
+
+T["a seek key that lands where it started still counts as a move"] = function()
+  local noted = play_and_pause(40, 1.5)
+  player.seek_absolute(session, noted)
+  seek_landed(noted)
+  local pos = resume_and_read(toggle)
+  MiniTest.expect.equality(pos >= noted - 0.3, true, { fail_reason = "rewound: " .. pos })
+end
+
+local PAIR_ACTIONS = {
+  toggle = function()
+    player.toggle_pause(session)
+  end,
+  seek = function()
+    player.seek_relative(session, 3)
+  end,
+  line = function()
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    player.play_from_line(bufnr)
+  end,
+  loop = function()
+    player.toggle_loop(bufnr)
+  end,
+  speed = function()
+    player.set_speed_percent(session, 120)
+  end,
+}
+
+--- Two presses in one tick from a pause: playing or paused afterwards must
+--- be what it is with rewind 0.
+local function pair_end_state(first, second, rewind)
+  config.current.resume_rewind_seconds = rewind
+  config.current.loop_back_seconds = 0
+  play_and_pause(40, 1.5)
+  PAIR_ACTIONS[first]()
+  PAIR_ACTIONS[second]()
+  vim.wait(900)
+  local _, _, paused = wait_property(session, "pause", function(value)
+    return type(value) == "boolean"
+  end)
+  return paused
+end
+
+local pair_names = { "toggle", "seek", "line", "loop", "speed" }
+local full_matrix = vim.env.HLJOD_RESUME_MATRIX == "full"
+for _, first in ipairs(pair_names) do
+  for _, second in ipairs(pair_names) do
+    if full_matrix or first == "toggle" or second == "toggle" then
+      T["two presses in one tick: " .. first .. " then " .. second .. ", paused as with rewind 0"] = function()
+        local with = pair_end_state(first, second, 5)
+        -- A fresh start for the comparison.
+        player.set_pause(session, true)
+        helpers.wait_until(function()
+          return session.paused == true
+        end, "paused between")
+        local without = pair_end_state(first, second, 0)
+        MiniTest.expect.equality(with, without)
+      end
+    end
+  end
 end
 
 T["the setting is validated like its neighbours"] = function()
