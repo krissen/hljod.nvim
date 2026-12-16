@@ -487,8 +487,9 @@ local function range_of(pieces, from, count, around)
       if after and not after.sentence and (want > 0 or not blank_start) then
         to = index + 1
         index = index + 1
-      elseif not after and from == index and pieces[index - 1] and not pieces[index - 1].sentence then
-        from = index - 1
+      elseif not after and pieces[from].sentence and pieces[from - 1] and not pieces[from - 1].sentence then
+        -- the last sentence has no spaces after it: the range takes the spaces before it instead
+        from = from - 1
       end
     end
     index = index + 1
@@ -496,12 +497,136 @@ local function range_of(pieces, from, count, around)
   return from, to
 end
 
+--- Where `is` or `as` takes a Visual selection that is more than one character, as Vim's
+--- current_sent does it, on the pieces of one line. `chars` are the byte columns of the characters
+--- of the text with the line's end (the NUL) last; `cursor` and `anchor` are indexes into it, the
+--- anchor -1 when it is before the text (another line before, or the prefix) and #chars when after.
+--- Gives the index the cursor goes to ('selection' exclusive: one past the last character taken).
+local function grow_in_sentences(view, row, pieces, chars, cursor, anchor, around, count, ahead)
+  local line = view.lines[row]
+  local last = #chars - 1 -- the index of the NUL
+  local index = {}
+  for at, col in ipairs(chars) do
+    index[col] = at - 1
+  end
+  local starts = {}
+  for _, piece in ipairs(pieces) do
+    if piece.sentence then
+      starts[#starts + 1] = index[piece.first]
+    end
+  end
+  local function next_start(at)
+    for _, start in ipairs(starts) do
+      if start > at then
+        return start
+      end
+    end
+    return last
+  end
+  local function prev_start(at)
+    local found = starts[1]
+    for _, start in ipairs(starts) do
+      if start < at then
+        found = start
+      end
+    end
+    return found
+  end
+  local function white(at)
+    local byte = line:byte(chars[at + 1] + 1)
+    return byte == 32 or byte == 9
+  end
+  local function incl(at)
+    return math.min(at + 1, last)
+  end
+  local function decl(at)
+    return math.max(at - 1, 0)
+  end
+  -- the start of the white space before a sentence start
+  local function first_blank(at)
+    while at > 0 do
+      if not white(at - 1) then
+        return at
+      end
+      at = at - 1
+    end
+    return at
+  end
+  ahead = ahead or next_start(cursor)
+  if around then
+    count = count * 2
+  end
+  if cursor < anchor then
+    -- the cursor is at the start of the area
+    local at_start = true
+    local pos = decl(cursor)
+    while pos < ahead do
+      if not white(pos) then
+        at_start = false
+        break
+      end
+      pos = incl(pos)
+    end
+    local to = ahead
+    if not at_start then
+      to = prev_start(to)
+      if to == cursor then
+        at_start = true
+      else
+        to = next_start(to)
+      end
+    end
+    while count > 0 do
+      count = count - 1
+      if at_start then
+        to = first_blank(to)
+      end
+      if not at_start or (not around and (to >= last or not white(to))) then
+        to = prev_start(to)
+      end
+      at_start = not at_start
+    end
+    return to
+  end
+  local pos = incl(cursor)
+  local at_start = true
+  local to = ahead
+  if pos ~= ahead then
+    at_start = false
+    while pos < ahead do
+      if not white(pos) then
+        at_start = true
+        break
+      end
+      pos = incl(pos)
+    end
+    if at_start then
+      to = prev_start(to)
+    else
+      to = cursor
+    end
+  end
+  while count > 0 do
+    count = count - 1
+    to = next_start(to)
+    if at_start then
+      to = first_blank(to)
+    end
+    if count == 0 or at_start then
+      to = decl(to)
+    end
+    at_start = not at_start
+  end
+  return to + (exclusive() and 1 or 0)
+end
+
 --- The plan of `is` and `as`, within the text of one line. `is` is the sentence, or the spaces
 --- between two when the cursor is on them; `as` the sentence and the spaces after it (the spaces
 --- before it when it is the last and has none after, as in Vim), or the spaces and the sentence
 --- after them. A count takes that many sentences, the spaces between included for `is`. In visual
---- mode with a selection they grow it by the next piece. { kind = "select", row, from, to } or
---- { kind = "grow", row, to }.
+--- mode with a selection they grow it as Vim does, from the cursor, forward when the cursor is after
+--- the anchor and backward when it is before. { kind = "select", row, from, to } or
+--- { kind = "grow", row, col }.
 local function plan_object(around)
   local count, mode = vim.v.count1, vim.api.nvim_get_mode().mode
   local view = view_of(vim.api.nvim_get_current_buf())
@@ -517,37 +642,56 @@ local function plan_object(around)
   end
   local pieces = pieces_of(view, row)
   local anchor = mode:find("^[vV\22]") and vim.fn.getpos("v") or nil
-  local growing = anchor and (anchor[2] ~= row or anchor[3] - 1 ~= col)
-  -- With 'selection' exclusive the character under the cursor is not in a Visual area that ends there,
-  -- so the area ends with the one before it.
-  local probe = col
-  local before_cursor = growing and exclusive() and (anchor[2] < row or anchor[3] - 1 < col) and col > 0
-  if before_cursor and around then
-    probe = char_start(view.lines[row], col - 1)
+  local function grow(from_row, from_col, ahead)
+    local line = view.lines[row]
+    local chars, at = {}, view.reader.span(row)
+    while at < #line do
+      chars[#chars + 1] = at
+      at = at + char_len(line, at)
+    end
+    chars[#chars + 1] = #line
+    local function index_of(byte)
+      local found = -1
+      for i, start in ipairs(chars) do
+        if start <= byte then
+          found = i - 1
+        end
+      end
+      return found
+    end
+    local cursor = index_of(col)
+    local from
+    if from_row < row then
+      from = -1
+    elseif from_row > row then
+      from = #chars
+    else
+      from = index_of(from_col)
+    end
+    if cursor < 0 or #pieces == 0 then
+      return { kind = "cancel" }
+    end
+    local to = grow_in_sentences(view, row, pieces, chars, cursor, from, around, count, ahead and index_of(ahead))
+    return { kind = "grow", row = row, col = chars[to + 1] }
+  end
+  if anchor and (anchor[2] ~= row or anchor[3] - 1 ~= col) then
+    return grow(anchor[2], anchor[3] - 1)
   end
   local at = nil
   for index, piece in ipairs(pieces) do
-    if probe >= piece.first and probe <= piece.last then
+    if col >= piece.first and col <= piece.last then
       at = index
     end
   end
   if not at then
     return { kind = "cancel" }
   end
-  if growing then
-    local from = at + 1
-    if before_cursor and not around and col < pieces[at].last then
-      -- Vim, with 'selection' exclusive, takes `is` from the character under the cursor as if the
-      -- area ended on it: what is left of the piece it stands in is the first thing taken
-      from = at
-    end
-    if from > #pieces then
-      return { kind = "cancel" }
-    end
-    local _, to = range_of(pieces, from, count, around)
-    return { kind = "grow", row = row, to = pieces[to].last }
-  end
   local from, to = range_of(pieces, at, count, around)
+  if anchor and pieces[from].first == char_start(view.lines[row], pieces[to].last) then
+    -- Vim: a range of one character (a single space) is no progress: the selection grows, with that
+    -- character where the next sentence would have been looked for
+    return grow(row, col, pieces[from].first)
+  end
   return { kind = "select", row = row, from = pieces[from].first, to = pieces[to].last }
 end
 
@@ -571,7 +715,7 @@ local function carry_out(plan)
     return
   end
   if plan.kind == "grow" then
-    vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, plan.to) or plan.to })
+    vim.api.nvim_win_set_cursor(0, { plan.row, plan.col })
     return
   end
   local anchor = nil
