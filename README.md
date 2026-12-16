@@ -59,6 +59,25 @@ Open a proofreading file named `<clip>_proof.txt`. The plugin attaches automatic
 
 The source is chosen in this order: `<clip>_raw.json`, then `<clip>.json` (as WhisperX writes it), then `<clip>.srt`. The JSON wins when both exist because its segment starts are the times the downstream tools match on (`transcript2pandoc.py --proof` matches against the JSON by start rounded to centiseconds); an srt can differ from the JSON by a fraction of a second. A JSON without usable segments falls back to the srt with a warning. Each segment becomes one line `[mm:ss.cc] SPEAKER_00: text`. A segment without a speaker takes the speaker of its words when they all agree; otherwise the line has no label, as an srt cue without one does.
 
+#### With the pauses, from hljod
+
+[hljod](https://github.com/krissen/hljod) can write the new file with the pauses put in from the word times (`transcript2pandoc.py <clip>_raw.json --write-proof -`). Set `hljod_command` to the command as a list of arguments, run without a shell, and `:HljodInit` takes the lines from it when the clip has a JSON:
+
+```lua
+require("hljod").setup({
+  hljod_command = { "python3", "/path/to/hljod/transcript2pandoc.py" },
+  -- hljod_timeout = 60, -- seconds before the command is given up
+})
+```
+
+The plugin adds `<clip>_raw.json --write-proof -` to the command. The editor does not wait for it: `:HljodInit` returns at once, and a notice tells when the file is there. A file hljod wrote is the file `--write-proof FILE` writes, byte for byte.
+
+If the command fails (not found, an exit code other than 0, nothing on stdout, output the plugin does not read as a proofreading file, no answer within `hljod_timeout`), no file is created. The message gives the reason, with the last line the command wrote on stderr, and names `:HljodInit!`, which writes the file without pauses, the plugin's own way, from the same JSON. A file that appears while the command runs is never written over.
+
+Without `hljod_command`, for a clip with only an srt, and for a JSON the plugin cannot read, everything is as without hljod. Existing files are not changed.
+
+The compare overlay (`:HljodCompareToggle`) shows a pause that you left as it was as unchanged. When the file has pauses in it and `hljod_command` is set, the plugin fetches hljod's lines with pauses once and compares the file with them instead of with the srt, if more of the lines that differ between the two are equal to them. A file without pauses, which is every file made before this setting, is compared with the srt as before, and so is every file when the command is gone or fails (the pauses then show as changes, and no message is given).
+
 When a buffer is attached (automatically or with `:HljodAttach`) and its clip has WhisperX output but no proofreading file, a notification names `:HljodInit`. Automatic attach mentions it once per buffer; `:HljodAttach` always does. Attaching from the srt itself only shows this hint, since an srt is not a proofreading buffer.
 
 ### Proofreading file format
@@ -69,7 +88,7 @@ Start playback with the play key (play/pause, play from line or play from start 
 
 The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the proofreading buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
-Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodNextUnreviewed [count]`, `:HljodPrevUnreviewed [count]`, `:HljodSpeakerReply`, `:HljodSpeakerInterject`, `:HljodSpeakerSplit`, `:HljodSpeakerSwitch`, `:HljodHelp` (floating key table).
+Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit[!] [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodNextUnreviewed [count]`, `:HljodPrevUnreviewed [count]`, `:HljodSpeakerReply`, `:HljodSpeakerInterject`, `:HljodSpeakerSplit`, `:HljodSpeakerSwitch`, `:HljodHelp` (floating key table).
 
 ### Save warnings
 
@@ -255,6 +274,8 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `annotation_codes` | `nil` | path of the code list; `nil` searches upward from the proofreading file's folder for `codes.txt` |
 | `annotation_display` | `false` | per-line display of annotations when on: `"sign"`, `"text"` or `"both"`; `false` for off (the display key then toggles `"sign"`) |
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
+| `hljod_command` | `nil` | hljod's command as a list of arguments, such as `{ "python3", "/path/to/transcript2pandoc.py" }`; `:HljodInit` then writes the new file with pauses (see [Creating the proofreading file](#creating-the-proofreading-file)) |
+| `hljod_timeout` | `60` | seconds `hljod_command` may take before it is given up |
 | `diff_overlay` | `true` | allow the mini.diff compare overlay; `false` disables it entirely (needs mini.diff set up) |
 | `notify` | `true` | short action notifications (speed, loop, seek, follow, compare); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true, compare = true }`) to disable selectively |
 | `save_warnings` | `"diagnostics"` | how the save check tells what it found: `"diagnostics"` (and one short message), `"messages"` (one per problem) or `"both"` |
