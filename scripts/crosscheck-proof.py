@@ -966,6 +966,10 @@ def mark_cases():
         return {"segments": {"00:00": {"parts": [heard, {"speaker": "SPEAKER_01", "words": [4, 7], "text": text, "note": "n", **({} if text == "dag tycker jag." else {"old": "dag tycker jag."})}]}}}
 
     insert = {"insert": [{"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "Mm", "note": "n"}]}
+    # An em space in the machine's "(2,5 s)": not the sign that the file has, so a reply of its own.
+    em_space = {"insert": [{"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "(2,5 s)", "note": "i"}]}
+    lines = ["[00:00.00] SPEAKER_00: Hej x", "SPEAKER_01: (2,5 s)"]
+    case("a pause that the machine wrote with an em space", lines, machine((0.0, "Hej x (2,5\u2003s)")), em_space, reply=True)
     whole = "[00:00.00] SPEAKER_00: Det var en bra dag tycker jag."
     for marked in ["*{}*", "\u2191{}\u2191", "({})", "{}="]:
         lines = ["[00:00.00] SPEAKER_00: Det var en bra", "SPEAKER_01: " + marked.format("dag") + " tycker jag."]
@@ -2356,7 +2360,8 @@ def run_fuzz(t2p, count, seed, source, tmpdir, baseline=None):
             hljod, message, inserts = [("crash", None)], repr(exc), 0
         plugin = verdicts[name]
         why = ["hljod crashed"] if hljod == [("crash", None)] else agreement(hljod, plugin)
-        if name.startswith("untouched") and not why and (hljod or plugin):
+        # (A transcript in which the machine itself wrote "**" is refused by both.)
+        if name.startswith("untouched") and not why and any(r != "strong_emphasis" for r, _ in hljod):
             why = ["a file hljod.nvim wrote from the transcript was refused: " + message[:200]]
         if name.startswith("untouched"):
             reached["untouched generated files"] += 1
