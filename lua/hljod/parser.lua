@@ -1,4 +1,8 @@
 -- Pure parsing of proofreading lines: [mm:ss.cc] SPEAKER: text
+local pyunicode = require("hljod.pyunicode")
+local char_kind, is_word_kind = pyunicode.char_kind, pyunicode.is_word_kind
+local char_at, char_before = pyunicode.char_at, pyunicode.char_before
+
 local M = {}
 
 --- Normalize external text: strip UTF-8 BOM and normalize CRLF/CR to LF.
@@ -23,24 +27,8 @@ function M.normalize_line(line)
   return (line:gsub("\r+$", ""))
 end
 
---- The line with every Unicode space (no-break, em, ideographic ... and the control
---- characters 0x1c-0x1f, all of them spaces to Python's \s, which hljod's conversion
---- reads the file with) written as as many ASCII spaces as it has bytes. A Lua pattern
---- with "%s" then sees what the conversion sees, and its positions index the original.
-function M.flat_spaces(line)
-  if not line:find("[\28-\31\194\225\226\227]") then
-    return line
-  end
-  return (
-    line
-      :gsub("\194[\133\160]", "  ")
-      :gsub("\225\154\128", "   ")
-      :gsub("\226\128[\128-\138\168\169\175]", "   ")
-      :gsub("\226\129\159", "   ")
-      :gsub("\227\128\128", "   ")
-      :gsub("[\28-\31]", " ")
-  )
-end
+--- The line with every space that Python's \s counts written as ASCII spaces (pyunicode).
+M.flat_spaces = pyunicode.flat_spaces
 
 --- The line syntax in one place, on the line as the file has it: the reader (parse_line,
 --- parse_lines, unparsed_lines, proof_rules) and the writer (proof_line, below) all go
@@ -59,10 +47,111 @@ function M.split_timestamp(line)
   return nil
 end
 
---- "label: text" (the first colon followed by a space): label, text and the position of
---- the text. The label may be empty and the text may be empty.
+--- hljod: _ASIDE at byte `at`, a "<" or a "[". "<laughs>" is something that is heard or happens: a
+--- letter, then word characters, spaces, commas, full stops and hyphens, the last one a word
+--- character. "[hesitant:]" is the transcriber's own words: free text with a letter in it and none
+--- of the signs of the other marks, nor the characters that stand for a mark while a text is read
+--- (proof_rules, read_marks). Returns the byte after it, or nil.
+function M.aside_at(text, at)
+  if text:byte(at) == 0x5B then
+    local close = text:find("[%[%]<>()*]", at + 1)
+    if not close or text:byte(close) ~= 0x5D then
+      return nil
+    end
+    local inside = text:sub(at + 1, close - 1)
+    if inside:find("\226\134[\145\147]") or inside:find("\238\128[\128-\130]") then
+      return nil
+    end
+    if inside:find("%a") then
+      return close + 1
+    end
+    for char in inside:gmatch("[\194-\244][\128-\191]*") do
+      if char_kind(char) == "letter" then
+        return close + 1
+      end
+    end
+    return nil
+  end
+  local _, last = text:find("^[%w_ ,.%-\128-\255]+", at + 1)
+  if not last or text:byte(last + 1) ~= 0x3E then
+    return nil
+  end
+  if char_kind(char_at(text, at + 1)) ~= "letter" or not is_word_kind(char_kind(char_before(text, last + 1))) then
+    return nil
+  end
+  local from = at + 1
+  while true do
+    local high = text:find("[\128-\255]", from)
+    if not high or high > last then
+      return last + 2
+    end
+    local char = char_at(text, high)
+    if not is_word_kind(char_kind(char)) then
+      return nil
+    end
+    from = high + #char
+  end
+end
+
+--- hljod: _without_comment_colons. The text with the same length, where a colon in a comment
+--- ("[refers to: the headmaster]") ends no speaker label. Only for finding the colons.
+function M.without_comment_colons(text)
+  if not (text:find("[", 1, true) and text:find(":", 1, true)) then
+    return text
+  end
+  local out, done, from = {}, 1, 1
+  while true do
+    local at = text:find("[", from, true)
+    if not at then
+      break
+    end
+    local after = M.aside_at(text, at)
+    if after then
+      out[#out + 1] = text:sub(done, at - 1)
+      out[#out + 1] = text:sub(at, after - 1):gsub(":", ";")
+      done, from = after, after
+    else
+      from = at + 1
+    end
+  end
+  out[#out + 1] = text:sub(done)
+  return table.concat(out)
+end
+
+--- hljod: _starts_with_comment, for a line that begins with "[" and a digit: true for
+--- "[2 people laugh] ...", false for a damaged timestamp ("[00:o1.00] ..."). A comment has a word
+--- in it: two letters in a row that are not only o and l typed for a digit. What begins as a
+--- timestamp does ("[12:30 ...") is taken for one.
+local function starts_with_comment(line)
+  local after = M.aside_at(line, 1)
+  local colon = after and pyunicode.digits_at(line, 2)
+  if not after or (colon and line:byte(colon) == 0x3A and char_kind(char_at(line, colon + 1)) == "digit") then
+    return false
+  end
+  local letters, word = 0, false
+  for char in line:sub(1, after - 1):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    if char_kind(char) == "letter" then
+      letters, word = letters + 1, word or not char:find("^[oOlI]$")
+      if letters > 1 and word then
+        return true
+      end
+    else
+      letters, word = 0, false
+    end
+  end
+  return false
+end
+
+--- Whether a line that split_timestamp does not take begins as a timestamp all the same, with "["
+--- and a digit, and is no comment: a damaged timestamp.
+function M.damaged_timestamp(line)
+  return line:byte(1) == 0x5B and char_kind(char_at(line, 2)) == "digit" and not starts_with_comment(line)
+end
+
+--- "label: text" (the first colon followed by a space, not counting those in a comment): label,
+--- text and the position of the text. The label may be empty and the text may be empty.
 function M.split_label(text)
-  local colon, at = M.flat_spaces(text):match("^.-():%s+()")
+  local colon, at = M.flat_spaces(M.without_comment_colons(text)):match("^.-():%s+()")
   if colon then
     return text:sub(1, colon - 1), text:sub(at), at
   end
@@ -71,7 +160,7 @@ end
 
 --- "label:" with nothing after the colon but spaces: the label.
 function M.empty_label(text)
-  local colon = M.flat_spaces(text):match("^.-():%s*$")
+  local colon = M.flat_spaces(M.without_comment_colons(text)):match("^.-():%s*$")
   if colon then
     return text:sub(1, colon - 1)
   end
@@ -286,10 +375,11 @@ function M.unparsed_lines(lines, labels)
     if M.parse_line(line) then
       seen_segment = true
     elseif
-      M.flat_spaces(line):match("%S") and (not seen_segment or line:match("^%[%d") or empty_speaker_label(line, known))
+      M.flat_spaces(line):match("%S")
+      and (not seen_segment or M.damaged_timestamp(line) or empty_speaker_label(line, known))
     then
       local category = "orphan"
-      if line:match("^%[%d") then
+      if M.damaged_timestamp(line) then
         category = "malformed"
       elseif empty_speaker_label(line, known) then
         category = "empty"

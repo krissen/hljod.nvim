@@ -962,6 +962,44 @@ for _, with_json in ipairs({ false, true }) do
   end
 end
 
+-- A line that begins with a comment (hljod#46) is text like any other: it keeps its speaker when a
+-- line is put in above it, and a comment in the text that moves is no label.
+
+for _, comment in ipairs({ "[2 personer skrattar] Och sen.", "[syftar på: rektorn] Och sen." }) do
+  for _, action in ipairs({ "o", "I", "i" }) do
+    T[string.format("a comment first on the line below keeps its speaker: %s, %s", action, comment)] = function()
+      local lines = { "[00:00.00] SPEAKER_00: Hej alla. [tyst: ja] Ja.", comment, "[00:05.00] SPEAKER_01: Tack." }
+      local child = open_child(make_clip(lines))
+      eq(speakers(child)["2"], "SPEAKER_00")
+      put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej alla. ")
+      child.type_keys("," .. action)
+      wait_mode(child, "s")
+      child.type_keys("<Tab>")
+      if action ~= "I" then
+        child.type_keys("Mm.")
+      end
+      finish(child)
+      local want = {
+        o = { lines[1], "SPEAKER_01: Mm.", "SPEAKER_00: " .. comment, lines[3] },
+        I = { "[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: [tyst: ja] Ja.", "SPEAKER_00: " .. comment, lines[3] },
+        i = {
+          "[00:00.00] SPEAKER_00: Hej alla.",
+          "SPEAKER_01: Mm.",
+          "SPEAKER_00: [tyst: ja] Ja.",
+          comment,
+          lines[3],
+        },
+      }
+      eq(lines_of(child), want[action])
+      eq(speakers(child)[action == "i" and "4" or "3"], "SPEAKER_00")
+      eq(contains(table.concat(revised_srt(child), "\n"), comment), true)
+      eq(notes(child), {})
+      child.type_keys("u")
+      eq(lines_of(child), lines)
+    end
+  end
+end
+
 -- The class: the cursor line is in an unreadable stretch, a line whose timestamp does not parse and
 -- what follows it up to the next timestamp. The reader gives all of it the speaker of the line
 -- above, which is not the speaker it has once the timestamp is mended (here SPEAKER_01), so a label

@@ -340,4 +340,21 @@ T["unparsed lines are warned per category at save"] = function()
   MiniTest.expect.equality(found, true)
 end
 
+T["a comment first on a line is no damaged timestamp and no speaker at save"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 1, 1, false, { "[2 people laugh] b", "[refers to: the headmaster] c" })
+  vim.cmd.write()
+  vim.notify = original_notify
+  for _, message in ipairs(messages) do
+    MiniTest.expect.equality(message:find("not parsed as segments", 1, true), nil)
+  end
+  local generated = read_file(fixture_dir .. "/tone_proof.srt")
+  local cue = "[SPEAKER_00]: revised segment one [2 people laugh] b [refers to: the headmaster] c\n"
+  MiniTest.expect.equality(generated:find(cue, 1, true) ~= nil, true)
+end
+
 return T
