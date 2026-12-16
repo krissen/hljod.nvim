@@ -2143,6 +2143,55 @@ function M.goto_unreviewed(bufnr, direction, count)
   return target_lnum
 end
 
+--- Move the cursor to the line being heard, as turning follow on does.
+local function sync_cursor_to_heard_line(session, bufnr)
+  if session.last_time_pos == nil or session.loop_on then
+    return
+  end
+  M.refresh_table(session, bufnr)
+  local bstate = M.buf_state(session, bufnr)
+  local time_table = bstate and bstate.time_table or {}
+  local entry = parser.line_for_time(time_table, session.last_time_pos)
+  move_cursor_to_entry(bufnr, session, entry, true)
+end
+
+-- Buffers in which insert or replace mode is on (and select mode inside it: a snippet's field).
+-- bufnr -> true. Entering insert or replace mode while it is not set turns follow off.
+local editing = {}
+
+--- Set cursor following for a session and say so. The one path for the follow key and for
+--- insert mode turning follow off, so state, buffer choice and message cannot differ.
+--- Turning it on while a mode that holds the cursor is on (follow.moves_in: insert, visual, the
+--- command line ...) does not move the cursor: the first position event after the mode is left
+--- does.
+local function set_follow(session, bufnr, on)
+  local target = session.bufnr or bufnr
+  session.follow_cursor = on
+  if target and vim.api.nvim_buf_is_valid(target) then
+    vim.b[target].hljod_follow = on
+  end
+  local mode = vim.fn.mode(1)
+  if not follow.editing(mode) then
+    -- The follow key pressed outside the editing modes ends the typing it came after, whatever
+    -- ModeChanged has been told: an insert that follows is a new one.
+    editing[target] = nil
+  elseif on and target == vim.api.nvim_get_current_buf() then
+    -- Follow turned on while in insert mode (`<C-o>` and the key or the command), also in insert
+    -- mode that was carried in and has seen no text yet: it is meant to stay on through this
+    -- insert, so the decision has been made.
+    editing[target] = true
+  end
+  if on then
+    if target == vim.api.nvim_get_current_buf() and not follow.moves_in(mode) then
+      session.cursor_pending = true
+    else
+      sync_cursor_to_heard_line(session, bufnr)
+    end
+  end
+  action_notify("follow", on and "Follow on" or "Follow off")
+  return on
+end
+
 --- Flip cursor following for a buffer's session. Returns the new state.
 --- Enabling syncs the cursor to the currently heard line immediately.
 function M.toggle_follow(bufnr)
@@ -2150,21 +2199,147 @@ function M.toggle_follow(bufnr)
   if not session then
     return false
   end
-  local target = session.bufnr or bufnr
-  session.follow_cursor = not session.follow_cursor
-  if target and vim.api.nvim_buf_is_valid(target) then
-    vim.b[target].hljod_follow = session.follow_cursor
-  end
-  if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
-    M.refresh_table(session, bufnr)
-    local bstate = M.buf_state(session, bufnr)
-    local time_table = bstate and bstate.time_table or {}
-    local entry = parser.line_for_time(time_table, session.last_time_pos)
-    move_cursor_to_entry(bufnr, session, entry, true)
-  end
-  action_notify("follow", session.follow_cursor and "Follow on" or "Follow off")
-  return session.follow_cursor
+  return set_follow(session, bufnr, not session.follow_cursor)
 end
+
+-- Typing must not be moved to another line: entering insert or replace mode in the proofreading
+-- buffer turns follow off, as the follow key does, and the follow key turns it on again. Select
+-- mode alone (`gh`, a mouse selection) does not turn it off, but typing over the selection enters
+-- insert mode and does. Only the current buffer counts: a prompt or another window changes
+-- nothing.
+--
+-- `editing[bufnr]` says that typing is under way, so that coming back into insert mode from a
+-- temporary leave is not an entry. The typing ends when normal mode is reached ("n" exactly);
+-- every other mode that is left for (the command line, an operator, visual mode, a completion
+-- mode) is a leave that returns to the typing. Two exceptions are believed once the command is
+-- done, because normal mode is passed on the way back: a snippet's jump ("s>n", "n>i") and the
+-- speaker keys ("i>n", "n>v", "v>s"). The follow key and the `:` command that turn follow on
+-- while typing change nothing about this. Insert mode that was carried into the buffer (a click
+-- or a window switch from another buffer's insert mode) is entered with no mode change at all:
+-- the first text change in it counts as the entry.
+local typing_group = vim.api.nvim_create_augroup("HljodFollowTyping", { clear = true })
+vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
+  group = typing_group,
+  callback = function(args)
+    editing[args.buf] = nil
+  end,
+})
+
+-- The changedtick of each buffer as it was last seen with nothing being typed: when the buffer
+-- becomes current in a window, after an edit in normal mode, and when typing ends. Neovim fires
+-- `TextChangedI` when insert mode is carried in after an earlier change, and that is not typing:
+-- only a tick that differs from this one is. bufnr -> changedtick; dropped when the buffer is
+-- wiped.
+local ticks = {}
+local function note_tick(bufnr)
+  if vim.api.nvim_buf_is_valid(bufnr) then
+    ticks[bufnr] = vim.api.nvim_buf_get_changedtick(bufnr)
+  end
+end
+vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TextChanged" }, {
+  group = typing_group,
+  callback = function(args)
+    if args.event == "TextChanged" then
+      -- Not in the one-key normal mode of `<C-o>` (`X<C-o>l` in one chunk): the text typed
+      -- before it must not be taken for a quiet edit.
+      if vim.fn.mode(1) == "n" then
+        note_tick(args.buf)
+      end
+    else
+      note_tick(vim.api.nvim_get_current_buf())
+    end
+  end,
+})
+vim.api.nvim_create_autocmd("BufWipeout", {
+  group = typing_group,
+  callback = function(args)
+    ticks[args.buf] = nil
+  end,
+})
+
+--- The typing state kept for a buffer: whether typing is under way, and the last quiet changedtick.
+function M.typing_state(bufnr)
+  return { editing[bufnr], ticks[bufnr] }
+end
+
+--- The session of the current buffer, when it is its proofreading buffer.
+local function typing_session()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local session = vim.b[bufnr].hljod_audio_key and M.get_session_for_buffer(bufnr) or nil
+  if session and session.bufnr == bufnr then
+    return session, bufnr
+  end
+  return nil, bufnr
+end
+
+vim.api.nvim_create_autocmd("ModeChanged", {
+  group = typing_group,
+  callback = function()
+    local session, bufnr = typing_session()
+    local old, new = vim.v.event.old_mode, vim.v.event.new_mode
+    if new == "n" then
+      -- Insert or replace mode ends with the text already changed and no typing known (carried
+      -- in, and the text and <Esc> were in the typeahead, so no TextChangedI came): that was
+      -- typing.
+      if
+        session
+        and follow.typing(old)
+        and not editing[bufnr]
+        and session.follow_cursor
+        and ticks[bufnr] ~= vim.api.nvim_buf_get_changedtick(bufnr)
+      then
+        set_follow(session, bufnr, false)
+      end
+      note_tick(bufnr)
+    end
+    if not session then
+      return
+    end
+    -- `:startreplace` and `:startgreplace` go "n>niR", "niR>R": the first step is the entry.
+    local into_ni = old == "n" and new:match("^ni")
+    if follow.typing(new) or into_ni then
+      -- Coming back from `<C-o>` or a completion mode of insert or replace mode is not an entry
+      -- even when no typing is known (insert mode carried in): the first text is.
+      local returning = not into_ni and (old:match("^[iR]") or old:match("^ni") or old:match("^c"))
+      if not editing[bufnr] and session.follow_cursor and not returning then
+        set_follow(session, bufnr, false)
+      end
+      if not returning or editing[bufnr] then
+        editing[bufnr] = true
+      end
+    elseif new == "n" and editing[bufnr] then
+      -- Normal mode ends the typing, whichever mode it was left from (`<C-o>:stopinsert<CR>` too),
+      -- except on the way through of a snippet's jump or a speaker line.
+      local passing = old:match("^[sS\19]") or require("hljod.speaker").active(bufnr) or vim.snippet.active()
+      if passing then
+        vim.schedule(function()
+          if vim.api.nvim_get_current_buf() == bufnr and not follow.editing(vim.fn.mode(1)) then
+            editing[bufnr] = nil
+          end
+        end)
+      else
+        editing[bufnr] = nil
+      end
+    end
+  end,
+})
+
+-- Text changed in insert or replace mode (a typed character, <BS>, <CR>, a paste, a completion)
+-- in a buffer where no typing is known: the mode came in without a mode change. A change made
+-- earlier is not that (see `ticks`).
+vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
+  group = typing_group,
+  callback = function()
+    local session, bufnr = typing_session()
+    -- A tick that is the one last seen quiet is Neovim reporting an earlier change.
+    if session and not editing[bufnr] and ticks[bufnr] ~= vim.api.nvim_buf_get_changedtick(bufnr) then
+      editing[bufnr] = true
+      if session.follow_cursor then
+        set_follow(session, bufnr, false)
+      end
+    end
+  end,
+})
 
 -- A span still open when the editor quits is written before exit.
 vim.api.nvim_create_autocmd("VimLeavePre", {

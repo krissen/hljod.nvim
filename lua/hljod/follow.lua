@@ -3,9 +3,39 @@
 -- follow toggle is on and loop mode is off (design points c and d).
 local config = require("hljod.config")
 local parser = require("hljod.parser")
-local speaker = require("hljod.speaker")
 
 local M = {}
+
+--- Insert, replace or select mode is on, or the one-key normal mode of `<C-o>` from them
+--- (`mode(1)` "niI", "niR", "niV").
+function M.editing(mode)
+  return mode:match("^[iRsS\19]") ~= nil or mode:match("^ni") ~= nil
+end
+
+--- Follow moves the cursor only when `mode(1)` is exactly "n": plain normal mode, a count or a
+--- half-typed mapping included. Every other mode holds it, and the cursor goes to the heard line
+--- by the first position event after the mode is left (`session.cursor_pending`). Why each:
+---   i ic ix R Rv niI niR niV s S CTRL-S   text is being typed or a field is selected: it would
+---                                         land on another line (the point of #38)
+---   v V CTRL-V vs Vs CTRL-Vs              moving the cursor extends the selection, and the keys
+---                                         that act on a visual range read it from the cursor
+---   no nov noV noCTRL-V                   the motion of an operator would start from the other
+---                                         line (`d` then `w`)
+---   c cv                                  `:`, `/` and `?`: `.`, `+3` and the start of a search
+---                                         mean the cursor line when Enter is pressed
+---   r rm r?                               a prompt waits for a key; the keys that answer it are
+---                                         not follow's to move under
+---   t nt                                  a terminal buffer (never a proofreading buffer)
+--- Unknown modes hold: moving the cursor under a mode nobody has thought about is the risk.
+function M.moves_in(mode)
+  return mode == "n"
+end
+
+--- The mode types text: insert or replace (select mode is a snippet's field or a selection
+--- the user made, and is reached from insert mode or on purpose).
+function M.typing(mode)
+  return mode:match("^[iR]") ~= nil
+end
 
 local namespace_id = nil
 function M.namespace()
@@ -159,7 +189,7 @@ function M.on_time_pos(session, opts)
     lnum = nil
   end
   local changed = lnum ~= session.current_lnum
-  if not changed and not session.marks_dirty then
+  if not changed and not session.marks_dirty and not session.cursor_pending then
     return false
   end
   session.current_lnum = lnum
@@ -193,20 +223,21 @@ function M.on_time_pos(session, opts)
       hl_group = config.current.hl_group,
     })
   end
-  -- A speaker line being written (snippet active) keeps the cursor: following would take it out
-  -- of the snippet's field.
-  local writing = speaker.active(bufnr)
-  if
-    session.follow_cursor
-    and not session.loop_on
-    and not writing
-    and lnum
-    and not (opts and opts.move_cursor == false)
-  then
-    M.set_cursor(bufnr, lnum, nil, true)
-    for _, win in ipairs(windows_for_buffer(bufnr)) do
-      scroll_if_offscreen(win, lnum)
+  local wants_move = session.follow_cursor and not session.loop_on and lnum and not (opts and opts.move_cursor == false)
+  if wants_move then
+    -- A mode that holds the cursor (see moves_in) in this buffer: the move waits for the first
+    -- event after it is left, even if the heard line has not changed since.
+    if vim.api.nvim_get_current_buf() == bufnr and not M.moves_in(vim.fn.mode(1)) then
+      session.cursor_pending = true
+    else
+      session.cursor_pending = false
+      M.set_cursor(bufnr, lnum, nil, true)
+      for _, win in ipairs(windows_for_buffer(bufnr)) do
+        scroll_if_offscreen(win, lnum)
+      end
     end
+  elseif not (opts and opts.move_cursor == false) then
+    session.cursor_pending = false
   end
   return true
 end
@@ -221,6 +252,7 @@ function M.clear_session(session)
   end
   session.current_lnum = nil
   session.marks_dirty = false
+  session.cursor_pending = false
 end
 
 -- Waveform redraw is driven from the same observer hook by player.lua,
