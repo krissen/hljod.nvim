@@ -1,6 +1,6 @@
 -- Times the save warnings (proof_rules.save_problems) on long synthetic files, so
 -- a slow rule shows up before it makes saving feel slow.
--- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-proof-rules.lua [segments=3000] [max_seconds] [vocabulary] [work_limit] [repeats=1]
+-- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-proof-rules.lua [segments=3000] [max_seconds] [vocabulary] [work_limit] [repeats=1] [replies=1000]
 -- Prints one line per vocabulary and scenario: lines, CPU seconds, problems, the rows of the file
 -- (those with more than one line or merged segment are judged, or left out when the save's
 -- limit of counted work is spent) and the counted work in millions of units. With max_seconds
@@ -48,6 +48,7 @@ local limit = tonumber(arg[2])
 local only = arg[3] ~= "" and arg[3] or nil
 rules.work_limit = tonumber(arg[4]) or rules.work_limit
 local repeats = tonumber(arg[5]) or 1
+local REPLIES = tonumber(arg[6]) or 1000
 
 local function bench_words()
   local vocab = {}
@@ -236,6 +237,7 @@ local names = {
   "one row of 200, 10% changed",
   "one speaker, row of 300",
   "one speaker, noted part, 40",
+  "equal replies at one place",
 }
 
 -- The segments of the long row that the scenarios above put among rows of two.
@@ -343,6 +345,26 @@ local function build(draw)
       },
     },
   }
+  -- REPLIES equal untimed replies after the first segment, all in corrections.json and one of
+  -- them with a note, of two speakers in turn: every one of them meets every other at the stage
+  -- that places the notes.
+  do
+    local lines = scenarios["equal replies at one place"]
+    local inserts = {}
+    local after = string.format("%02d:%02d", math.floor(segs[1].start / 60), math.floor(segs[1].start % 60))
+    for i = 1, count do
+      -- The first line gets a word more, so that the file is no longer the old text and the
+      -- notes have to be placed.
+      lines[#lines + 1] = line(i, true) .. (i == 1 and " ändrad" or "")
+      if i == 1 then
+        for reply = 1, REPLIES do
+          lines[#lines + 1] = "SPEAKER_0" .. (reply % 2 + 1) .. ": Mm jo."
+          inserts[reply] = { after = after, untimed = true, text = "Mm jo.", note = reply == 1 and "bench" or nil }
+        end
+      end
+    end
+    corrections_of["equal replies at one place"] = { insert = inserts }
+  end
   for i = 1, count do
     scenarios.clean[i] = line(i, true)
     scenarios["relabel every other line"][i] = line(i, true, i % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
@@ -372,7 +394,7 @@ for _, vocabulary in ipairs(VOCABULARIES) do
       local run = rules.last_run or { rows = 0, skipped = 0, work = 0 }
       print(
         string.format(
-          "%-8s %-26s %5d lines %7.3f s %5d problems  rows %4d, not judged %4d, work %5.1f M",
+          "%-8s %-26s %5d lines %7.3f s %5d problems  rows %4d, not judged %4d, work %7.3f M",
           vocabulary.name,
           name,
           #lines,
