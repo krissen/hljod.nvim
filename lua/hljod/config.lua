@@ -36,6 +36,8 @@ M.defaults = {
   speed_min = 0.1,
   speed_max = 4.0,
   diff_overlay = true,
+  hljod_command = nil,
+  hljod_timeout = 60,
   notify = true,
   save_warnings = "diagnostics",
   marks_display = true,
@@ -174,6 +176,19 @@ local function validate(config)
   end
   if type(config.proof_suffix) ~= "string" or config.proof_suffix == "" then
     fail("proof_suffix must be a non-empty string")
+  end
+  if config.hljod_command ~= nil then
+    local command = config.hljod_command
+    local ok = type(command) == "table" and #command > 0 and vim.islist(command)
+    for _, argument in ipairs(ok and command or {}) do
+      ok = ok and type(argument) == "string" and argument ~= ""
+    end
+    if not ok then
+      fail('hljod_command must be a list of arguments, such as { "python3", "/path/to/transcript2pandoc.py" }')
+    end
+  end
+  if type(config.hljod_timeout) ~= "number" or config.hljod_timeout <= 0 then
+    fail("hljod_timeout must be a positive number of seconds")
   end
   if type(config.marks) ~= "table" then
     fail("marks must be a table of keys, each a table or false")
