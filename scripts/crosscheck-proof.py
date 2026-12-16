@@ -152,12 +152,14 @@ def classify(text):
 # of its own (krissen/hljod#50): known_difference then fails, and the rule is to be compared like
 # the others. The pattern says the same as DAMAGED_LABELS in proof_rules.lua, in other words.
 DAMAGED_LABEL = re.compile(
-    r"(?i:speaker)_|[A-Za-z]*_[OolI]*[0-9][OolI0-9]*\s*:|SPEAKER(?:[\s-]*[OolI]*[0-9][OolI0-9]*)?\s*:"
+    r"(?i:speaker)_[^\s:]*\s*:?|[A-Za-z]*_[OolI]*[0-9][OolI0-9]*\s*:|SPEAKER(?:[\s-]*[OolI]*[0-9][OolI0-9]*)?\s*:"
 )
 
 
-def damaged_lines(t2p, proof_text, known):
-    """(lines whose text begins with a damaged label, problems) as hljod reads the file."""
+def damaged_lines(t2p, proof_text, known, heard):
+    """(lines whose text begins with a damaged label, problems) as hljod reads the file. `heard`:
+    the texts of the transcript; what the machine wrote on a timestamped line is no damage."""
+    by_machine = {m[0].rstrip() for m in map(DAMAGED_LABEL.match, heard) if m}
     lines = [t2p._normalize_proof_line(line) for line in proof_text.split("\n")]
     segments, problems = t2p._scan_proof_lines(lines, known)
     stamped = set()
@@ -173,7 +175,10 @@ def damaged_lines(t2p, proof_text, known):
             explicit = timed and re.match(r":\s", timed[1])
             named = re.match(r"(.*?)\s*:(?:\s|$)", part["text"])
             # A name that a timestamped line has is a speaker to hljod.nvim's reader.
-            if DAMAGED_LABEL.match(part["text"]) and not explicit and not (named and named[1] in stamped):
+            begins = DAMAGED_LABEL.match(part["text"])
+            if timed and begins and begins[0].rstrip() in by_machine:
+                continue
+            if begins and not explicit and not (named and named[1] in stamped):
                 out.add(part["lnum"])
     return out, problems
 
@@ -184,7 +189,8 @@ def known_difference(t2p, json_path, proof_text, corrections, plugin):
     with a damaged label, and hljod must not refuse those lines itself."""
     known = {seg["speaker"] for seg in t2p.load_segments_from_json(str(json_path))}
     known |= set((corrections or {}).get("speakers") or {})
-    want, problems = damaged_lines(t2p, proof_text, known)
+    heard = [seg["text"].strip() for seg in t2p.load_segments_from_json(str(json_path))]
+    want, problems = damaged_lines(t2p, proof_text, known, heard)
     got = {p["lnum"] for p in plugin if p["rule"] == "damaged_label"}
     why = [f"damaged_label: hljod.nvim {sorted(got)}, expected {sorted(want)}"] if got != want else []
     refused = {int(n) for problem in problems for n in re.findall(r"rad (\d+):", problem)}
@@ -1161,6 +1167,10 @@ def damaged_label_cases():
     case("no space after the colon, after a timestamp", ["[00:00.00] SPEAKER_00:Det var bra.", last], two, {"damaged_label"})
     case("after a label that is right", ["[00:00.00] SPEAKER_00: SPEAKER_: Det var bra.", last], two, {"damaged_label"})
     case("the label of a timestamped line", ["[00:00.00] SPEAKR_01: Det var bra.", "SPEAKR_01: Ja precis.", last], two, {"unknown_label"})
+    said = machine((0.0, "SPEAKER_01: ja"), (5.0, "Ja."))
+    case("written by the machine", ["[00:00.00] SPEAKER_00: SPEAKER_01: ja", last], said)
+    case("written by the machine, and again on a line", ["[00:00.00] SPEAKER_00: SPEAKER_01: ja", "SPEAKER_01:Nej", last], said, {"damaged_label"})
+    case("another one than the machine's", ["[00:00.00] SPEAKER_00: SPEAKER_O1: ja", last], said, {"damaged_label"})
     # What else is wrong is still found, and hljod's other checks still run.
     case("and a deleted line", [first, "SPEAKER_: Mm."], two, {"damaged_label", "merged_segment_without_words"})
     case("and two asterisks on the line: one problem", [first, "SPEAKER_: **Mm**", last], two, {"strong_emphasis"})
