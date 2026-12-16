@@ -3,6 +3,7 @@ local annotate = require("hljod.annotate")
 local config = require("hljod.config")
 local diagnostics = require("hljod.diagnostics")
 local keys = require("hljod.keys")
+local mark_display = require("hljod.mark_display")
 local marks = require("hljod.marks")
 local player = require("hljod.player")
 local help = require("hljod.help")
@@ -298,7 +299,8 @@ local function attach_buffer(bufnr, audio_override, explicit)
   marks.attach(bufnr)
   annotate.on_attach(bufnr)
   local group = vim.api.nvim_create_augroup("HljodBuffer" .. bufnr, { clear = true })
-  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, {
+  mark_display.refresh(session, bufnr)
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "TextChangedP", "BufWritePost" }, {
     group = group,
     buffer = bufnr,
     callback = function(args)
@@ -313,6 +315,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
           subs.refresh_labels(current, bufnr)
         end
         player.rebuild_table(current, bufnr)
+        mark_display.refresh(current, bufnr)
       end
     end,
   })
@@ -331,6 +334,8 @@ local function attach_buffer(bufnr, audio_override, explicit)
     callback = function()
       local current = player.get_session_for_buffer(bufnr)
       if current then
+        player.refresh_table(current, bufnr)
+        mark_display.refresh(current, bufnr)
         subs.check_soon(current, bufnr)
       end
     end,
@@ -349,6 +354,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
         local _, changed = subs.refresh_labels(current, bufnr)
         if changed then
           player.rebuild_table(current, bufnr)
+          mark_display.refresh(current, bufnr)
         end
       end
     end,

@@ -292,35 +292,11 @@ function M.plan_reply(lines, lnum, ctx)
   }
 end
 
---- The words of the reply that part number `part` of a segment belongs to, as the reader joins them
---- before it looks for marks (the lines of one speaker that follow each other), and how many of them
---- are on the lines before that part.
-local function words_of_reply(lines, parts, part)
-  local first, last = part, part
-  while first > 1 and parts[first - 1].speaker == parts[part].speaker do
-    first = first - 1
-  end
-  while last < #parts and parts[last + 1].speaker == parts[part].speaker do
-    last = last + 1
-  end
-  local words, before = {}, 0
-  for number = first, last do
-    if number == part then
-      before = #words
-    end
-    local line = lines[parts[number].lnum]
-    for _, span in ipairs(parser.word_spans(line, parts[number].text_col0 + 1)) do
-      words[#words + 1] = line:sub(span[1], span[2])
-    end
-  end
-  return words, before
-end
-
 --- Whether a cut before word `number` is inside one of `marks` (proof_rules.marks_in): the mark
 --- begins before the cut and ends after it.
 local function cuts_a_mark(marks, number)
   for _, mark in ipairs(marks) do
-    if mark[1] < number and number <= mark[2] then
+    if mark.first < number and number <= mark.last then
       return true
     end
   end
@@ -366,8 +342,12 @@ local function split_point(lines, lnum, col0, ctx)
   if not target then
     return { reason = "nothing follows the cursor on this line" }
   end
-  local said, before = words_of_reply(lines, parts, part)
-  local marks = proof_rules.marks_in(said)
+  local reply = parser.reply_words(lines, parts, part)
+  local before = 0 -- the words of the reply on the lines above
+  while reply.places[before + 1].lnum ~= lnum do
+    before = before + 1
+  end
+  local marks = proof_rules.marks_in(reply.words)
   while target > 1 and cuts_a_mark(marks, before + target) do
     target = target - 1
   end
