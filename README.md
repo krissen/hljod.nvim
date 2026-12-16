@@ -201,7 +201,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `loop_back_seconds` | `20` | N: seconds back when loop mode engages |
 | `loop_seconds` | `30` | M: loop span length |
 | `loop_shift_seconds` | `nil` (= M) | step for shifting the span |
-| `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime); entering insert or replace mode turns it off, and the follow key turns it on again |
+| `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime); entering insert or replace mode turns it off, and the follow key turns it on again; the cursor is not moved in visual, operator-pending or command-line mode either, and goes to the heard line when that mode is left |
 | `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
 | `seek_back_seconds` / `seek_forward_seconds` | `3` / `3` | length of the exact seek keys, backwards and forwards separately |
 | `speed_presets` | `{ 70, 100, 140 }` | percent set by the three preset keys (`speed_70`, `speed_100`, `speed_140`) |
