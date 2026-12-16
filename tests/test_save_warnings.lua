@@ -1031,6 +1031,106 @@ T["notes on parts are carried, and a lost one is refused"] = function()
   expect.equality(all_problems({ HEJ, "SPEAKER_01: Vad sa du?", OKEJ }, PARTS_DATA, part_note), {})
 end
 
+T["the cost of a changed word is hljod's, and the bounds that spare the comparison change nothing"] = function()
+  -- Values from hljod's _word_change_cost (scripts/crosscheck-proof.py --costs compares 60000 pairs).
+  local pairs_of_words = {
+    { "hej", "hejsan", 60 },
+    { "tack", "tak", 49 },
+    { "åsa", "asa", 60 },
+    { "straße", "strasse", 54 },
+    { "ja", "nej", 100 },
+    { "alla", "olla", 55 },
+    { "sa", "så", 70 },
+    { "aaaa", "aaab", 55 },
+    { "abcd", "dcba", 100 },
+    { "läromedel", "läromedlet", 49 },
+    { "x_y", "xy", 52 },
+    { "ab", "ba", 70 },
+    { "och", "att", 100 },
+    { "miljoner", "miljon", 49 },
+  }
+  for _, case in ipairs(pairs_of_words) do
+    expect.equality(proof_rules.word_change_cost(case[1], case[2]), case[3])
+    expect.equality(proof_rules.word_change_cost_unbounded(case[1], case[2]), case[3])
+  end
+  expect.equality(proof_rules.word_change_cost("hej", "hej"), 0)
+  -- With and without the bounds on many pairs: small alphabets (alike by chance), a changed,
+  -- added, dropped or swapped letter, repeated letters, and letters outside the mask (a to z, å, ä, ö).
+  math.randomseed(11)
+  local alphabets = { "ab", "abc", "aeinrst", "abcdefghijklmnopqrstuvwxyz", "aeiouåäöstrnl", "aåbß1-é" }
+  local function chars_of(word)
+    return vim.fn.split(word, "\\zs")
+  end
+  local differ = 0
+  for _ = 1, 20000 do
+    local letters = chars_of(alphabets[math.random(#alphabets)])
+    local function word(low, high)
+      local out = {}
+      for k = 1, math.random(low, high) do
+        out[k] = letters[math.random(#letters)]
+      end
+      return out
+    end
+    local old = word(1, 12)
+    local new = vim.deepcopy(old)
+    local kind = math.random(6)
+    if kind == 1 then
+      new = word(1, 12)
+    elseif kind == 2 then
+      new[math.random(#new)] = letters[math.random(#letters)]
+    elseif kind == 3 then
+      table.insert(new, math.random(#new + 1), letters[math.random(#letters)])
+    elseif kind == 4 and #new > 1 then
+      table.remove(new, math.random(#new))
+    elseif kind == 5 and #new > 1 then
+      local at = math.random(#new - 1)
+      new[at], new[at + 1] = new[at + 1], new[at]
+    else
+      vim.list_extend(new, new)
+    end
+    local a, b = table.concat(old), table.concat(new)
+    if proof_rules.word_change_cost(a, b) ~= proof_rules.word_change_cost_unbounded(a, b) then
+      differ = differ + 1
+    end
+  end
+  expect.equality(differ, 0)
+end
+
+T["a save that needs more than its limit of counted work leaves the rows out, the same every time"] = function()
+  -- One row of many words joined by removed timestamps, with the labels kept: the alignment
+  -- of it is beyond the limit, so the row is not judged (and a problem in it is not warned about).
+  local segments, lines = {}, {}
+  for index = 1, 700 do
+    local words = {}
+    for word = 1, 10 do
+      words[word] = "w" .. index .. "x" .. word
+    end
+    local text = table.concat(words, " ") .. "."
+    segments[index] = machine_seg(index * 5, text)
+    local shown = index == 2 and "helt annat" or text
+    local label = index % 2 == 0 and "SPEAKER_01: " or "SPEAKER_00: "
+    lines[index] = index == 1 and ("[00:05.00] SPEAKER_00: " .. shown) or (label .. shown)
+  end
+  local machine_data = proof_rules.machine_segments({ segments = segments })
+  local first = proof_rules.save_problems(lines, { segments = machine_data })
+  expect.equality(#first, 0)
+  expect.equality(proof_rules.last_run.skipped, 1)
+  local again = proof_rules.save_problems(lines, { segments = machine_data })
+  expect.equality(again, first)
+  expect.equality(proof_rules.last_run.work, 0)
+  -- A limit of work that is spent in the middle of a row gives the same: nothing is said of it.
+  local saved = proof_rules.work_limit
+  proof_rules.work_limit = 100000
+  local few = {}
+  for index = 1, 12 do
+    few[index] = lines[index]
+  end
+  local small = proof_rules.save_problems(few, { segments = machine_data })
+  proof_rules.work_limit = saved
+  expect.equality(#small, 0)
+  expect.equality(proof_rules.last_run.skipped, 1)
+end
+
 T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",

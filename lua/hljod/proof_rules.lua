@@ -2,6 +2,7 @@
 -- Kept apart from parser.lua because it changes in step with hljod, not with the
 -- proofreading-line grammar. Pure: callers decode the JSON and read the files.
 local parser = require("hljod.parser")
+local bit = require("bit")
 
 local M = {}
 
@@ -701,19 +702,78 @@ local ALIGN_ALIKE = 60
 local ALIGN_SENTENCE = 10
 local ALIGN_MISSED = 5
 
-local word_chars_cache, change_cost_cache = {}, {}
+-- The work of one save is counted, not timed, so that the same file always gives the same
+-- warnings: a unit is about the cost of one cell of the alignment table (a word of the machine
+-- text against a word of the file), and a pair of words that meets for the first time costs more
+-- the more of the comparison it takes (see word_change_cost). When the units of a save are
+-- spent, the row that is being judged is left out, and so are the rows after it that need more
+-- than what is left (see docs/design.md, Speed).
+M.work_limit = 32000000
+local work_left = M.work_limit
+local OVER_LIMIT = {}
 
---- The code points of a word, as strings: difflib compares the characters of a str.
-local function word_chars(word)
-  local chars = word_chars_cache[word]
-  if not chars then
-    chars = {}
+local function spend(units)
+  work_left = work_left - units
+  if work_left < 0 then
+    error(OVER_LIMIT, 0)
+  end
+end
+
+local char_info_cache, change_cost_cache = {}, {}
+
+-- The number of set bits of a number below 65536, for the character masks below.
+local bits_set = { [0] = 0 }
+for number = 1, 65535 do
+  bits_set[number] = bits_set[math.floor(number / 2)] + number % 2
+end
+
+-- The bit of a letter in a word's mask: a to z, then å, ä and ö (what a casefolded Swedish word
+-- is made of). Any other character has none, and a word with one has no mask.
+local LETTER_BITS = { ["å"] = 26, ["ä"] = 27, ["ö"] = 28 }
+for code = 97, 122 do
+  LETTER_BITS[string.char(code)] = code - 97
+end
+
+--- What the comparison of a word needs, once per word and save: its code points (difflib compares
+--- the characters of a str), their number, and each different one with how often it occurs, as
+--- difflib's quick_ratio counts them.
+local function char_info(word)
+  local info = char_info_cache[word]
+  if not info then
+    local chars, uniq, counts, of = {}, {}, {}, {}
     for char in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
       chars[#chars + 1] = char
+      local seen = of[char]
+      if seen then
+        counts[seen] = counts[seen] + 1
+      else
+        uniq[#uniq + 1] = char
+        counts[#uniq] = 1
+        of[char] = #uniq
+      end
     end
-    word_chars_cache[word] = chars
+    -- The different characters as bits (an upper and a lower half, for the table of set bits),
+    -- and the most often one of them occurs; no mask for a word with another character.
+    local low, high, most = 0, 0, 0
+    for _, char in ipairs(uniq) do
+      local at = LETTER_BITS[char]
+      if at == nil then
+        low, high = nil, nil
+        break
+      end
+      if at < 16 then
+        low = low + 2 ^ at
+      else
+        high = high + 2 ^ (at - 16)
+      end
+    end
+    for _, count in ipairs(counts) do
+      most = math.max(most, count)
+    end
+    info = { n = #chars, chars = chars, uniq = uniq, counts = counts, of = of, low = low, high = high, most = most }
+    char_info_cache[word] = info
   end
-  return chars
+  return info
 end
 
 --- The characters difflib.SequenceMatcher(autojunk=False) matches in two short words: the sum
@@ -758,19 +818,75 @@ end
 --- hljod: _word_change_cost. The cost of `old` having become `new` (both _bare_words):
 --- ALIGN_WORD less 60 times difflib's ratio when that is 0.5 or more (Python's round()).
 --- The costs of one `new` word are kept in one table, by `old`.
+---
+--- Only a ratio of 0.5 or more counts, and two upper bounds of the ratio rule most pairs out
+--- without the comparison, with the same result: ratio() <= quick_ratio() <= real_quick_ratio()
+--- as in difflib, so a pair whose bound is below 0.5 costs ALIGN_WORD exactly as one whose ratio
+--- is. The first bound is the lengths (2 * min / (la + lb)), the second the characters the two
+--- words share, each as often as both have it. The counted work is the bound that was
+--- evaluated; the comparison itself costs about the product of the lengths.
 local function word_change_cost(known, old, new)
   local cost = ALIGN_WORD
-  local a, b = word_chars(old), word_chars(new)
-  local length = #a + #b
-  -- ratio() <= real_quick_ratio(): two words of very different lengths cannot be alike.
-  if length > 0 and 2.0 * math.min(#a, #b) / length >= 0.5 then
-    local ratio = 2.0 * matched_chars(a, b) / length
-    if ratio >= 0.5 then
-      cost = ALIGN_WORD - py_round(ALIGN_ALIKE * ratio)
+  local a, b = char_info(old), char_info(new)
+  local length = a.n + b.n
+  local pass = false
+  spend(3)
+  if length > 0 and 4 * math.min(a.n, b.n) >= length then
+    -- The characters the words share, as letters in a mask: each shared letter counts at most
+    -- as often as the commonest letter of either word.
+    pass = true
+    if a.low and b.low then
+      local mask_low, mask_high = bit.band(a.low, b.low), bit.band(a.high, b.high)
+      pass = 4 * (bits_set[mask_low] + bits_set[mask_high]) * math.min(a.most, b.most) >= length
+    end
+    local small, other = a, b
+    if #a.uniq > #b.uniq then
+      small, other = b, a
+    end
+    local shared = 0
+    if pass then
+      spend(6)
+      local of, counts = other.of, other.counts
+      for index, char in ipairs(small.uniq) do
+        local at = of[char]
+        if at then
+          shared = shared + math.min(counts[at], small.counts[index])
+        end
+      end
+    end
+    if pass and 4 * shared >= length then
+      spend(45 + a.n * b.n)
+      local ratio = 2.0 * matched_chars(a.chars, b.chars) / length
+      if ratio >= 0.5 then
+        cost = ALIGN_WORD - py_round(ALIGN_ALIKE * ratio)
+      end
     end
   end
   known[old] = cost
   return cost
+end
+
+--- The cost of `old` having become `new` as the alignment counts it (hljod: _word_change_cost),
+--- for the tests and scripts/crosscheck-proof.py --costs. Not counted against the work limit.
+function M.word_change_cost(old, new)
+  if old == new then
+    return 0
+  end
+  local saved = work_left
+  work_left = math.huge
+  local cost = word_change_cost({}, old, new)
+  work_left = saved
+  return cost
+end
+
+--- The same without the bounds: always the whole comparison. What the bounds must equal.
+function M.word_change_cost_unbounded(old, new)
+  if old == new then
+    return 0
+  end
+  local a, b = char_info(old), char_info(new)
+  local ratio = 2.0 * matched_chars(a.chars, b.chars) / (a.n + b.n)
+  return ratio >= 0.5 and ALIGN_WORD - py_round(ALIGN_ALIKE * ratio) or ALIGN_WORD
 end
 
 --- hljod: _align_step. One speaker's words `new` against a stretch of the machine's words
@@ -889,13 +1005,6 @@ local function align_ranges(base_text, runs)
   end
   return ranges
 end
-
---- The cost of the alignment and the word diffs of one row, in cells: the machine's words times
---- the words of the file's row. A row over ROW_CELLS is not judged, and neither is a row that
---- would take the rows of the save past FILE_CELLS (see docs/design.md, Speed).
-local ROW_CELLS = 4000000
-local FILE_CELLS = 20000000
-local cells_left = FILE_CELLS
 
 -- ---------------------------------------------------------------------------
 -- Keys and notes of the existing corrections.json
@@ -1741,7 +1850,7 @@ end
 
 --- The row of a matched line: the machine segments it covers, the speaker runs of the file (cut
 --- into the runs that have machine words and the replies after them, _align_runs) and the text.
---- Nil when the row is too long to judge in time (see ROW_CELLS and FILE_CELLS).
+--- Nil when the row is too much work to judge in time (see work_limit).
 local function prepare_row(proof, seg, merged)
   local speaker = proof.parts[1].speaker ~= "" and proof.parts[1].speaker or seg.speaker
   local group = { seg }
@@ -1755,16 +1864,23 @@ local function prepare_row(proof, seg, merged)
   for _, run in ipairs(all_runs) do
     row_words = row_words + #py_split(run.text)
   end
-  if #all_runs > 1 or #group > 1 then
-    local cells = base_words * row_words
-    if cells > ROW_CELLS or cells > cells_left then
-      return nil
-    end
-    cells_left = cells_left - cells
-  end
   local ranges, heard = {}, #all_runs
+  if (#all_runs > 1 or #group > 1) and base_words * row_words > work_left then
+    return nil
+  end
+  if #all_runs > 1 or #group > 1 then
+    -- The alignment table and the word diff of the row: a cell each.
+    work_left = work_left - base_words * row_words
+  end
   if base_words > 0 then
-    ranges = align_ranges(base, all_runs)
+    local ok, aligned = pcall(align_ranges, base, all_runs)
+    if not ok then
+      if aligned == OVER_LIMIT then
+        return nil
+      end
+      error(aligned, 0)
+    end
+    ranges = aligned
     local last = 0
     for index, range in ipairs(ranges) do
       if range[1] < range[2] then
@@ -1820,12 +1936,13 @@ function M.save_problems(lines, ctx)
   for key in pairs(key_cache) do
     key_cache[key] = nil
   end
-  for _, cache in ipairs({ bare_cache, word_chars_cache, change_cost_cache }) do
+  for _, cache in ipairs({ bare_cache, char_info_cache, change_cost_cache }) do
     for key in pairs(cache) do
       cache[key] = nil
     end
   end
-  cells_left = FILE_CELLS
+  work_left = M.work_limit
+  M.last_run = { rows = 0, skipped = 0, work = 0 }
   local machine = ctx.segments
   local corrections = type(ctx.corrections) == "table" and ctx.corrections or nil
   local found = {}
@@ -1961,8 +2078,10 @@ function M.save_problems(lines, ctx)
       -- The segment of a line that could not be read is not judged either.
       if not proof.broken then
         local row = prepare_row(proof, seg, triple.merged)
+        M.last_run.rows = M.last_run.rows + 1
         if not row then
-          -- Too long to judge in time (see ROW_CELLS and FILE_CELLS).
+          M.last_run.skipped = M.last_run.skipped + 1
+          -- Too much work to judge in time (see work_limit).
           judged_all = false
         else
           local missing = deleted_members(row)
@@ -2073,6 +2192,7 @@ function M.save_problems(lines, ctx)
     end
   end
 
+  M.last_run.work = M.work_limit - work_left
   table.sort(found, function(a, b)
     if (a.lnum or 0) ~= (b.lnum or 0) then
       return (a.lnum or 0) < (b.lnum or 0)
