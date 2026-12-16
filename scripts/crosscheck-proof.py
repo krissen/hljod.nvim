@@ -37,11 +37,12 @@ Usage:
       and _unmarked_word and proof_rules.read_marks and unmarked_word, and N random rows
       through _align_runs and _deleted_members and proof_rules.row_reading
   --fuzz N --baseline DIR2 also compares with the hljod.nvim checkout in DIR2 and lists
-      every file without marks (--without pauses: without pauses) that the two judge differently
-  --checkout DIR2 judges the hljod.nvim checkout in DIR2 instead of this one, with the built-in
-      cases or --fuzz of this script (what does a new case find in an older version?)
+      every file without marks (--without pauses or brackets: without those) that the two judge differently
+  --checkout DIR2 judges the Lua of the hljod.nvim checkout in DIR2 instead of this one, in every
+      mode, with the cases and the harness scripts of this one (what does a new case find in an
+      older version?). What DIR2 is too old to be asked is printed as SKIPPED and not compared
 
-DIR is a hljod checkout, krissen/hljod@6d338d3 or later (it holds transcript2pandoc.py;
+DIR is a hljod checkout, krissen/hljod@50379e9 or later (it holds transcript2pandoc.py;
 reading it is enough, nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
 hljod.nvim does not check (see docs/design.md) are reported as "not checked"
 and do not fail the run.
@@ -51,6 +52,7 @@ import argparse
 import collections
 import itertools
 import json
+import os
 import random
 import re
 import subprocess
@@ -123,7 +125,7 @@ LATE = {
 # What hljod.nvim does not decide: an edit hljod refuses with a text no rule matches.
 UNCHECKED = {"not checked"}
 # The hljod version the rules are mirrored from; an older one writes no pauses.
-HLJOD_VERSION = "krissen/hljod@6d338d3"
+HLJOD_VERSION = "krissen/hljod@50379e9"
 NOTES_PREFIX = "noter i den befintliga korrigeringsfilen kan inte föras över: "
 NOTES_SUFFIX = " (ta bort dem ur filen eller återställ texten de hör till)"
 
@@ -193,31 +195,68 @@ def agreement(hljod, plugin):
     return why
 
 
-def nvim_verdicts(manifest, root):
-    """hljod.nvim's save problems per case name, via nvim --headless; `root` is the checkout."""
+def run_lua(script, checkout, *args, timeout=120):
+    """(stdout, what the checkout lacks) of this checkout's `script`, run with the Lua modules of
+    `checkout` (see scripts/harness.lua). stdout is None when that Lua is too old for the script."""
+    run = subprocess.run(
+        ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / script), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env={**os.environ, "HLJOD_CHECKOUT": str(Path(checkout).resolve())},
+    )
+    lacks = re.findall(r"^lacks: (\S+)", run.stderr, re.M)
+    if run.returncode == 3 and lacks:
+        return None, lacks
+    if run.returncode != 0:
+        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+    return run.stdout, lacks
+
+
+def skipped(what, checkout, lacks):
+    print(f"SKIPPED      {what}: {checkout} has no {', '.join(lacks)}")
+
+
+def nvim_verdicts(manifest, checkout):
+    """The save problems per case name, of the hljod.nvim in `checkout`."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "manifest.json"
         path.write_text(json.dumps(manifest))
-        script = Path(root) / "scripts" / "proof_verdict.lua"
-        run = subprocess.run(
-            [
-                "nvim",
-                "--headless",
-                "--noplugin",
-                "-u",
-                "NONE",
-                "-l",
-                str(script),
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    return json.loads(run.stdout)
+        out, lacks = run_lua("proof_verdict.lua", checkout, path)
+    if out is None:
+        sys.exit(f"nothing to compare: {checkout} has no {', '.join(lacks)}")
+    return json.loads(out)
+
+
+def nvim_readings(manifest, checkout):
+    """The parts the reader in `checkout` makes of the lines, per case name (see proof_verdict.lua),
+    or None, which is said, when it is too old to be asked."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        out, lacks = run_lua("proof_verdict.lua", checkout, path, "reading")
+    if out is None:
+        skipped("how the lines are read", checkout, lacks)
+        return None
+    return json.loads(out)
+
+
+def misread(t2p, json_path, proof_text, corrections, parts):
+    """The first part that hljod.nvim's reader takes another way than hljod does, as
+    (hljod's, hljod.nvim's), or None. A part is [line number, label, text]. A file with a line that
+    hljod cannot read has no reading to compare; that the same lines are reported is compared."""
+    known = {seg["speaker"] for seg in t2p.load_segments_from_json(str(json_path))}
+    known |= set((corrections or {}).get("speakers") or {})
+    segments, problems = t2p._scan_proof_lines(proof_text.split("\n"), known)
+    if problems:
+        return None
+    # A line without a label has the speaker above it, in both.
+    want = [[part["lnum"], part["speaker"], part["text"].strip()] for seg in segments for part in seg["parts"]]
+    for hljod, plugin in itertools.zip_longest(want, parts):
+        if hljod != plugin:
+            return hljod, plugin
+    return None
 
 
 def plugin_proof_lines(datas):
@@ -230,16 +269,8 @@ def plugin_proof_lines(datas):
             manifest.append({"name": str(number), "json": str(path)})
         path = Path(tmp) / "manifest.json"
         path.write_text(json.dumps(manifest))
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "proof_lines.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    out = json.loads(run.stdout)
+        # Always this checkout's: what --checkout judges must not depend on what it writes.
+        out = json.loads(run_lua("proof_lines.lua", ROOT, path)[0])
     return [out[str(number)] for number in range(len(datas))]
 
 
@@ -1054,6 +1085,99 @@ def mark_cases():
 
 
 # A space of each kind that Python splits a text at and a mark's own pattern may not take.
+# What may stand in brackets: what it is called, the text, whether "[...]" is a comment with it, and
+# whether a line that begins with it in "[...]" is a damaged timestamp.
+BRACKETED = [
+    ("a colon", "syftar på: rektorn", True, False),
+    ("a colon last", "trevande:", True, False),
+    ("a digit first", "2 personer skrattar", True, False),
+    ("a digit first and a colon", "2 personer: ja", True, False),
+    ("a quotation mark first", "“rektorn” är hunden", True, False),
+    ("only digits", "12", False, True),
+    ("only digits and o, O, l, I", "1oO lI", True, True),
+    ("a time with letters for digits", "0o:l1.OO", True, True),
+    ("only o, O, l, I", "oO lI", True, False),
+    ("one letter", "a", True, False),
+    ("a digit and one letter", "1 a", True, True),
+    ("a time first", "12:30 sa rektorn", True, True),
+    ("a label", "enligt SPEAKER_01: rektorn", True, False),
+]
+
+
+def comment_cases():
+    """Cases for "<...>" told from "[...]" (hljod#46): (name, lines, machine json, corrections,
+    expected rules). A matrix of what stands in the brackets, where, and on what kind of line, and
+    the cases of hljod's tests/test_transcription_marks.py that go through --proof."""
+    cases = []
+
+    def case(name, lines, data, expected=()):
+        cases.append((f"comments: {name}", lines, data, None, set(expected)))
+
+    two = machine((0.0, "Jag vet inte."), (5.0, "Ja."))
+    last = "[00:05.00] SPEAKER_00: Ja."
+    forms = {
+        "a timestamp and a label": ["[00:00.00] SPEAKER_00: {}"],
+        "a timestamp and an empty label": ["[00:00.00] : {}"],
+        "a timestamp": ["[00:00.00] {}"],
+        "a label": ["[00:00.00] SPEAKER_00: Jag", "SPEAKER_01: {}"],
+        "no label": ["[00:00.00] SPEAKER_00: Jag", "{}"],
+        "no label, below a label": ["[00:00.00] SPEAKER_00: Jag", "SPEAKER_01: vet", "{}"],
+    }
+    places = {"first": "{} vet inte.", "inside": "Jag {} vet inte.", "last": "Jag vet inte. {}", "alone": "{}"}
+    for what, text, comment, damaged in BRACKETED:
+        for signs in ("[{}]", "<{}>"):
+            bracketed = signs.format(text)
+            for place, words in places.items():
+                body = words.format(bracketed)
+                for form, lines in forms.items():
+                    expected = set()
+                    # Outside a comment the colon ends a label that nobody has.
+                    if form == "a timestamp" and ": " in body.replace(bracketed, "" if signs[0] == "[" and comment else bracketed):
+                        expected.add("unknown_label")
+                    elif " SPEAKER_01: " in body and signs[0] == "<" :
+                        expected.add("inline_label")
+                    if signs[0] == "[" and damaged and place in ("first", "alone") and form.startswith("no label"):
+                        expected.add("malformed_timestamp")
+                    whole = [line.format(body) for line in lines]
+                    if place == "alone":
+                        whole[0] += "" if len(whole) > 1 else " Jag"
+                        whole.append("SPEAKER_00: vet inte.")
+                    case(f"{bracketed} ({what}) {place}, {form}", [*whole, last], two, expected)
+
+    say = machine((0.0, "Jag vet inte."))
+    for label in ("SPEAKER_00: ", ": ", ""):
+        for text in (
+            *("[trevande:] Jag vet inte.", "[syftar på: rektorn?] Jag vet inte.", "Jag [syftar på: rektorn] vet inte."),
+            *("Jag vet inte. [fråga: vem?]", "Jag [enligt SPEAKER_01: rektorn] vet inte."),
+        ):
+            case(f"a comment with a colon is no speaker: {label}{text}", [f"[00:00.00] {label}{text}"], say)
+    for comment in ("2 personer skrattar", "50% säkert", "2:a försöket", "1,5 sekunder", "3-4 ord", "90-tal"):
+        for lines in (
+            *(["SPEAKER_00: {} Jag vet inte."], ["{} Jag vet inte."], ["SPEAKER_00: Jag {} vet inte."]),
+            *(["SPEAKER_00: Jag", "{} vet inte."], ["SPEAKER_00: Jag", "SPEAKER_00: {} vet inte."], ["SPEAKER_00: Jag vet inte.", "{}"]),
+        ):
+            first, *rest = [line.format(f"[{comment}]") for line in lines]
+            case(f"[{comment}] on its own in {lines}", [f"[00:00.00] {first}", *rest], say)
+    for stamp in (
+        *("[00:o1.00]", "[00:oo.00]", "[00:01,00]", "[00 01.00]", "[1a:00.00]", "[00.01.00]", "[00:01.00"),
+        *("[00:01.00 SPEAKER_00: Jag]", "[12]", "[00:01]", "[1", "[1 <ja>]", "[2 personer (ja)]", "[2 *så* bra]"),
+    ):
+        data = machine((0.0, "Jag vet"), (1.0, "inte."))
+        case(f"a damaged timestamp, {stamp}", ["[00:00.00] SPEAKER_00: Jag vet", f"{stamp} inte."], data, {"malformed_timestamp"})
+        case(f"a damaged timestamp first in the file, {stamp}", [f"{stamp} Jag", "[00:00.00] SPEAKER_00: vet"], data, {"malformed_timestamp"})
+    case("a comment before the first timestamp", ["[2 personer skrattar]", "[00:00.00] SPEAKER_00: Jag vet inte."], say, {"orphan_line"})
+    case("a colon outside a comment still needs a label", ["[00:00.00] [trevande:] Hon sa: ja."], machine((0.0, "Hon sa: ja.")), {"unknown_label"})
+    case("a comment with a timestamp in it is none", ["[00:00.00] SPEAKER_00: Jag [se [00:05.00] ovan] vet inte."], say, {"inline_timestamp"})
+    case("a label right after a comment", ["[00:00.00] SPEAKER_00: Jag [så: ja] SPEAKER_01: vet inte."], say, {"inline_label"})
+    case("a comment is no word of a deleted line", ["[00:00.00] SPEAKER_00: Jag vet inte. [ja: ja.]"], two, {"merged_segment_without_words"})
+    for mark in ("[suckar:]", "[syftar på: rektorn]", "[2 personer skrattar]"):
+        lines = ["[00:00.00] SPEAKER_00: Jag", f"SPEAKER_01: {mark}", "SPEAKER_00: vet inte."]
+        case(f"a reply that is only {mark}", lines, say)
+    case("the machine's [skrattar] written as <skrattar>", ["[00:00.00] SPEAKER_00: <skrattar> Ja."], machine((0.0, "[skrattar] Ja.")))
+    case("the machine's [x: y] is words", ["[00:00.00] SPEAKER_00: Vi for dit", "SPEAKER_01: [x: y]"], machine((0.0, "Vi for dit [x: y]")))
+    return cases
+
+
 SPACES = [("em space", " "), ("no-break space", " "), ("ideographic space", "　"), ("U+001F", "\x1f")]
 # Where the space stands: the text with {s} for it. With an ASCII space the first three are marks and the fourth is not.
 SPACE_PLACES = [
@@ -1815,6 +1939,7 @@ def builtin_cases(t2p):
         *reply_cases(),
         *word_part_cases(),
         *mark_cases(),
+        *comment_cases(),
         *space_cases(),
         *pause_cases(t2p),
         *empty_segment_cases(),
@@ -1933,10 +2058,12 @@ def report_speaker_lines(t2p):
     return ok
 
 
-def report_case(name, expected, hljod, plugin, message, inserts):
+def report_case(name, expected, hljod, plugin, message, inserts, reading=None):
     """Print one case; returns True when the case counts as agreeing."""
     rules = {rule for rule, _ in hljod}
     why = agreement(hljod, plugin)
+    if reading:
+        why.append(f"hljod reads the part {reading[0]}, hljod.nvim {reading[1]}")
     if rules and rules <= UNCHECKED:
         status = "NOT CHECKED" if not plugin else "FAIL"
     elif why or (expected is not None and rules != expected):
@@ -2116,9 +2243,10 @@ def random_inserts(rng, segments):
 WORD_MARKS = [
     *["*{}*", "*{}*", "({})", "\u2191{}\u2191", "\u2193{}\u2193", "{}=", "{}..", "{}...", "{}.....", "{} ..", "{} ="],
     *["{} (2s)", "{} (2,5 s)", "{} [skrattar]", "<skrattar h\u00f6gt> {}", "{} ( )", "*({})*", "(*{}*..)", "\u2191{}", "[{}]", "<{}>"],
+    *["[trevande:] {}", "{} [syftar på: rektorn]", "[2 personer skrattar] {}", "[“{}”?]", "[{}: {}]", "<{}: ja>", "[12] {}"],
 ]
 # A text that is nothing but marks, or that stands for words nobody heard.
-MARK_REPLIES = ["[skrattar]", "<skrattar>", "(2s)", "..", "( )", "[ohörbart]", "(OHÖRBART)", "(mm)", "*Mm.*", "Ja..", "=", "([skrattar])"]
+MARK_REPLIES = ["[skrattar]", "<skrattar>", "(2s)", "..", "( )", "[ohörbart]", "(OHÖRBART)", "(mm)", "*Mm.*", "Ja..", "=", "([skrattar])"] + ["[suckar:]", "[2 personer: ja]", "[1 a] så", "[12:30 så]", "[“ja”?]"]
 
 
 def with_marks(rng, text, refused=0.0):
@@ -2137,7 +2265,7 @@ def with_marks(rng, text, refused=0.0):
             mark = rng.choice(WORD_MARKS)
             if rng.random() < 0.4:
                 said = said.rstrip(".,") or said
-            said = mark.format(said)
+            said = mark.replace("{}: {}", "{}: ja").format(said)
         words[first:last] = [said]
     return " ".join(words)
 
@@ -2145,6 +2273,15 @@ def with_marks(rng, text, refused=0.0):
 def mark_edit(rng, lines, pick):
     """Marks in the text of line `pick` (not in its timestamp or label), or a reply of marks."""
     lines = list(lines)
+    if rng.random() < 0.25:
+        # What stands in brackets decides how the line is read when it has no timestamp or label:
+        # on a line of its own, or before the last words of this one, which move to the next.
+        bracketed = rng.choice(["[{}]", "[{}]", "<{}>"]).format(rng.choice(BRACKETED)[1])
+        words = lines[pick].split(" ")
+        cut = rng.randrange(2, len(words) + 1) if len(words) > 2 else len(words)
+        label = rng.choice(["", "", "", "SPEAKER_00: ", "SPEAKER_01: "])
+        lines[pick : pick + 1] = [" ".join(words[:cut]), " ".join([label + bracketed, *words[cut:]])]
+        return lines
     if rng.random() < 0.2:
         label = rng.choice(["SPEAKER_00: ", "SPEAKER_01: ", "SPEAKER_02: ", ""])
         lines.insert(pick + 1, label + rng.choice(MARK_REPLIES))
@@ -2787,10 +2924,17 @@ def has_pauses(t2p, lines, machine):
     return any(re.search(r"\.{2,}|=", text) or t2p._TIMED_PAUSE.search(text) for text in texts)
 
 
+def has_brackets(t2p, lines, machine):
+    """True when the file or the machine's text has a "[" or a "<" that is not a timestamp's (a
+    damaged one counts as a timestamp here, so such a file is among those without)."""
+    texts = [*lines, *(str(seg.get("text") or "") for seg in machine["segments"])]
+    return any(re.search(r"[\[<]", re.sub(r"^\[[\d:.,]+\]", "", text)) for text in texts)
+
+
 def report_baseline(t2p, cases, verdicts, older, without):
     """How the verdicts differ from those of another hljod.nvim checkout, file by file: every
     difference in a file without marks or pauses (`without`), and the number in the others."""
-    has = {"marks": has_marks, "pauses": has_pauses}[without]
+    has = {"marks": has_marks, "pauses": has_pauses, "brackets": has_brackets}[without]
     marked = collections.Counter()
     plain = collections.Counter()
     for name, lines, machine, corrections, _ in cases:
@@ -2826,6 +2970,7 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without=
             entry["corrections"] = str(corrections_path)
         manifest.append(entry)
     verdicts = nvim_verdicts(manifest, checkout)
+    readings = nvim_readings(manifest, checkout)
     if baseline:
         report_baseline(t2p, cases, verdicts, nvim_verdicts(manifest, baseline), without)
     stats = {"accepted": 0, "refused": 0, "unchecked": 0, "disagree": 0}
@@ -2838,6 +2983,12 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without=
             hljod, message, inserts = [("crash", None)], repr(exc), 0
         plugin = verdicts[name]
         why = ["hljod crashed"] if hljod == [("crash", None)] else agreement(hljod, plugin)
+        if not why and readings and (reading := misread(t2p, paths[name], texts[name], corrections, readings[name])):
+            why = [f"hljod reads the part {reading[0]}, hljod.nvim {reading[1]}"]
+        if any(re.match(r"\[\d", line) and t2p._starts_with_comment(line) for line in lines):
+            reached["files with a line that begins with a comment and a digit"] += 1
+        if any(t2p._without_comment_colons(line) != line for line in lines):
+            reached["files with a colon in a comment"] += 1
         # (A transcript in which the machine itself wrote "**" is refused by both.)
         if name.startswith("untouched") and not why and any(r != "strong_emphasis" for r, _ in hljod):
             why = ["a file hljod.nvim wrote from the transcript was refused: " + message[:200]]
@@ -2891,7 +3042,7 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without=
     return stats["disagree"] == 0
 
 
-def check_chars():
+def check_chars(checkout):
     """Compare _bare_words of hljod with proof_rules.bare_words for every code point."""
     words = []
     for code in range(0x20, 0x110000):
@@ -2903,25 +3054,11 @@ def check_chars():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "words.txt"
         path.write_text("\n".join(words) + "\n", encoding="utf-8")
-        run = subprocess.run(
-            [
-                "nvim",
-                "--headless",
-                "--noplugin",
-                "-u",
-                "NONE",
-                "-l",
-                str(ROOT / "scripts" / "bare_words.lua"),
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    lua = [json.loads(line) for line in run.stdout.split("\n") if line]
+        out, lacks = run_lua("bare_words.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the words", checkout, lacks)
+        return True
+    lua = [json.loads(line) for line in out.split("\n") if line]
     # hljod's _bare_words, per word.
     def bare(word):
         return [re.sub(r"[^\w]+", "", w).casefold() or w for w in word.split()]
@@ -2940,7 +3077,7 @@ MARK_PIECES = [
     *["\u2191", "\u2193", " ", " ", " ", " ", "\u00a0", "\u2003", "\x1f", "\t", "s", "S", "\u017f"],
     *["2", "14", "\u0662", "\u0969", "\u00b2", "\u2167", "\u0301", "\ue000", "\ue001", "\ue002", "\u20ac"],
     *["hus", "\u00e5", "\u00d6l", "ja", "Nej.", "\u4e2d", "\U0001d7d9", "\U0001f600", "ohörbart", "OHÖRBART", "oho\u0308rbart"],
-    *["*så*", "<skrattar>", "[skrattar högt]", "[a, b. c-d]", "(2s)", "(2 s)", "(2,5 s)", "(1.5s)", "(2  s)", "(2 S)"],
+    *["*så*", "<skrattar>", "[skrattar högt]", "[a, b. c-d]", "[a: b]", "[så:]", "[2 hus: ja]", "[“ja”?]", ":", ":", "(2s)", "(2 s)", "(2,5 s)", "(1.5s)", "(2  s)", "(2 S)"],
     *["( )", "()", "[ohörbart]", "<Ohörbart>", "( ohörbart\u00a0)", "(ja)", "(..)", "x=", "= ", "\u2191så\u2191", "\u00d6="],
 ]
 
@@ -2976,13 +3113,22 @@ def hljod_row(t2p, group, runs, new_text):
     return {"ranges": [list(span) for span in ranges], "missing": gone}
 
 
+# What read_marks.lua leaves out when the checkout it runs has no such function.
+MARK_FIELDS = {
+    "parser.without_comment_colons": ["masked"],
+    "parser.damaged_timestamp": ["damaged"],
+    "proof_rules.row_reading": ["ranges", "missing"],
+}
+
+
 def check_marks(t2p, count, seed, checkout):
     """Compare hljod's read_marks and _unmarked_word with proof_rules', on `count` random texts of
     MARK_PIECES, half of them read against a machine text that shares pieces with them, and every
     code point (below U+30000) where a character class decides: beside an asterisk, inside a sound,
     in a timed pause, in an uncertain hearing and before "="; and, on `count` random rows, the
     machine words each speaker run stands for (_align_runs) and the merged segments that keep no
-    word (_deleted_members)."""
+    word (_deleted_members). Each text is also taken as a line: which colons stand in a comment
+    (_without_comment_colons) and whether it is a damaged timestamp (_starts_with_comment)."""
     rng = random.Random(seed)
     cases = []
     for _ in range(count):
@@ -2993,27 +3139,29 @@ def check_marks(t2p, count, seed, checkout):
         if rng.random() < 0.5:
             kept = [p for p in pieces if rng.random() < 0.7] + rng.sample(MARK_PIECES, 2)
             keep = rng.choice([joiner, " "]).join(kept) if rng.random() < 0.7 else text
+        if rng.random() < 0.2:
+            text = rng.choice(["[2", "[12:", "[12:3", "[0o", "[1 ", "[\u0662"]) + text + rng.choice(["]", ""])
         cases.append((text, keep))
     for code in range(1, 0x30000):
         char = chr(code)
         if not 0xD800 <= code < 0xE000 and char not in "\r\n":
             cases.append((f"{char}*{char}a* [a{char}b] ({char}s) (2 {char}) [{char}] ({char}) {char}= *a*{char}", None))
+            cases.append((f"[{char}1{char}x: {char}{char}] [{char}:] <a{char}:> a:", None))
+            cases.append((f"[1{char}{char}: ]", None))
     rows = [{"row": row_case(rng)} for _ in range(count)]
     texts = len(cases)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "cases.json"
         path.write_text(json.dumps(cases + rows), encoding="utf-8")
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(Path(checkout) / "scripts" / "read_marks.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+        out, lacks = run_lua("read_marks.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the marks", checkout, lacks)
+        return True
+    if lacks:
+        skipped("a part of the comparison", checkout, lacks)
+    absent = {field for name in lacks for field in MARK_FIELDS[name]}
     wrong, marked = [], 0
-    lines = [line for line in run.stdout.split("\n") if line]
+    lines = [line for line in out.split("\n") if line]
     for (text, keep), line in zip(cases, lines[:texts], strict=True):
         words, marks = t2p.read_marks(text, keep or "")
         marked += bool(marks)
@@ -3021,15 +3169,20 @@ def check_marks(t2p, count, seed, checkout):
             "words": [word for word, _ in words],
             "on": [on for _, on in words],
             "unmarked": [t2p._unmarked_word(word) for word in text.split()],
+            "masked": t2p._without_comment_colons(text),
+            "damaged": bool(re.match(r"\[\d", text)) and not t2p._starts_with_comment(text),
         }
         # An empty Lua table is an object in JSON.
-        got = {field: value or [] for field, value in json.loads(line).items()}
+        got = {field: [] if value == {} else value for field, value in json.loads(line).items()}
+        want = {field: value for field, value in want.items() if field not in absent}
         if want != got:
             wrong.append((text, keep, want, got))
     print(f"{len(cases)} texts ({marked} with marks), {len(wrong)} differ")
     for text, keep, want, got in wrong[:10]:
         print(f"  {text!r} (machine {keep!r})\n    hljod {want}\n    nvim  {got}")
     wrong_rows, gone, missed = [], 0, 0
+    if absent & {"ranges", "missing"}:
+        return not wrong
     for case, line in zip(rows, lines[texts:], strict=True):
         want = hljod_row(t2p, *case["row"])
         got = {field: value or [] for field, value in json.loads(line).items()}
@@ -3043,7 +3196,7 @@ def check_marks(t2p, count, seed, checkout):
     return not wrong and not wrong_rows
 
 
-def check_costs(t2p):
+def check_costs(t2p, checkout):
     """Compare hljod's _word_change_cost with proof_rules.word_change_cost (with the bounds that
     leave out most comparisons) and without them, on random pairs of words: short words of a
     small alphabet (alike by chance), words with a changed letter, an added or a dropped one,
@@ -3079,16 +3232,11 @@ def check_costs(t2p):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "pairs.txt"
         path.write_text("\n".join(f"{o}\t{n}" for o, n in pairs) + "\n", encoding="utf-8")
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "word_costs.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    got = [tuple(int(n) for n in line.split()) for line in run.stdout.split("\n") if line]
+        out, lacks = run_lua("word_costs.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the costs", checkout, lacks)
+        return True
+    got = [tuple(int(n) for n in line.split()) for line in out.split("\n") if line]
     wrong = []
     ranges = collections.Counter()
     for (old, new), (bounded, unbounded) in zip(pairs, got, strict=True):
@@ -3142,15 +3290,15 @@ def main():
     )
     parser.add_argument(
         "--without",
-        choices=["marks", "pauses"],
+        choices=["marks", "pauses", "brackets"],
         default="marks",
-        help="with --baseline: list the differing files that have no marks (default), or no pauses",
+        help="with --baseline: list the differing files that have no marks (default), no pauses, or no brackets (\"[\" and \"<\")",
     )
     parser.add_argument(
         "--checkout",
         metavar="DIR",
         default=ROOT,
-        help="the hljod.nvim checkout to judge (default: this one): shows what the cases of this script, or --fuzz, find in an older version",
+        help="the hljod.nvim checkout to judge (default: this one): shows what this script finds in an older version",
     )
     parser.add_argument(
         "--fuzz-source",
@@ -3169,15 +3317,15 @@ def main():
         import transcript2pandoc as t2p
     except ModuleNotFoundError as exc:
         sys.exit(f"cannot import transcript2pandoc from {args.hljod} ({exc}): it must be a checkout of {HLJOD_VERSION} or later")
-    if not hasattr(t2p, "proof_lines"):
-        sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (it has no proof_lines)")
+    if not hasattr(t2p, "_starts_with_comment"):
+        sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (it has no _starts_with_comment)")
 
     if args.chars:
-        sys.exit(0 if check_chars() else 1)
+        sys.exit(0 if check_chars(args.checkout) else 1)
     if args.marks:
         sys.exit(0 if check_marks(t2p, args.marks, args.seed, args.checkout) else 1)
     if args.costs:
-        sys.exit(0 if check_costs(t2p) else 1)
+        sys.exit(0 if check_costs(t2p, args.checkout) else 1)
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         if args.fuzz:
@@ -3224,10 +3372,12 @@ def main():
                 entry["corrections"] = str(corrections_path)
             manifest.append(entry)
         verdicts = nvim_verdicts(manifest, args.checkout)
+        readings = nvim_readings(manifest, args.checkout)
         ok = True
         for name, text, json_path, corrections, expected in cases:
             hljod, message, inserts = hljod_verdict(t2p, json_path, text, corrections)
-            ok = report_case(name, expected, hljod, verdicts[name], message, inserts) and ok
+            reading = readings and misread(t2p, json_path, text, corrections, readings[name])
+            ok = report_case(name, expected, hljod, verdicts[name], message, inserts, reading) and ok
         if not args.proof:
             ok = report_speaker_lines(t2p) and ok
     sys.exit(0 if ok else 1)

@@ -1739,7 +1739,7 @@ T["equal replies at one place are charged for what is done (hljod.nvim#47)"] = f
   expect.equality(proof_rules.last_run.notes_left_out, true)
 end
 
--- The transcription marks (hljod#43, krissen/hljod@6d338d3). The cases are those of hljod's
+-- The transcription marks (hljod#43 and #46, krissen/hljod@50379e9). The cases are those of hljod's
 -- tests/test_transcription_marks.py that go through --proof; scripts/crosscheck-proof.py
 -- (mark_cases, --marks) runs the same and random ones through hljod itself.
 
@@ -1776,18 +1776,44 @@ end
 T["what is not a mark is text"] = function()
   local texts =
     { "*så", "så*", "* så *", "a * b * c", "5*3*2", "**så**", "***så***", "a < b och c > d", "2 s)", "(", ":)" }
-  vim.list_extend(texts, { "<3>", "</b>", "<a href=x>", "[så!]", "(2 S)", "5 = 3", "a=b" })
+  vim.list_extend(
+    texts,
+    { "<3>", "</b>", "<a href=x>", "<så!>", "<så: ja>", "[12]", "[så", "(2 S)", "5 = 3", "a=b" }
+  )
   for _, text in ipairs(texts) do
     expect.equality(spoken(text), text == "5 = 3" and "5+ 3" or text)
   end
 end
 
 T["the classes of the marks are Python's: digits, letters and spaces of every script"] = function()
-  expect.equality(spoken("٢*så* [Ölet] [٢a] [a٢] (٢ s) så"), "٢*så* [٢a]+ så")
+  expect.equality(spoken("٢*så* [Ölet] [٢a] [a٢] (٢ s) så"), "٢*så*+ så")
+  expect.equality(spoken("<٢a> <a٢> [٢] [²] så"), "<٢a> [٢] så")
   -- A no-break space just inside is a space; in a sound only the ASCII space counts.
-  expect.equality(spoken("*\194\160så* [a\194\160b]"), "* så* [a b]")
+  expect.equality(spoken("*\194\160så* <a\194\160b>"), "* så* <a b>")
   -- Characters hljod reads with are text when the file has them.
   expect.equality(spoken("ja \238\128\128 ( ) \238\128\129 nej"), "ja \239\191\189 () \239\191\189 nej")
+end
+
+T["a comment in square brackets is free text with a letter in it"] = function()
+  for _, comment in ipairs({
+    "[trevande:]",
+    "[syftar på: rektorn?]",
+    "[syftar på “rektorn”]",
+    "[rektorn…]",
+    "[2 personer]",
+    '["rektorn" är hunden]',
+    "[50 % säkert]",
+    "[jfr s. 12; se ovan!]",
+  }) do
+    expect.equality(spoken("jag " .. comment .. " vet"), "jag vet")
+    -- What the machine wrote itself is words.
+    expect.equality(spoken("jag " .. comment, "så " .. comment), "jag " .. comment)
+  end
+  expect.equality(spoken("jag [a\194\160b] vet"), "jag vet")
+  -- The signs of the other marks end it, and the stand-ins hljod reads with.
+  for _, text in ipairs({ "[a(b]", "[a)b]", "[a<b]", "[a>b]", "[a[b", "[a*b]" }) do
+    expect.equality(spoken(text), text)
+  end
 end
 
 T["the signs the machine wrote itself stay words when a text is compared with it"] = function()
@@ -2139,6 +2165,54 @@ T["a clip is placed by its first segment with text, or by the first one"] = func
   -- The attempt that comes closest is the one that is told: here the first one's.
   older[3] = "[00:08.50] SPEAKER_00: Nja"
   expect.equality(all_problems(older, data), { "unmatched_timestamp@3" })
+end
+
+-- "<...>" told from "[...]" (hljod#46, krissen/hljod@50379e9). The whole matrix of what stands in
+-- the brackets, where, and on what kind of line is in scripts/crosscheck-proof.py (comment_cases).
+
+local INTE = { segments = { machine_seg(0, "Jag vet inte.") } }
+
+T["a colon in a comment is no speaker label, on any kind of line"] = function()
+  for _, label in ipairs({ "SPEAKER_00: ", ": ", "" }) do
+    for _, text in ipairs({
+      "[trevande:] Jag vet inte.",
+      "[syftar på: rektorn?] Jag vet inte.",
+      "Jag [syftar på: rektorn] vet inte.",
+      "Jag vet inte. [fråga: vem?]",
+      "Jag [enligt SPEAKER_01: rektorn] vet inte.",
+    }) do
+      expect.equality(all_problems({ "[00:00.00] " .. label .. text }, INTE), {})
+    end
+  end
+  -- In angle brackets it is one, and so is a colon outside the comment.
+  expect.equality(all_problems({ "[00:00.00] <syftar på: rektorn> Jag vet inte." }, INTE), { "unknown_label@1" })
+  expect.equality(all_problems({ "[00:00.00] [trevande:] Jag vet: inte." }, INTE), { "unknown_label@1" })
+  expect.equality(all_problems({ "[00:00.00] : Jag [så: ja] SPEAKER_01: vet inte." }, INTE), { "inline_label@1" })
+end
+
+T["a line may begin with a comment that begins with a digit, and not with a damaged timestamp"] = function()
+  local data = { segments = { machine_seg(0, "Jag vet"), machine_seg(1, "inte.") } }
+  for _, comment in ipairs({ "[2 personer skrattar]", "[50% säkert]", "[2:a försöket]", "[90-tal]", "[2 på: ja]" }) do
+    expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Jag", comment .. " vet inte." }, INTE), {})
+    expect.equality(all_problems({ comment, "[00:00.00] SPEAKER_00: Jag vet inte." }, INTE), { "orphan_line@1" })
+  end
+  for _, damaged in ipairs({
+    "[00:o1.00]",
+    "[00:oo.00]",
+    "[00:01,00]",
+    "[00 01.00]",
+    "[1a:00.00]",
+    "[00.01.00]",
+    "[00:01.00",
+    "[00:01.00 SPEAKER_00: Jag]",
+    "[12]",
+    "[12:30 sa rektorn]",
+    "[1oO lI]",
+    "[1 a b]",
+  }) do
+    local lines = { "[00:00.00] SPEAKER_00: Jag vet", damaged .. " inte." }
+    expect.equality(all_problems(lines, data), { "malformed_timestamp@2" })
+  end
 end
 
 return T
