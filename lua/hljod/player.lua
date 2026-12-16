@@ -2239,7 +2239,15 @@ end
 vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TextChanged" }, {
   group = typing_group,
   callback = function(args)
-    note_tick(args.event == "TextChanged" and args.buf or vim.api.nvim_get_current_buf())
+    if args.event == "TextChanged" then
+      -- Not in the one-key normal mode of `<C-o>` (`X<C-o>l` in one chunk): the text typed
+      -- before it must not be taken for a quiet edit.
+      if vim.fn.mode(1) == "n" then
+        note_tick(args.buf)
+      end
+    else
+      note_tick(vim.api.nvim_get_current_buf())
+    end
   end,
 })
 vim.api.nvim_create_autocmd("BufWipeout", {
@@ -2270,15 +2278,29 @@ vim.api.nvim_create_autocmd("ModeChanged", {
     local session, bufnr = typing_session()
     local old, new = vim.v.event.old_mode, vim.v.event.new_mode
     if new == "n" then
+      -- Insert or replace mode ends with the text already changed and no typing known (carried
+      -- in, and the text and <Esc> were in the typeahead, so no TextChangedI came): that was
+      -- typing.
+      if
+        session
+        and follow.typing(old)
+        and not editing[bufnr]
+        and session.follow_cursor
+        and ticks[bufnr] ~= vim.api.nvim_buf_get_changedtick(bufnr)
+      then
+        set_follow(session, bufnr, false)
+      end
       note_tick(bufnr)
     end
     if not session then
       return
     end
-    if follow.typing(new) then
+    -- `:startreplace` and `:startgreplace` go "n>niR", "niR>R": the first step is the entry.
+    local into_ni = old == "n" and new:match("^ni")
+    if follow.typing(new) or into_ni then
       -- Coming back from `<C-o>` or a completion mode of insert or replace mode is not an entry
       -- even when no typing is known (insert mode carried in): the first text is.
-      local returning = old:match("^[iR]") or old:match("^ni") or old:match("^c")
+      local returning = not into_ni and (old:match("^[iR]") or old:match("^ni") or old:match("^c"))
       if not editing[bufnr] and session.follow_cursor and not returning then
         set_follow(session, bufnr, false)
       end

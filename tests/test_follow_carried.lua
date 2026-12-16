@@ -303,6 +303,86 @@ for _, way in ipairs(WAYS) do
   end
 end
 
+-- text and <Esc> already in the typeahead: Neovim fires no TextChangedI then
+
+local CHUNKS = {
+  { "XY<Esc>", "XY<Esc>" },
+  { "<CR><Esc>", "<CR><Esc>" },
+  { "<Insert>Q<Esc>", "<Insert>Q<Esc>" },
+  { "<C-o>x<Esc>", "<C-o>x<Esc>" },
+  { "X<C-o>l<Esc>", "X<C-o>l<Esc>" },
+}
+
+for _, way in ipairs(WAYS) do
+  if not way.same_buffer then
+    for _, chunk in ipairs(CHUNKS) do
+      T[string.format("in by %s, %s in one chunk: follow off, one message", way.name, chunk[1])] = function()
+        local child = open_following(true)
+        put_cursor(child, 2, 23)
+        start_events(child)
+        way.run(child, nil)
+        child.lua("_G.notes = {}")
+        settle(child)
+        eq(follow_state(child), { true, true })
+        child.lua("vim.api.nvim_input(...)", { chunk[2] })
+        wait_mode1(child, "n")
+        eq(follow_state(child), { false, false })
+        eq(child.lua_get("_G.notes"), { "Follow off" })
+      end
+    end
+    T[string.format("in by %s, after dd, <Esc> alone: follow stays on, no message", way.name)] = function()
+      local child = open_following(true)
+      put_cursor(child, 2, 23)
+      child.type_keys(10, "dd")
+      start_events(child)
+      way.run(child, nil)
+      child.lua("_G.notes = {}")
+      settle(child)
+      child.lua('vim.api.nvim_input("<Esc>")')
+      wait_mode1(child, "n")
+      settle(child)
+      eq(follow_state(child), { true, true })
+      eq(child.lua_get("_G.notes"), {})
+    end
+  end
+end
+
+-- :startreplace and :startgreplace go n>niR, niR>R (and n>niV, niV>Rv): an entry, not a return
+
+for _, command in ipairs({ "startreplace", "startgreplace" }) do
+  for _, via in ipairs({ "typed", "a <Cmd> mapping" }) do
+    for _, variant in ipairs({ "nothing typed", "text typed", "text and <Esc> in one chunk" }) do
+      T[string.format("%s %s, %s: follow off, one message", command, via, variant)] = function()
+        local child = open_following(true)
+        put_cursor(child, 2, 23)
+        child.lua(string.format('vim.keymap.set("n", "<F5>", "<Cmd>%s<CR>")', command))
+        start_events(child)
+        local start = via == "typed" and (":" .. command .. "<CR>") or "<F5>"
+        child.lua("_G.notes = {}")
+        if variant == "text and <Esc> in one chunk" then
+          child.lua("vim.api.nvim_input(...)", { start .. "Q<Esc>" })
+          wait_mode1(child, "n")
+        else
+          child.lua("vim.api.nvim_input(...)", { start })
+          helpers.wait_until(function()
+            return vim.tbl_contains({ "R", "Rv" }, child.fn.mode(1))
+          end, "replace mode")
+          if variant == "text typed" then
+            child.type_keys(10, "Q")
+          end
+          settle(child)
+        end
+        eq(follow_state(child), { false, false })
+        eq(child.lua_get("_G.notes"), { "Follow off" })
+        if child.fn.mode(1) ~= "n" then
+          child.type_keys(10, "<Esc>")
+          wait_mode1(child, "n")
+        end
+      end
+    end
+  end
+end
+
 -- state kept per buffer is dropped when the buffer is wiped
 
 T["the per-buffer typing state is dropped when the buffer is wiped"] = function()
