@@ -120,6 +120,9 @@ local function actions_for(bufnr)
     speaker_split = function()
       speaker.split(bufnr)
     end,
+    speaker_switch = function()
+      speaker.switch(bufnr)
+    end,
     help = function()
       help.open()
     end,
@@ -488,6 +491,11 @@ function M.speaker_split()
   return speaker.split(vim.api.nvim_get_current_buf())
 end
 
+--- Change the speaker of the cursor line to the next one the reader knows.
+function M.speaker_switch()
+  return speaker.switch(vim.api.nvim_get_current_buf())
+end
+
 --- :HljodNextUnreviewed / :HljodPrevUnreviewed [count]. A count is a
 --- positive whole number; anything else is refused with a message.
 local function unreviewed_command(direction, arg)
@@ -599,6 +607,9 @@ local function create_commands()
   vim.api.nvim_create_user_command("HljodSpeakerInterject", function()
     M.speaker_interject()
   end, { desc = "Put a reply of the other speaker in at the cursor word; the rest keeps its speaker" })
+  vim.api.nvim_create_user_command("HljodSpeakerSwitch", function()
+    M.speaker_switch()
+  end, { desc = "Change the speaker of the cursor line to the next one the reader knows" })
   vim.api.nvim_create_user_command("HljodSpeakerSplit", function()
     M.speaker_split()
   end, { desc = "Split the cursor line here; the rest goes to the other speaker" })

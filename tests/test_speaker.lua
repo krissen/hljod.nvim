@@ -344,6 +344,129 @@ T["plan_interject: the transcript's speaker, when it is no SPEAKER_nn, is writte
   eq(speaker.plan_interject(lines, 2, #"[00:05.00] bla ", ctx).own, "Zed")
 end
 
+-- the plan for a switch
+
+T["plan_switch: the label is replaced where it is and written where there is none"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] Tack.", "SPEAKER_01: Ja.", "och mer." }
+  local function edit(lnum)
+    local plan = speaker.plan_switch(lines, lnum)
+    return { lines[lnum]:sub(1, plan.from), plan.label, lines[lnum]:sub(plan.to + 1) }
+  end
+  eq(edit(1), { "[00:00.00] ", "SPEAKER_01", ": Hej." })
+  -- Without a label the label is put in front of the text, which keeps its own bytes; the speaker
+  -- it has is the one before it (a guess), so the other one is next.
+  eq(edit(2), { "[00:05.00] ", "SPEAKER_01", "Tack." })
+  eq(edit(3), { "", "SPEAKER_00", ": Ja." })
+  eq(edit(4), { "", "SPEAKER_00", "och mer." })
+  -- A plain line that is text of the speaker above has that speaker now, so the other one is next.
+  eq(speaker.plan_switch(lines, 4).current, "SPEAKER_01")
+end
+
+T["plan_switch: an empty label is a label: its separator is kept, none is written twice"] = function()
+  local function finished(line, lnum)
+    local plan = speaker.plan_switch({ "[00:00.00] SPEAKER_00: Hej.", line }, lnum or 2)
+    return plan.finished[lnum or 2], plan.separator
+  end
+  eq({ finished("[00:12.34] : She said: yes, really") }, { "[00:12.34] SPEAKER_01: She said: yes, really", false })
+  eq({ finished("[00:12.34] : Hej") }, { "[00:12.34] SPEAKER_01: Hej", false })
+  -- The separator the line has, whatever its spaces.
+  eq({ finished("[00:12.34]   :   Hej") }, { "[00:12.34]   SPEAKER_01:   Hej", false })
+  eq({ finished("[00:12.34]\194\160:\194\160Hej") }, { "[00:12.34]\194\160SPEAKER_01:\194\160Hej", false })
+  -- No label at all: the label and its separator are written, in front of the text.
+  eq({ finished("[00:12.34] Hej") }, { "[00:12.34] SPEAKER_01: Hej", true })
+  eq({ finished("[00:12.34]   Hej") }, { "[00:12.34]   SPEAKER_01: Hej", true })
+  -- With a BOM on the first line.
+  local plan = speaker.plan_switch({ "\239\187\191[00:00.00] : Hej.", "[00:05.00] SPEAKER_01: Tack." }, 1)
+  eq(plan.finished[1], "\239\187\191[00:00.00] " .. plan.label .. ": Hej.")
+end
+
+T["plan_switch: a label in front of a line with Unicode spaces and a BOM keeps every other byte"] = function()
+  local line = "\239\187\191[00:00.00]\194\160SPEAKER_00: Hej\194\160du."
+  local plan = speaker.plan_switch({ line, "[00:05.00] SPEAKER_01: Tack." }, 1)
+  eq(line:sub(plan.from + 1, plan.to), "SPEAKER_00")
+end
+
+T["plan_switch: the lines below that followed the cursor line keep their speaker, as a label"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_00: Hej.",
+    "[00:05.00] SPEAKER_01: Tack.",
+    "Och mer.",
+    "Och mer.",
+    "[00:10.00] SPEAKER_00: Ja.",
+  }
+  local plan = speaker.plan_switch(lines, 2)
+  -- One label is enough: the line after it follows it.
+  eq(plan.writes, { [3] = "SPEAKER_01" })
+  eq(plan.guessed, {})
+  -- Switching the first plain line gives the one after it its own speaker.
+  eq(speaker.plan_switch(lines, 3).writes, { [4] = "SPEAKER_01" })
+end
+
+T["plan_switch: a speaker that is only a guess is not written, however many presses"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_02: Hej.",
+    "[00:05.00] SPEAKER_00: Tack.",
+    "[00:10.00] Ja.",
+    "och mer.",
+    "[00:20.00] SPEAKER_01: Nej.",
+  }
+  local first = speaker.plan_switch(lines, 3)
+  eq({ first.label, first.writes, first.guessed }, { "SPEAKER_01", {}, { 4 } })
+  -- The second press starts from the lines of the first, judged against the lines before it.
+  local second = speaker.plan_switch(first.finished, 3, nil, { lines = lines, known = first.known })
+  eq({ second.label, second.writes, second.guessed }, { "SPEAKER_02", {}, { 4 } })
+end
+
+T["plan_switch: a name that only the cursor line has is refused, with the lines named"] = function()
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] Eva: Ja.", "[00:20.00] SPEAKER_00: Tack.", "Eva: Precis." }
+  local plan = speaker.plan_switch(lines, 2)
+  eq(plan.kind, nil)
+  eq(
+    plan.reason:find("line 4 would become text of the speaker above", 1, true) ~= nil,
+    true,
+    { fail_reason = plan.reason }
+  )
+  eq(plan.reason:find("Eva is known to the reader only from this line", 1, true) ~= nil, true)
+  -- With the name on another timestamped line, in the transcript or in corrections.json it is known.
+  local more = vim.list_extend(vim.list_slice(lines), { "[00:30.00] Eva: Nej." })
+  eq(speaker.plan_switch(more, 2).kind, "switch")
+  local ctx = { segments = { { start = 10, speaker = "Eva" } } }
+  eq(speaker.plan_switch(lines, 2, ctx).kind, "switch")
+  ctx = { segments = {}, corrections = { speakers = { Eva = "Eva" } } }
+  eq(speaker.plan_switch(lines, 2, ctx).kind, "switch")
+end
+
+T["plan_switch: no speaker to change, and the reason"] = function()
+  local function reason(lines, lnum)
+    return speaker.plan_switch(lines, lnum).reason
+  end
+  eq(
+    reason({ "[00:00.00] SPEAKER_00: Hej.", "", "[00:05.00] SPEAKER_01: Tack." }, 2):find("no transcript text") ~= nil,
+    true
+  )
+  eq(reason({ "Rubrik", "[00:00.00] SPEAKER_00: Hej." }, 1):find("no transcript text") ~= nil, true)
+  eq(reason({ "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01:" }, 2):find("empty label") ~= nil, true)
+  eq(reason({ "[00:00.00] SPEAKER_00: Hej.", "[00:0x.00] SPEAKER_01: Tack." }, 2):find("does not parse") ~= nil, true)
+  eq(reason({ "[00:00.00] SPEAKER_00: Hej.", "[00:05.00]Tack." }, 2):find("does not parse") ~= nil, true)
+end
+
+T["next_speaker: sorted by number then name, round again, UNKNOWN never, the remembered ones count"] = function()
+  local lines = { "[00:00.00] SPEAKER_02: a", "[00:05.00] SPEAKER_10: b", "[00:10.00] SPEAKER_01: c" }
+  local function next_of(current, remembered)
+    return (speaker.next_speaker(lines, current, {}, {}, nil, remembered))
+  end
+  eq(next_of("SPEAKER_01"), "SPEAKER_02")
+  eq(next_of("SPEAKER_02"), "SPEAKER_10")
+  eq(next_of("SPEAKER_10"), "SPEAKER_01")
+  eq(next_of("SPEAKER_01", { "SPEAKER_00" }), "SPEAKER_02")
+  eq(next_of("SPEAKER_10", { "SPEAKER_00" }), "SPEAKER_00")
+  local ctx = { segments = { { speaker = "UNKNOWN" }, { speaker = "Bo" } } }
+  eq((speaker.next_speaker(lines, "SPEAKER_10", {}, {}, ctx)), "Bo")
+  eq((speaker.next_speaker(lines, "Bo", {}, {}, ctx)), "SPEAKER_01")
+  -- Nobody to pick from: the next free SPEAKER_nn.
+  eq((speaker.next_speaker({ "[00:00.00] SPEAKER_00: a" }, "SPEAKER_00", { "SPEAKER_00" }, {}, nil)), "SPEAKER_01")
+end
+
 -- refusals before any editing
 
 local fixture_dir = nil
@@ -386,7 +509,8 @@ W["a buffer that is not modifiable: a notice, no error, no change, no insert mod
   eq(speaker.new_reply(bufnr), nil)
   eq(speaker.split(bufnr), nil)
   eq(speaker.interject(bufnr), nil)
-  eq(#messages, 3)
+  eq(speaker.switch(bufnr), nil)
+  eq(#messages, 4)
   eq(messages[1].message:find("not modifiable", 1, true) ~= nil, true)
   eq(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), LINES)
   eq(vim.fn.mode(), "n")
@@ -411,7 +535,8 @@ W["the keys and the commands exist"] = function()
   eq(effective.speaker_reply, "<localleader>o")
   eq(effective.speaker_interject, "<localleader>i")
   eq(effective.speaker_split, "<localleader>I")
-  for _, name in ipairs({ "HljodSpeakerReply", "HljodSpeakerInterject", "HljodSpeakerSplit" }) do
+  eq(effective.speaker_switch, "<localleader>p")
+  for _, name in ipairs({ "HljodSpeakerReply", "HljodSpeakerInterject", "HljodSpeakerSplit", "HljodSpeakerSwitch" }) do
     eq(vim.fn.exists(":" .. name), 2)
   end
   local mapped = {}
@@ -421,6 +546,7 @@ W["the keys and the commands exist"] = function()
   eq(mapped["hljod: new reply below this line (other speaker)"], true)
   eq(mapped["hljod: put a reply of the other speaker in at the cursor word (the rest keeps its speaker)"], true)
   eq(mapped["hljod: split the line here; the rest is the other speaker's"], true)
+  eq(mapped["hljod: change the speaker of this line"], true)
   -- Both are listed in the help.
   local help = table.concat(require("hljod.help").lines(), "\n")
   eq(help:find("<localleader>o", 1, true) ~= nil and help:find("<localleader>I", 1, true) ~= nil, true)
@@ -429,7 +555,8 @@ W["the keys and the commands exist"] = function()
   vim.cmd("HljodSpeakerReply")
   vim.cmd("HljodSpeakerInterject")
   vim.cmd("HljodSpeakerSplit")
-  eq(#messages, 3)
+  vim.cmd("HljodSpeakerSwitch")
+  eq(#messages, 4)
 end
 
 -- the judgement of a line the key wrote (the notice at the end of insert mode)
