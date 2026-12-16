@@ -1859,6 +1859,27 @@ T["the machine's text keeps its own spaces, which its marks and replacements nee
   expect.equality(all_problems(lines, data, corrections), {})
 end
 
+T["a space around a number of a decimal key in corrections.json does not count"] = function()
+  -- hljod: float(), which takes every space but the control characters 0x1c-0x1f.
+  local data = { segments = { machine_seg(0, "Hej."), machine_seg(5, "Ja.") } }
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_00: Ja." }
+  for _, space in ipairs({ " ", "\226\128\131", "\194\160", "\227\128\128" }) do
+    for _, form in ipairs({ "00:_05.0", "00_:05.0", "_00_:_05.0_" }) do
+      expect.equality(all_problems(lines, data, { segments = { [form:gsub("_", space)] = { note = "n" } } }), {})
+    end
+    -- A key without decimals is compared with the time column as it is written.
+    expect.equality(
+      all_problems(lines, data, { segments = { ["00:" .. space .. "05"] = { note = "n" } } }),
+      { "corrections_orphan_note" }
+    )
+  end
+  expect.equality(all_problems(lines, data, { segments = { ["\31" .. "00:05.0\31"] = { note = "n" } } }), {})
+  expect.equality(
+    all_problems(lines, data, { segments = { ["00:\31" .. "05.0"] = { note = "n" } } }),
+    { "corrections_orphan_note" }
+  )
+end
+
 T["a removed timestamp is known by a word with marks"] = function()
   for _, word in ipairs({ "Ja.", "*Ja.*", "*Ja*.", "↑Ja.↑", "(Ja.)", "Ja..", "Ja= och", "[skrattar] *Ja*... (2s)" }) do
     expect.equality(between("Ja.", { KYRKA .. " " .. word, HEM }), {})

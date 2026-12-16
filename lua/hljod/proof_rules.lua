@@ -658,11 +658,12 @@ function M.machine_segments(data)
   return segments
 end
 
---- hljod: timestamp_to_seconds for the key forms (MM:SS, HH:MM:SS, MM:SS.s).
+--- hljod: timestamp_to_seconds for the key forms (MM:SS, HH:MM:SS, MM:SS.s). Python's float()
+--- takes a number with spaces around it, but not with the control characters 0x1c-0x1f.
 local function key_seconds(key)
   local parts = {}
-  for part in (py_strip(key):gsub(",", ".") .. ":"):gmatch("([^:]*):") do
-    parts[#parts + 1] = part
+  for part in (parser.strip(key):gsub(",", ".") .. ":"):gmatch("([^:]*):") do
+    parts[#parts + 1] = part:find("[\28-\31]") and part or parser.strip(part)
   end
   if #parts < 1 or #parts > 3 then
     return nil
