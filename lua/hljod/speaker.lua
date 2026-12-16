@@ -326,6 +326,22 @@ local function split_point(lines, lnum, col0, ctx)
   if not target then
     return { reason = "nothing follows the cursor on this line" }
   end
+  -- A mark is not cut in two (hljod.nvim#66): when the word is inside one, the new line begins with
+  -- the word the mark begins in (the mark's own first character when it starts a word), so the mark
+  -- is whole on the new line. The outermost mark counts, whatever kind it is.
+  local word_first = words[target][1]
+  for _, mark in ipairs(proof_rules.marks_in(line:sub(part.text_col0 + 1))) do
+    local mark_first, mark_last = mark[1] + part.text_col0, mark[2] + part.text_col0
+    if mark_first < word_first and word_first <= mark_last then
+      for index, word in ipairs(words) do
+        if word[2] >= mark_first then
+          target = index
+          break
+        end
+      end
+      break
+    end
+  end
   if target == 1 then
     return { reason = "the cursor is on the first word of the text; there is nothing before it to keep" }
   end
