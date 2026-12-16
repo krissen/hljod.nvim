@@ -125,6 +125,9 @@ local function actions_for(bufnr)
     speaker_switch = function()
       speaker.switch(bufnr)
     end,
+    pause_put = function()
+      require("hljod.pause").put(bufnr)
+    end,
     help = function()
       help.open()
     end,
@@ -517,6 +520,12 @@ end
 --- Change the speaker of the cursor line to the next one the reader knows.
 function M.speaker_switch()
   return speaker.switch(vim.api.nvim_get_current_buf())
+end
+
+--- Put a measured pause in before the cursor word; `count` is half seconds given by hand (none:
+--- measured from the machine's word times).
+function M.pause_put(count)
+  return require("hljod.pause").put(vim.api.nvim_get_current_buf(), count)
 end
 
 --- :HljodNextUnreviewed / :HljodPrevUnreviewed [count]. A count is a

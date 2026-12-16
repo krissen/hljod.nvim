@@ -509,6 +509,48 @@ local function round1(value)
   return tonumber(string.format("%.1f", value))
 end
 
+--- The time between each word of a machine segment and the next, as hljod's text_with_pauses
+--- measures it (the start of the next word minus the end of this one; 0 where the two words are of
+--- different speakers), for the key that puts a pause in: `gaps[n]` is the gap after word n, or
+--- false where a time is missing. Nil for a segment that hljod does not measure either: no word
+--- list, or one whose words are not the words of the text.
+local function word_gaps(seg, text)
+  local words = seg.words
+  if type(words) ~= "table" or #words == 0 then
+    return nil
+  end
+  local tokens = py_split(text)
+  if #tokens ~= #words then
+    return nil
+  end
+  local function speaker_of(word)
+    local own = type(word) == "table" and word.speaker or nil
+    if type(own) == "string" and own ~= "" then
+      return own
+    end
+    local whole = seg.speaker
+    return type(whole) == "string" and whole ~= "" and whole or nil
+  end
+  for index, word in ipairs(words) do
+    if type(word) ~= "table" or word.word ~= tokens[index] then
+      return nil
+    end
+  end
+  local gaps = {}
+  for index = 1, #words - 1 do
+    local this, after = words[index], words[index + 1]
+    local finish, start = number_or_nil(this["end"]), number_or_nil(after.start)
+    if finish == nil or start == nil then
+      gaps[index] = false
+    elseif speaker_of(this) == speaker_of(after) then
+      gaps[index] = start - finish
+    else
+      gaps[index] = 0.0
+    end
+  end
+  return gaps
+end
+
 --- The machine transcript as hljod's load_segments_from_json reads it, from
 --- decoded JSON (a list of segments or { segments = list }). Each entry is
 --- { time, speaker, text, start, words } where words are the word tokens and time is the start of the time
@@ -530,14 +572,16 @@ function M.machine_segments(data)
       if type(speaker) ~= "string" or speaker == "" then
         speaker = (speaker ~= nil and speaker ~= vim.NIL and speaker ~= false) and tostring(speaker) or "UNKNOWN"
       end
+      local text = parser.strip(seg.text == nil and "" or (seg.text == vim.NIL and "None" or tostring(seg.text)))
       segments[#segments + 1] = {
         time = seconds_to_timestamp(start) or seconds_to_timestamp(finish) or "",
         speaker = speaker,
         -- str.strip(): the spaces inside keep their characters, which a mark and a replacement of
         -- corrections.json tell apart.
-        text = parser.strip(seg.text == nil and "" or (seg.text == vim.NIL and "None" or tostring(seg.text))),
+        text = text,
         start = start,
         start1 = start and round1(start) or nil, -- the start to 0.1 s, as decimal keys compare it
+        gaps = word_gaps(seg, text),
       }
     end
   end
@@ -2590,6 +2634,127 @@ function M.row_reading(machine_texts, run_texts, new_text)
   local missing = deleted_members({ group = group, new_text = new_text })
   work_left = saved
   return ranges, missing
+end
+
+--- The time in seconds between the word before a place in a line of the file and the word after it,
+--- for the key that puts a pause in. `prefix` is the text of line `lnum` (after the timestamp and
+--- the label) up to the place; `ctx` is as for save_problems. The line is paired with its row of
+--- the machine's segments as the save check pairs it (match_with_offset, the offset of a clip file
+--- and the merged segments), the file's words (marks taken away, as read_marks reads them) are
+--- laid against the machine's words with the word diff of the compare (matching_blocks), and the
+--- gap is the machine's own when the words on both sides of the place are in one block of that
+--- diff: then they are two words that follow each other in one machine segment, whatever was
+--- changed around them. Returns the gap, or nil and the reason it was not measured.
+function M.gap_before(lines, lnum, prefix, ctx)
+  local machine = ctx and ctx.segments
+  if not machine then
+    return nil, "there is no machine transcript"
+  end
+  local saved = work_left
+  work_left = math.huge
+  local ok, gap, reason = pcall(function()
+    local proofs = parse_proof(lines, M.known_labels(machine, ctx.corrections), true)
+    local pending = {}
+    for _, seg in ipairs(machine) do
+      if seg.start ~= nil then
+        pending[#pending + 1] = seg
+      end
+    end
+    local triples, _, usable = match_with_offset(proofs, pending)
+    local triple
+    for _, candidate in ipairs(triples or usable) do
+      for _, part in ipairs(candidate.proof.parts) do
+        if part.lnum == lnum then
+          triple = candidate
+        end
+      end
+    end
+    if not triple or triple.proof.broken then
+      return nil, "the line matches no segment of the machine transcript"
+    end
+    local proof, group = triple.proof, { triple.seg }
+    for _, member in ipairs(triple.merged) do
+      group[#group + 1] = member
+    end
+    local base = joined_text(group)
+    local speaker = proof.parts[1].speaker ~= "" and proof.parts[1].speaker or triple.seg.speaker
+    local runs = proof_runs(proof, speaker)
+    -- The parts as the runs are made of them, to know which words stand before the place.
+    local groups = {}
+    for _, part in ipairs(proof.parts) do
+      local who = part.speaker ~= "" and part.speaker or speaker
+      local last = groups[#groups]
+      if last and last.who == who then
+        last.parts[#last.parts + 1] = part
+      else
+        groups[#groups + 1] = { who = who, parts = { part } }
+      end
+    end
+    if #groups ~= #runs then
+      return nil, "the line is in a row that is read in another way than it is written"
+    end
+    local keep = machine_signs(base)
+    local typed, before = {}, nil
+    for number, run in ipairs(runs) do
+      local words = read_marks(run.text, keep)
+      local first = #typed
+      for _, word in ipairs(words) do
+        typed[#typed + 1] = word
+      end
+      local texts = {}
+      for _, part in ipairs(groups[number].parts) do
+        if part.lnum == lnum then
+          texts[#texts + 1] = prefix
+          local ahead = read_marks(table.concat(py_split(table.concat(texts, " ")), " "), keep)
+          for index, word in ipairs(ahead) do
+            if words[index] == nil or bare_word(words[index]) ~= bare_word(word) then
+              return nil, "the words before the place are not read as the line reads them"
+            end
+          end
+          before = first + #ahead
+          break
+        end
+        texts[#texts + 1] = part.text
+      end
+    end
+    if not before or before < 1 or before >= #typed then
+      return nil, "there is no word on one side of the place"
+    end
+    local said, heard = {}, bare_words(base)
+    for index, word in ipairs(typed) do
+      said[index] = bare_word(word)
+    end
+    for _, block in ipairs(matching_blocks(said, heard)) do
+      local first, second, size = block[1], block[2], block[3]
+      if first <= before - 1 and before < first + size then
+        local at = second + (before - 1 - first) -- 0-based place in the machine's words
+        local offset = 0
+        for _, seg in ipairs(group) do
+          local count = #py_split(seg.text)
+          if at < offset + count then
+            if at + 1 >= offset + count then
+              return nil, "the words are in two segments of the machine transcript"
+            end
+            if not seg.gaps then
+              return nil, "the machine transcript has no word times for this segment"
+            end
+            local between = seg.gaps[at - offset + 1]
+            if between == false or between == nil then
+              return nil, "a word time is missing"
+            end
+            return between
+          end
+          offset = offset + count
+        end
+      end
+    end
+    return nil, "the words around the place are not certainly the machine's"
+  end)
+  work_left = saved
+  if not ok then
+    return nil, "the line could not be matched (" .. tostring(gap) .. ")"
+  end
+  return gap, reason
 end
 
 --- Problems the conversion `transcript2pandoc.py --proof` would refuse, for

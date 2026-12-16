@@ -1,0 +1,319 @@
+-- The key that puts a measured pause in (hljod.nvim#50): the plan for a line, the forms a pause
+-- takes (those hljod writes for the same gap, transcript2pandoc.py text_with_pauses), where the
+-- gap is found (the compare's pairing of the line with the machine's words), and what is left
+-- alone. Pure: no editor beyond a scratch buffer for the edit, the undo step and `.`.
+
+local pause = require("hljod.pause")
+local proof_rules = require("hljod.proof_rules")
+
+local eq = MiniTest.expect.equality
+
+local T = MiniTest.new_set()
+
+--- A machine segment as hljod's tests make it: every word lasts 0.3 s and is followed by the gap
+--- with its number (0.1 s when there is none).
+local function segment(text, gaps, start, speaker)
+  local words, at = {}, start or 0.0
+  local n = 0
+  for word in text:gmatch("%S+") do
+    n = n + 1
+    words[n] = { word = word, start = at, ["end"] = at + 0.3, speaker = speaker or "SPEAKER_00" }
+    at = at + 0.3 + ((gaps or {})[n] or 0.1)
+  end
+  return { start = start or 0.0, ["end"] = at, text = text, speaker = speaker or "SPEAKER_00", words = words }
+end
+
+local function ctx_of(...)
+  return { segments = proof_rules.machine_segments({ segments = { ... } }) }
+end
+
+--- The line as the plan leaves it, or nil and the reason.
+local function apply(line, plan)
+  if plan.reason then
+    return nil, plan.reason
+  end
+  return line:sub(1, plan.first) .. plan.text .. line:sub(plan.last + 1)
+end
+
+--- Plan for the cursor on the first byte of `word` (the n-th time it is in the line, 1 by default).
+local function plan_at(lines, word, ctx, count, which)
+  local lnum, col
+  for index, line in ipairs(lines) do
+    local at = 0
+    for _ = 1, which or 1 do
+      col = line:find(word, at + 1, true)
+      at = col or at
+      if not col then
+        break
+      end
+    end
+    if col and index > 0 and line:find("^%[") or col then
+      lnum = index
+      break
+    end
+  end
+  assert(lnum, word)
+  return pause.plan(lines, lnum, col - 1, count, ctx), lnum
+end
+
+local TEXT = "Det var en dag, men huset. Alltså"
+local STAMP = "[00:00.00] SPEAKER_00: "
+-- The word after the gap is "men": the gap of the fourth word, "dag,".
+local function gap_after_dag(gap)
+  return ctx_of(segment(TEXT, { 0.1, 0.1, 0.1, gap, 0.1, 0.1 }))
+end
+
+-- The pauses as hljod writes them (the same table is a case of scripts/crosscheck-proof.py).
+local FORMS = {
+  { 0.5, "dag.. men" },
+  { 0.99, "dag.. men" },
+  { 1.0, "dag... men" },
+  { 1.2, "dag... men" },
+  { 1.5, "dag.... men" },
+  { 2.0, "dag..... men" },
+  { 4.2, "dag......... men" },
+  { 14.9, "dag" .. string.rep(".", 30) .. " men" },
+  { 15.0, "dag, [ingen transkription, 15 s] men" },
+  { 20.4, "dag, [ingen transkription, 20 s] men" },
+  { 22.5, "dag, [ingen transkription, 22 s] men" },
+}
+
+for _, form in ipairs(FORMS) do
+  T["the pause for a gap of " .. form[1] .. " s is written as hljod writes it"] = function()
+    local lines = { STAMP .. TEXT }
+    local plan = plan_at(lines, "men", gap_after_dag(form[1]))
+    local got, reason = apply(lines[1], plan)
+    eq(got, STAMP .. TEXT:gsub("dag, men", form[2]), { fail_reason = tostring(reason) })
+    eq(plan.warn, false)
+  end
+end
+
+T["it replaces a comma or a full stop, and a question mark or exclamation mark stays"] = function()
+  local ctx = ctx_of(segment("Hur då? Nej, så. Ja!", { 0.1, 1.0, 1.0, 1.0 }))
+  local line = "[00:00.00] SPEAKER_00: Hur då? Nej, så. Ja!"
+  eq(apply(line, plan_at({ line }, "Nej", ctx)), "[00:00.00] SPEAKER_00: Hur då?... Nej, så. Ja!")
+  eq(apply(line, plan_at({ line }, "så", ctx)), "[00:00.00] SPEAKER_00: Hur då? Nej... så. Ja!")
+  eq(apply(line, plan_at({ line }, "Ja", ctx)), "[00:00.00] SPEAKER_00: Hur då? Nej, så... Ja!")
+end
+
+T["a pause that is already there is replaced, not added to"] = function()
+  for _, there in ipairs({
+    "dag..",
+    "dag......",
+    "dag, ..",
+    "dag (2 s)",
+    "dag (1,5s)",
+    "dag, [ingen transkription, 17 s]",
+  }) do
+    local lines = { STAMP .. TEXT:gsub("dag,", there) }
+    local plan = plan_at(lines, "men", gap_after_dag(1.0))
+    eq(apply(lines[1], plan), STAMP .. TEXT:gsub("dag,", "dag..."), { fail_reason = there })
+  end
+  -- The marker for a long gap replaces dots; before a word in lower case the stop of a pause is
+  -- nothing, and before a capital it is a full stop (hljod's text_with_pauses).
+  local lines = { STAMP .. TEXT:gsub("dag,", "dag...") }
+  eq(
+    apply(lines[1], plan_at(lines, "men", gap_after_dag(16))),
+    STAMP .. TEXT:gsub("dag,", "dag [ingen transkription, 16 s]")
+  )
+  local capital = { STAMP .. "Det var en dag... Men huset." }
+  local ctx = ctx_of(segment("Det var en dag... Men huset.", { 0.1, 0.1, 0.1, 16, 0.1 }))
+  eq(apply(capital[1], plan_at(capital, "Men", ctx)), STAMP .. "Det var en dag. [ingen transkription, 16 s] Men huset.")
+end
+
+T["the cursor decides where: before the word it is on, on a space before the next word"] = function()
+  local lines = { STAMP .. TEXT }
+  local ctx = gap_after_dag(1.0)
+  local on_word = apply(lines[1], plan_at(lines, "men", ctx))
+  eq(on_word, STAMP .. TEXT:gsub("dag, men", "dag... men"))
+  local col = lines[1]:find("dag, men", 1, true) - 1 + #"dag,"
+  eq(apply(lines[1], pause.plan(lines, 1, col, nil, ctx)), on_word)
+  -- In the middle of a word it is the same word.
+  eq(apply(lines[1], pause.plan(lines, 1, col + 2, nil, ctx)), on_word)
+end
+
+T["nothing is put in the timestamp, the label, before the first word or after the last"] = function()
+  local lines = { STAMP .. TEXT }
+  local ctx = gap_after_dag(1.0)
+  for _, col in ipairs({ 0, 3, #"[00:00.00] SPEAKER_00" }) do
+    local plan = pause.plan(lines, 1, col, nil, ctx)
+    eq(type(plan.reason), "string", { fail_reason = "col " .. col })
+  end
+  eq(type(pause.plan(lines, 1, #STAMP, nil, ctx).reason), "string")
+  eq(type(pause.plan(lines, 1, #lines[1] + 5, nil, ctx).reason), "string")
+  eq(type(pause.plan({ "" }, 1, 0, nil, ctx).reason), "string")
+end
+
+T["the cursor in a mark gets a message and no edit"] = function()
+  local text = "Det var *en riktigt bra* dag, men huset"
+  local ctx = ctx_of(segment("Det var en riktigt bra dag, men huset", { 0.1, 0.1, 0.1, 0.1, 0.1, 1.0, 0.1 }))
+  local lines = { STAMP .. text }
+  for _, word in ipairs({ "riktigt", "bra*" }) do
+    local plan = plan_at(lines, word, ctx)
+    eq(type(plan.reason), "string", { fail_reason = word })
+    eq(plan.reason:find("mark", 1, true) ~= nil, true)
+  end
+  -- Before and after the mark it is a pause between two words.
+  eq(plan_at(lines, "*en", ctx).reason ~= nil, false)
+  eq(plan_at(lines, "dag,", ctx).reason ~= nil, false)
+  local comment = "Det var [skrattar: lite] en dag"
+  local sound = { STAMP .. comment }
+  eq(type(plan_at(sound, "lite]", ctx).reason), "string")
+end
+
+T["without a certain match the length is not measured: .. and a message"] = function()
+  local ctx = gap_after_dag(2.0)
+  local function not_measured(lines, why)
+    local plan
+    if why == "no ctx" then
+      plan = plan_at(lines, "men", nil)
+    else
+      plan = plan_at(lines, "men", ctx)
+    end
+    eq(plan.text, "..", { fail_reason = why })
+    eq(plan.warn, true, { fail_reason = why })
+    eq(plan.note:find("not measured", 1, true) ~= nil, true, { fail_reason = why })
+  end
+  not_measured({ STAMP .. TEXT }, "no ctx")
+  -- The word before was changed, so the words around the place are not one stretch of the machine's.
+  not_measured({ STAMP .. TEXT:gsub("dag,", "dagg,") }, "a changed word")
+  not_measured({ STAMP .. TEXT:gsub("dag, men", "dag, ny men") }, "a word put in between")
+  -- No word times, and a transcript without words.
+  local plain = { start = 0.0, ["end"] = 5.0, text = TEXT, speaker = "SPEAKER_00" }
+  eq(plan_at({ STAMP .. TEXT }, "men", ctx_of(plain)).text, "..")
+  local timeless = segment(TEXT)
+  for _, word in ipairs(timeless.words) do
+    word.start, word["end"] = nil, nil
+  end
+  eq(plan_at({ STAMP .. TEXT }, "men", ctx_of(timeless)).text, "..")
+  -- Words that are not the words of the text.
+  local odd = segment(TEXT, { 0.1, 0.1, 0.1, 2.0 })
+  odd.words[2].word = "VAR"
+  eq(plan_at({ STAMP .. TEXT }, "men", ctx_of(odd)).text, "..")
+  -- A gap of under half a second.
+  local short = plan_at({ STAMP .. TEXT }, "men", gap_after_dag(0.3))
+  eq(short.text, "..")
+  eq(short.note:find("under half a second", 1, true) ~= nil, true)
+end
+
+T["a pause that is there stays as it is when it cannot be measured"] = function()
+  local lines = { STAMP .. TEXT:gsub("dag,", "dag...") }
+  local plan = plan_at(lines, "men", nil)
+  eq(type(plan.reason), "string")
+  eq(plan.reason:find("left as it is", 1, true) ~= nil, true)
+  eq(plan.text, nil)
+end
+
+T["a pause that is as long as it is measured is not added again"] = function()
+  local lines = { STAMP .. TEXT:gsub("dag,", "dag...") }
+  eq(type(plan_at(lines, "men", gap_after_dag(1.0)).reason), "string")
+end
+
+T["a count is the half seconds, by hand, and nothing is measured"] = function()
+  local lines = { STAMP .. TEXT }
+  local ctx = gap_after_dag(9.0)
+  eq(apply(lines[1], plan_at(lines, "men", ctx, 1)), STAMP .. TEXT:gsub("dag, men", "dag.. men"))
+  eq(apply(lines[1], plan_at(lines, "men", ctx, 3)), STAMP .. TEXT:gsub("dag, men", "dag.... men"))
+  eq(apply(lines[1], plan_at(lines, "men", nil, 4)), STAMP .. TEXT:gsub("dag, men", "dag..... men"))
+  eq(
+    apply(lines[1], plan_at(lines, "men", ctx, 20)),
+    STAMP .. TEXT:gsub("dag, men", "dag" .. string.rep(".", 21) .. " men")
+  )
+  eq(apply(lines[1], plan_at(lines, "men", ctx, 21)), STAMP .. TEXT:gsub("dag, men", "dag (10.5 s) men"))
+  local plan = plan_at(lines, "men", ctx, 3)
+  eq(plan.note, nil)
+end
+
+T["a clip file counted from its first segment is matched at its offset"] = function()
+  local ctx = ctx_of(segment(TEXT, { 0.1, 0.1, 0.1, 2.5, 0.1, 0.1 }, 100.0))
+  local lines = { "[00:00.00] SPEAKER_00: " .. TEXT }
+  local got = apply(lines[1], plan_at(lines, "men", ctx))
+  eq(got, "[00:00.00] SPEAKER_00: " .. TEXT:gsub("dag, men", "dag...... men"))
+end
+
+T["the line is one of several of the segment, with another speaker between"] = function()
+  local machine = segment("Hej alla. Det var en dag, men huset. Alltså", { 0.1, 0.1, 0.1, 0.1, 0.1, 3.0, 0.1, 0.1 })
+  local ctx = ctx_of(machine)
+  local lines = {
+    "[00:00.00] SPEAKER_00: Hej alla.",
+    "SPEAKER_01: Mm.",
+    "SPEAKER_00: Det var en dag, men huset.",
+    "Alltså",
+  }
+  local plan, lnum = plan_at(lines, "men", ctx)
+  eq(lnum, 3)
+  eq(apply(lines[3], plan), "SPEAKER_00: Det var en dag....... men huset.")
+  -- The word after is the first of a line below: the same stretch of the same speaker.
+  local below = plan_at(lines, "Alltså", ctx)
+  eq(below.reason ~= nil or below.text ~= nil, true)
+end
+
+T["two words in two segments of a row are no pause of either"] = function()
+  local one = segment("Det var en dag", {}, 0.0)
+  local two = segment("men huset", {}, 6.0)
+  local ctx = ctx_of(one, two)
+  -- The file has them as one line (the second segment's line deleted): hljod merges them.
+  local lines = { STAMP .. "Det var en dag men huset" }
+  local plan = plan_at(lines, "men", ctx)
+  eq(plan.text, "..")
+  eq(plan.warn, true)
+end
+
+T["the gap is the machine's even when the words around are changed"] = function()
+  local lines = { STAMP .. "Det var verkligen en dag, men sedan huset. Alltså" }
+  local plan = plan_at(lines, "men", gap_after_dag(2.0))
+  eq(plan.text, ".....")
+end
+
+T["the gap between different speakers' words is none"] = function()
+  local machine = segment(TEXT, { 0.1, 0.1, 0.1, 2.0, 0.1, 0.1 })
+  machine.words[5].speaker = "SPEAKER_01"
+  local plan = plan_at({ STAMP .. TEXT }, "men", ctx_of(machine))
+  eq(plan.text, "..")
+  eq(plan.warn, true)
+end
+
+-- In a buffer: one undo step, the cursor, and `.`.
+
+local function scratch(lines)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].undolevels = vim.go.undolevels
+  return buf
+end
+
+T["the key makes one undo step and goes on with `.` at the cursor, with the count"] = function()
+  local buf = scratch({
+    STAMP .. "Det var en dag, men huset. Alltså",
+    "[00:10.00] SPEAKER_00: Ja visst, men nej.",
+  })
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  vim.cmd("normal! gg")
+  vim.api.nvim_win_set_cursor(0, { 1, #STAMP + #"Det var en dag, " })
+  local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  require("hljod.pause").put(buf, 2)
+  local after = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  eq(after[1], STAMP .. "Det var en dag... men huset. Alltså")
+  vim.cmd("undo")
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), before)
+  vim.cmd("redo")
+  vim.api.nvim_win_set_cursor(0, { 2, #"[00:10.00] SPEAKER_00: Ja visst, " })
+  vim.cmd("normal! .")
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[2], "[00:10.00] SPEAKER_00: Ja visst... men nej.")
+  vim.cmd("undo")
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[2], before[2])
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1], after[1])
+  vim.cmd("bwipeout! " .. buf)
+end
+
+T["a buffer that is not modifiable gets a message and no edit"] = function()
+  local buf = scratch({ STAMP .. TEXT })
+  vim.bo[buf].modifiable = false
+  vim.api.nvim_win_set_cursor(0, { 1, #STAMP + #"Det var en dag, " })
+  eq(require("hljod.pause").put(buf, 2), nil)
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { STAMP .. TEXT })
+  vim.cmd("bwipeout! " .. buf)
+end
+
+return T

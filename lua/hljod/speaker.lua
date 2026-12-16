@@ -327,6 +327,9 @@ local function cuts_a_mark(marks, number)
   return false
 end
 
+M.words_of_reply = words_of_reply
+M.cuts_a_mark = cuts_a_mark
+
 --- Where a split of line `lnum` at byte column `col0` (0-based, the cursor) is made:
 --- { cut, first }, where the line keeps its bytes up to `cut` and the text from byte `first` (both
 --- 0-based, `cut` <= `first`, what lies between is spaces and is dropped) moves to a new line
@@ -1403,6 +1406,8 @@ local function context(bufnr)
   end)
   return ok and result or nil
 end
+
+M.context = context
 
 --- The keys write in insert mode in a callback that runs after the keys already typed ahead, and
 --- a macro is all typeahead: what it types would end up in the line the cursor is on. An error
