@@ -612,6 +612,7 @@ local function on_detach(session)
   session.resume_pending = nil
   session.play_span = nil
   session.own_seeks = 0
+  session.seeks_unanswered = 0
   session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
   session.coverage_spans = nil
@@ -638,6 +639,7 @@ local function on_process_exit(session)
   session.resume_pending = nil
   session.play_span = nil
   session.own_seeks = 0
+  session.seeks_unanswered = 0
   session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
   session.loop_on = false
@@ -982,12 +984,19 @@ end
 --- line and A-B loop wraps all emit them).
 local function on_coverage_event(session, event_name)
   if event_name == "seek" then
-    if (session.own_seeks or 0) > 0 then
-      session.own_seeks = session.own_seeks - 1
-    elseif session.paused == true and session.pause_note then
-      -- A seek nobody here sent while paused (mpv's own window): no
-      -- resume rewind.
-      session.pause_note.moved = true
+    local answered = (session.own_seeks or 0) - (session.seeks_unanswered or 0)
+    if answered > 0 then
+      -- One event for every seek mpv has answered: those that arrived together were run as one.
+      session.own_seeks = session.own_seeks - answered
+    else
+      -- A seek nobody here sent (mpv's own window; not a loop wrap or the end of a range, which
+      -- are in the loop and the play-until boundary and which turn the floor off in turn): the
+      -- lines played once are not what is playing any more, so their start is no floor.
+      session.play_span = nil
+      if session.paused == true and session.pause_note then
+        -- While paused: no resume rewind.
+        session.pause_note.moved = true
+      end
     end
     coverage_record(session, coverage.on_seek(session.coverage_tracker))
   elseif event_name == "playback-restart" then
@@ -1447,8 +1456,28 @@ local function send_seek(session, command, cb, user)
     -- A range played once lasts until the position is moved by hand again.
     session.play_span = nil
   end
+  -- The count is of events to expect, so it is right when mpv gives fewer than the seeks sent:
+  --   * a seek that fails (an error reply) or that is not sent (no mpv) gives no event, and is
+  --     taken back;
+  --   * seeks that reach mpv together are run as one and give one event: an event settles every
+  --     seek whose reply has come, since mpv writes a reply before the event of its seek (own_seeks
+  --     counts the seeks sent and not failed, seeks_unanswered those without a reply yet).
+  local proc = session.process
   session.own_seeks = (session.own_seeks or 0) + 1
-  return dispatch(session, command, cb)
+  session.seeks_unanswered = (session.seeks_unanswered or 0) + 1
+  local sent = dispatch(session, command, function(err, ...)
+    -- Not for a process that has gone: its counts were reset with it.
+    if session.process == proc and (session.seeks_unanswered or 0) > 0 then
+      session.seeks_unanswered = session.seeks_unanswered - 1
+      if err ~= nil then
+        session.own_seeks = math.max((session.own_seeks or 0) - 1, 0)
+      end
+    end
+    if cb then
+      return cb(err, ...)
+    end
+  end)
+  return sent
 end
 
 --- How far apart, in seconds, the position at the pause and the position
@@ -1490,7 +1519,8 @@ local function resume_target(session, note, pos, rewind)
   if session.loop_on and session.loop_a ~= nil then
     target = math.max(target, session.loop_a)
   end
-  if session.play_span ~= nil then
+  -- A floor after the place of the pause belongs to something else than this playback.
+  if session.play_span ~= nil and session.play_span.from <= pos then
     target = math.max(target, session.play_span.from)
   end
   target = math.max(math.min(target, pos), 0)

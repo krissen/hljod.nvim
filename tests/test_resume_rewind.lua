@@ -677,6 +677,128 @@ T["the play key and stop in one tick end as they do with rewind 0"] = function()
   end
 end
 
+-- The floor of a range played once holds only while playback is still that of the played lines:
+-- a seek that the plugin did not send (mpv's own window, sent straight over its IPC) ends it,
+-- while playing and while paused. The range is lines 4 and 5 (15 s to 25 s).
+
+local function play_the_range_until(pos)
+  local err = "__pending__"
+  player.play_range(bufnr, 4, 5, function(e)
+    err = e
+  end)
+  helpers.wait_until(function()
+    return err ~= "__pending__"
+  end, "range play started")
+  MiniTest.expect.equality(err, nil)
+  helpers.wait_until(function()
+    return session.paused == false and session.last_time_pos >= pos
+  end, "playing in the range", 40000)
+  MiniTest.expect.equality(session.play_span ~= nil, true)
+end
+
+local function pause_and_wait()
+  player.set_pause(session, true)
+  helpers.wait_until(paused_with_note, "paused")
+  vim.wait(150)
+end
+
+local function listen_to(pos)
+  helpers.wait_until(function()
+    return session.paused == false and session.last_time_pos >= pos
+  end, "listened to " .. pos, 40000)
+end
+
+local FOREIGN_SEEKS = { { "before the range", 4 }, { "past the range", 40 }, { "inside the range", 16 } }
+
+for _, where in ipairs(FOREIGN_SEEKS) do
+  T["a seek in mpv's own window " .. where[1] .. " ends the floor, while playing"] = function()
+    play_the_range_until(16)
+    player.dispatch(session, { "seek", where[2], "absolute+exact" })
+    helpers.wait_until(function()
+      return near(session.last_time_pos, where[2], 0.5) and session.play_span == nil
+    end, "seek landed and the floor ended")
+    if where[2] > 25 then
+      -- Past the end of the range the boundary pauses by itself.
+      helpers.wait_until(paused_with_note, "paused by the end of the range")
+      vim.wait(150)
+    else
+      listen_to(where[2] + 1.2)
+      pause_and_wait()
+    end
+    local noted = session.pause_note.pos
+    local pos = resume_and_read(toggle)
+    -- The full rewind, stopped only by the start of the file.
+    MiniTest.expect.equality(near(pos, math.max(noted - 5, 0), 0.5), true, { fail_reason = noted .. " -> " .. pos })
+  end
+
+  T["a seek in mpv's own window " .. where[1] .. " ends the floor, while paused"] = function()
+    play_the_range_until(16)
+    pause_and_wait()
+    player.dispatch(session, { "seek", where[2], "absolute+exact" })
+    helpers.wait_until(function()
+      return near(session.last_time_pos, where[2], 0.5) and session.play_span == nil
+    end, "seek landed and the floor ended")
+    -- The resume in the window's place is in place, and the next one rewinds.
+    local first = resume_and_read(toggle)
+    MiniTest.expect.equality(near(first, where[2], 0.6), true, { fail_reason = "first resume at " .. first })
+    listen_to(where[2] + 1.2)
+    pause_and_wait()
+    local noted = session.pause_note.pos
+    local pos = resume_and_read(toggle)
+    MiniTest.expect.equality(near(pos, math.max(noted - 5, 0), 0.5), true, { fail_reason = noted .. " -> " .. pos })
+  end
+end
+
+T["the floor of a range played once is not lost by what happens by itself"] = function()
+  play_the_range_until(16)
+  pause_and_wait()
+  local noted = session.pause_note.pos
+  MiniTest.expect.equality(session.play_span ~= nil, true)
+  local pos = resume_and_read(toggle)
+  -- 5 s back from about 16 s is before the range (15 s).
+  MiniTest.expect.equality(pos >= 14.9 and pos <= noted + 1, true, { fail_reason = noted .. " -> " .. pos })
+end
+
+-- The count of seeks sent here (own_seeks) is of events to expect: mpv runs seeks that reach it
+-- together as one and gives one event, and a seek that fails gives none. Left above 0 it would
+-- take the next seek of mpv's own window for one of ours.
+
+T["seeks sent together leave no count behind, and the next seek in mpv's own window is told"] = function()
+  for round = 1, 3 do
+    for i = 1, 4 do
+      player.seek_absolute(session, 5 + round * 10 + i)
+    end
+    helpers.wait_until(function()
+      return near(session.last_time_pos, 5 + round * 10 + 4, 0.2)
+    end, "the last seek landed")
+    vim.wait(300)
+    MiniTest.expect.equality(session.own_seeks, 0, { fail_reason = "round " .. round })
+    MiniTest.expect.equality(session.seeks_unanswered, 0)
+  end
+  play_and_pause(12, 1.5)
+  player.dispatch(session, { "seek", 22, "absolute+exact" })
+  helpers.wait_until(function()
+    return session.pause_note.moved == true
+  end, "the seek of the window is seen as one nobody here sent")
+end
+
+T["a seek that fails leaves no count behind"] = function()
+  local err
+  player.seek_absolute(session, "abc", function(e)
+    err = e or "none"
+  end)
+  helpers.wait_until(function()
+    return err ~= nil
+  end, "the failed seek answered")
+  MiniTest.expect.equality(err ~= "none", true)
+  MiniTest.expect.equality({ session.own_seeks, session.seeks_unanswered }, { 0, 0 })
+  play_and_pause(12, 1.5)
+  player.dispatch(session, { "seek", 22, "absolute+exact" })
+  helpers.wait_until(function()
+    return session.pause_note.moved == true
+  end, "the seek of the window is seen as one nobody here sent")
+end
+
 T["the setting is validated like its neighbours"] = function()
   for _, bad in ipairs({ -1, "5", true, {} }) do
     local ok, err = pcall(config.setup, { resume_rewind_seconds = bad })
