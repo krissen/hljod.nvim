@@ -205,6 +205,24 @@ local function sequence_of(child)
   end)()]])
 end
 
+--- Every problem the save reports, as "rule@line", and what the older warning reports too.
+local function problems_of(child)
+  return child.lua_get([[(function()
+    local session = require("hljod.player").get_session_for_buffer(0)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local out = {}
+    for _, entry in ipairs(require("hljod.parser").unparsed_lines(lines, session.clip_labels)) do
+      out[#out + 1] = "unparsed:" .. entry.category .. "@" .. entry.lnum
+    end
+    local ctx = require("hljod.subs").clip_context(session, 0)
+    for _, problem in ipairs(require("hljod.proof_rules").save_problems(lines, ctx)) do
+      out[#out + 1] = problem.rule .. "@" .. tostring(problem.lnum)
+    end
+    table.sort(out)
+    return out
+  end)()]])
+end
+
 local SETS = {
   { name = "SPEAKER_nn only", cursor = "SPEAKER_02" },
   { name = "a name on one timestamped line", cursor = "Eva" },
@@ -219,6 +237,9 @@ local BELOW_SETS = {
   { name = "a line labelled with the same speaker below", lines = { "$: Svar." } },
   { name = "a blank line and a plain one", lines = { "", "Och mer." } },
   { name = "the next segment without a label", lines = { "[00:15.00] Och sen." } },
+  { name = "a broken timestamp below", lines = { "[00:05,00] Ja." }, broken = true },
+  { name = "a broken timestamp with a label below", lines = { "[00:0x.00] SPEAKER_01: Ja." }, broken = true },
+  { name = "a broken timestamp and a plain line", lines = { "[00:05,00] Ja.", "Och mer." }, broken = true },
 }
 
 for _, set in ipairs(SETS) do
@@ -257,6 +278,7 @@ for _, set in ipairs(SETS) do
             end
             local child = open_child(make_clip(lines, opts))
             local base = sequence_of(child)
+            local problems = problems_of(child)
             local cursor = 3
             local function say(press, what)
               return {
@@ -273,6 +295,19 @@ for _, set in ipairs(SETS) do
               local previous = steps[#steps]
               eq(child.fn.mode(), "n", say(press, "mode"))
               eq(#now, #lines, say(press, "the number of lines"))
+              -- Every problem the save reported before is still reported, on the same line,
+              -- except those of the cursor line (and a problem of the file as a whole, as for a
+              -- name in `speakers` that no line has, which the cursor line may now have).
+              local present = {}
+              for _, entry in ipairs(problems_of(child)) do
+                present[entry] = true
+              end
+              for _, entry in ipairs(problems) do
+                local at = tonumber(entry:match("@(%d+)$"))
+                if at and at ~= cursor then
+                  eq(present[entry], true, say(press, entry .. " is gone"))
+                end
+              end
               if now == previous or vim.deep_equal(now, previous) then
                 -- Refused: nothing changed, and the notice says why and names the lines.
                 eq(
@@ -284,7 +319,11 @@ for _, set in ipairs(SETS) do
                 steps[#steps + 1] = now
                 local after = sequence_of(child)
                 for lnum = 1, #lines do
-                  if lnum ~= cursor and base[tostring(lnum)] then
+                  local in_broken = below.broken and lnum > cursor and lnum <= cursor + #below.lines
+                  if in_broken then
+                    -- Nothing is written on a line the reader cannot read, nor on what follows it.
+                    eq(now[lnum], lines[lnum], say(press, "line " .. lnum .. " was changed: " .. now[lnum]))
+                  elseif lnum ~= cursor and base[tostring(lnum)] then
                     local was, is = base[tostring(lnum)], after[tostring(lnum)]
                     if was[2] == "carried" then
                       -- A guess is never written: the text is what it was, and a line that follows the new
