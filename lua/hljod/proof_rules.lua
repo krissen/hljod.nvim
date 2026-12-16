@@ -141,30 +141,56 @@ end
 -- The signs looked at since the count was last taken (signs_cost).
 local signs_seen = 0
 
---- re.sub with a scan for a pattern: at every character of the set `openers` (a Lua pattern of one
---- byte), `match(at)` gives the byte after the match and what to put in its place, or nil.
-local function replace_marks(text, openers, match)
-  local out, done, from = {}, 1, 1
+--- re.sub with a scan for a pattern: wherever the Lua pattern `openers` is found, `match(at)` gives
+--- the byte after the match and what to put in its place, or nil. Returns the text and how many
+--- places were looked at. `places` (see marks_in) follows the text through the change: the words its
+--- bytes are in, and what was found (not what is only taken away, an arrow).
+local function replace_each(text, openers, match, places)
+  local out, done, from, looked = {}, 1, 1, 0
+  local word_of = {}
+  local function keep_to(last)
+    out[#out + 1] = text:sub(done, last)
+    for byte = done, places and last or 0 do
+      word_of[#word_of + 1] = places.word_of[byte]
+    end
+  end
   while true do
     local at = text:find(openers, from)
     if not at then
       break
     end
-    signs_seen = signs_seen + 1
+    looked = looked + 1
     local after, put = match(at)
     if after then
-      out[#out + 1] = text:sub(done, at - 1)
+      keep_to(at - 1)
       out[#out + 1] = put
+      if places and put ~= "" then
+        places.marks[#places.marks + 1] = { places.word_of[at], places.word_of[after - 1] }
+        -- Where the words inside a mark are put, byte for byte; a sign in its place is no opener.
+        for byte = 1, #put do
+          word_of[#word_of + 1] = places.word_of[math.min(at + byte, after - 1)]
+        end
+      end
       done, from = after, after
     else
       from = at + 1
     end
   end
   if done == 1 then
-    return text
+    return text, looked
   end
-  out[#out + 1] = text:sub(done)
-  return table.concat(out)
+  keep_to(#text)
+  if places then
+    places.word_of = word_of
+  end
+  return table.concat(out), looked
+end
+
+--- `replace_each` for the signs of the marks, which are counted (signs_cost).
+local function replace_marks(text, openers, match, places)
+  local replaced, looked = replace_each(text, openers, match, places)
+  signs_seen = signs_seen + looked
+  return replaced
 end
 
 --- hljod: _TIMED_PAUSE at byte `at`, a "(": digits, a fraction, one space or none, "s". Returns
@@ -189,6 +215,46 @@ end
 --- (parser.flat_spaces). Returns the byte after it, or nil.
 local function inaudible_at(flat, at)
   return flat:match("^.%s*[oO][hH]\195[\150\182][rR][bB][aA][rR][tT]%s*[>%])]()", at) or flat:match("^%(%s*%)()", at)
+end
+
+--- _EMPHASIS at byte `at`, a "*": no digit or asterisk outside it, no space just inside. Returns the
+--- byte after it and the words inside, or nil.
+local function emphasis_at(text, at)
+  local before, first = char_before(text, at), char_at(text, at + 1)
+  if before == "*" or char_kind(before) == "digit" or first == "*" or char_kind(first) == "space" then
+    return nil
+  end
+  local close = text:find("*", at + 1, true)
+  if not close or char_kind(char_before(text, close)) == "space" then
+    return nil
+  end
+  local after = char_at(text, close + 1)
+  if after == "*" or char_kind(after) == "digit" then
+    return nil
+  end
+  return close + 1, text:sub(at + 1, close - 1)
+end
+
+--- _UNCERTAIN at byte `at`, a "(": a pair of round brackets with a word character and no bracket
+--- inside, which is not an inaudible passage or a timed pause (`flat` is the text with flat spaces).
+--- Returns the byte after it and the words inside, or nil.
+local function uncertain_at(text, flat, at)
+  if inaudible_at(flat, at) or timed_pause_at(text, at, true) then
+    return nil
+  end
+  local close = text:find("[()]", at + 1)
+  if not close or text:byte(close) ~= 0x29 then
+    return nil
+  end
+  local inside = text:sub(at + 1, close - 1)
+  if inside:find("[%w_]") then
+    return close + 1, inside
+  end
+  for char in inside:gmatch("[\194-\244][\128-\191]*") do
+    if is_word_kind(char_kind(char)) then
+      return close + 1, inside
+    end
+  end
 end
 
 -- hljod: _HOLE, _PAUSE, _GO_ON. The private-use characters that stand for an inaudible passage, a
@@ -222,6 +288,62 @@ local function machine_signs(text)
   })
 end
 
+-- A raised or a lowered voice, three bytes.
+local ARROW = "\226\134[\145\147]"
+
+--- The first half of read_marks: the text with its marks taken away one kind after the other, so that
+--- a mark may stand around another or across it, and the inaudible passages in it (HOLE), in order.
+--- `keep` is as in read_marks and `places` as in marks_in.
+local function without_marks(text, keep, places)
+  text = text:gsub("\238\128[\128-\130]", "\239\191\189") -- as many bytes
+
+  local holes = {}
+  local flat = parser.flat_spaces(text)
+  text = replace_marks(text, "[<%[(]", function(at)
+    local after = inaudible_at(flat, at)
+    if after then
+      holes[#holes + 1] = table.concat(py_split(text:sub(at, after - 1)))
+    end
+    return after, HOLE
+  end, places)
+
+  -- _EMPHASIS: no digit or asterisk outside it, no space just inside.
+  text = replace_marks(text, "%*", function(at)
+    return emphasis_at(text, at)
+  end, places)
+
+  text = replace_each(text, ARROW, function(at)
+    return at + 3, ""
+  end, places)
+
+  text = replace_marks(text, "[<%[]", function(at)
+    local after = aside_at(text, at)
+    if after then
+      local mark = text:sub(at, after - 1)
+      return after, keep and keep.marks[mark] and mark or " "
+    end
+  end, places)
+  text = replace_marks(text, "%(", function(at)
+    local after = timed_pause_at(text, at)
+    if after then
+      local mark = text:sub(at, after - 1)
+      return after, keep and keep.marks[mark] and mark or (" " .. PAUSE .. " ")
+    end
+  end, places)
+  -- What is left around a sound or a comment.
+  flat = parser.flat_spaces(text)
+  text = replace_marks(text, "%(", function(at)
+    return flat:match("^%(%s*%)()", at), " "
+  end, places)
+
+  -- _UNCERTAIN: a pair of round brackets with a word character and no bracket inside.
+  flat = parser.flat_spaces(text)
+  text = replace_marks(text, "%(", function(at)
+    return uncertain_at(text, flat, at)
+  end, places)
+  return text, holes
+end
+
 --- hljod: read_marks, the words. Returns the words of `text` without marks and a set of the numbers
 --- of those that run on: a pause or "=" follows, which has taken the place of a comma or full stop.
 --- An inaudible passage is one word. `keep` (machine_signs) is the machine's text when `text` is
@@ -238,77 +360,8 @@ local function read_marks(text, keep)
   then
     return py_split(text), runs_on
   end
-  text = text:gsub("\238\128[\128-\130]", "\239\191\189")
-
-  local holes = {}
-  local flat = parser.flat_spaces(text)
-  text = replace_marks(text, "[<%[(]", function(at)
-    local after = inaudible_at(flat, at)
-    if after then
-      holes[#holes + 1] = table.concat(py_split(text:sub(at, after - 1)))
-    end
-    return after, HOLE
-  end)
-
-  -- _EMPHASIS: no digit or asterisk outside it, no space just inside.
-  text = replace_marks(text, "%*", function(at)
-    local before, first = char_before(text, at), char_at(text, at + 1)
-    if before == "*" or char_kind(before) == "digit" or first == "*" or char_kind(first) == "space" then
-      return nil
-    end
-    local close = text:find("*", at + 1, true)
-    if not close or char_kind(char_before(text, close)) == "space" then
-      return nil
-    end
-    local after = char_at(text, close + 1)
-    if after == "*" or char_kind(after) == "digit" then
-      return nil
-    end
-    return close + 1, text:sub(at + 1, close - 1)
-  end)
-
-  text = text:gsub("\226\134[\145\147]", "") -- the arrows
-
-  text = replace_marks(text, "[<%[]", function(at)
-    local after = aside_at(text, at)
-    if after then
-      local mark = text:sub(at, after - 1)
-      return after, keep and keep.marks[mark] and mark or " "
-    end
-  end)
-  text = replace_marks(text, "%(", function(at)
-    local after = timed_pause_at(text, at)
-    if after then
-      local mark = text:sub(at, after - 1)
-      return after, keep and keep.marks[mark] and mark or (" " .. PAUSE .. " ")
-    end
-  end)
-  -- What is left around a sound or a comment.
-  flat = parser.flat_spaces(text)
-  text = replace_marks(text, "%(", function(at)
-    return flat:match("^%(%s*%)()", at), " "
-  end)
-
-  -- _UNCERTAIN: a pair of round brackets with a word character and no bracket inside.
-  flat = parser.flat_spaces(text)
-  text = replace_marks(text, "%(", function(at)
-    if inaudible_at(flat, at) or timed_pause_at(text, at, true) then
-      return nil
-    end
-    local close = text:find("[()]", at + 1)
-    if not close or text:byte(close) ~= 0x29 then
-      return nil
-    end
-    local inside = text:sub(at + 1, close - 1)
-    if inside:find("[%w_]") then
-      return close + 1, inside
-    end
-    for char in inside:gmatch("[\194-\244][\128-\191]*") do
-      if is_word_kind(char_kind(char)) then
-        return close + 1, inside
-      end
-    end
-  end)
+  local holes
+  text, holes = without_marks(text, keep)
 
   local taken = 0
   local function add(token)
@@ -363,6 +416,34 @@ end
 --- and scripts/crosscheck-proof.py --marks. `machine` is the machine's text it is compared with.
 function M.read_marks(text, machine)
   return read_marks(text, machine and machine_signs(machine) or nil)
+end
+
+--- The marks in a text given as its words, as a list of { first, last }: the numbers of the words a
+--- mark begins and ends in. Every mark read_marks takes away is there, in no order, also one inside
+--- another or across one, and the raised and lowered voice, an arrow to the next one of the same kind
+--- (read_marks takes each arrow away by itself). A sign that is not closed is no mark.
+function M.marks_in(words)
+  local text = table.concat(words, " ")
+  local word_of = {} -- the number of the word each byte is in; a space counts to the word before it
+  for number, word in ipairs(words) do
+    for _ = 1, #word + 1 do
+      word_of[#word_of + 1] = number
+    end
+  end
+  local marks = {}
+  local open = {}
+  for at, arrow in text:gmatch("()(" .. ARROW .. ")") do
+    if open[arrow] then
+      marks[#marks + 1] = { open[arrow], word_of[at] }
+      open[arrow] = nil
+    else
+      open[arrow] = word_of[at]
+    end
+  end
+  local seen = signs_seen
+  without_marks(text, nil, { word_of = word_of, marks = marks })
+  signs_seen = seen -- no part of a save (signs_cost)
+  return marks
 end
 
 --- hljod: _unmarked_word. `word` as written but without marks, for finding a noted text again. One
