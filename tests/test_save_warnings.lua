@@ -73,6 +73,9 @@ local T = MiniTest.new_set({
       raw = read_json(FIXTURE .. "/samtal_raw.json")
       base = read_lines(FIXTURE .. "/samtal_proof.txt")
       machine = proof_rules.machine_segments(raw)
+      -- No attach autocommands left by a file that ran before this one: a
+      -- samtal_proof.txt opened here has no audio next to it.
+      require("hljod").setup({ window = false, waveform_editor = false, files = {} })
       config.setup({})
     end,
   },
