@@ -129,10 +129,7 @@ end
 
 --- Seek (paused), play until `seconds` have passed in the recording, pause
 --- and wait until the pause has been seen. Returns the position noted.
---- The listening is taken to have begun long before (listen_start unset)
---- unless keep_start: the cases that are about the rewind itself need room
---- to go back, and the start of the listening has its own cases.
-local function play_and_pause(from, seconds, keep_start)
+local function play_and_pause(from, seconds)
   helpers.seek_confirmed(player, session, from, "seek to " .. from)
   player.set_pause(session, false)
   helpers.wait_until(function()
@@ -140,9 +137,6 @@ local function play_and_pause(from, seconds, keep_start)
       and type(session.last_time_pos) == "number"
       and session.last_time_pos >= from + seconds
   end, "played " .. seconds .. " s from " .. from, 40000)
-  if not keep_start then
-    session.listen_start = nil
-  end
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "pause seen and noted")
   -- Let the last position event land.
@@ -267,7 +261,7 @@ T["the first start and an unknown pause state resume in place"] = function()
   MiniTest.expect.equality(current_pos() >= noted - 0.1, true)
 end
 
-T["pausing again soon after a resume does not creep backwards"] = function()
+T["pausing again soon after a resume goes back the full length again"] = function()
   local noted = play_and_pause(14, 2)
   local first = resume_and_read(toggle)
   -- Pause again after about 1 s: less than the 5 s rewind was played.
@@ -281,7 +275,12 @@ T["pausing again soon after a resume does not creep backwards"] = function()
   local pos = resume_and_read(toggle)
   local first_point = noted - 5
   MiniTest.expect.equality(second_pause - first_point < 5, true)
-  MiniTest.expect.equality(pos >= first_point - 0.3 and pos <= first_point + 2.5, true)
+  MiniTest.expect.equality(
+    pos >= second_pause - 5.3 and pos <= second_pause - 5 + 2.5,
+    true,
+    { fail_reason = "resumed at " .. pos .. " from " .. second_pause }
+  )
+  MiniTest.expect.equality(pos < first_point - 2, true, { fail_reason = "did not go back again: " .. pos })
 end
 
 T["after more than the rewind length the next resume goes back from the new pause"] = function()
@@ -375,8 +374,8 @@ T["the second listening is logged as listened time, without a joined or negative
 end
 
 --- Three presses (resume, pause, resume) with the first chain at some
---- stage: the result is playing, from the first resume point, never further
---- back, and no further forward than the playing since (so it was rewound).
+--- stage: the result is playing and rewound, by one rewind from the first
+--- pause or by two when the pause the second press made was seen first.
 local function three_presses(wait_between)
   local noted = play_and_pause(14, 1.5)
   local point = noted - 5
@@ -393,20 +392,26 @@ local function three_presses(wait_between)
     return session.paused == false
   end, "still playing")
   local pos = current_pos()
-  MiniTest.expect.equality(pos >= point - 0.3, true, { fail_reason = "went back too far: " .. pos .. " < " .. point })
+  MiniTest.expect.equality(
+    pos >= point - 5.5,
+    true,
+    { fail_reason = "went back too far: " .. pos .. " < " .. point - 5 }
+  )
   MiniTest.expect.equality(pos <= point + 4, true, { fail_reason = "not rewound: " .. pos .. " > " .. point })
 end
 
-T["three quick presses, nothing waited for: playing from the resume point"] = function()
+T["three quick presses, nothing waited for: playing, rewound"] = function()
   three_presses(function() end)
 end
 
 T["three presses, the first chain has written its seek and unpause"] = function()
   three_presses(function(n)
     if n == 1 then
-      helpers.wait_until(function()
-        return session.listen_start ~= nil
-      end, "first chain wrote its seek")
+      -- The first chain has sent its seek (and may have seen its event).
+      local before = session.own_seeks or 0
+      vim.wait(2000, function()
+        return (session.own_seeks or 0) > before
+      end, 1)
     end
   end)
 end
@@ -472,7 +477,7 @@ local function seek_landed(time)
   end, "seek landed at " .. time)
 end
 
-T["a resume in place is the start of the listening: pausing soon after does not go back before it"] = function()
+T["a resume in place is not special: pausing soon after goes back the full length"] = function()
   play_and_pause(40, 1.5)
   player.seek_absolute(session, 60)
   seek_landed(60)
@@ -484,11 +489,17 @@ T["a resume in place is the start of the listening: pausing soon after does not 
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused again")
   vim.wait(150)
+  local second_pause = session.pause_note.pos
   local pos = resume_and_read(toggle)
-  MiniTest.expect.equality(pos >= 59.7, true, { fail_reason = "went back before the start: " .. pos })
+  -- 5 s back from about 61 s, past the place the listening began (60).
+  MiniTest.expect.equality(
+    pos >= second_pause - 5.3 and pos <= second_pause - 5 + 2.5,
+    true,
+    { fail_reason = "resumed at " .. pos .. " from " .. second_pause }
+  )
 end
 
-T["the first start of the key is a start too"] = function()
+T["the first start is resumed in place, and the next resume goes back the full length"] = function()
   helpers.seek_confirmed(player, session, 60, "seek to 60")
   local first = resume_and_read(toggle)
   MiniTest.expect.equality(first >= 59.9, true)
@@ -498,16 +509,13 @@ T["the first start of the key is a start too"] = function()
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused")
   vim.wait(150)
+  local second_pause = session.pause_note.pos
   local pos = resume_and_read(toggle)
-  MiniTest.expect.equality(pos >= 59.7, true, { fail_reason = "went back before the start: " .. pos })
-end
-
-T["a position slightly before the start of the listening resumes at the start"] = function()
-  local noted = play_and_pause(40, 1.5)
-  -- mpv reports up to 0.27 s before the place it landed on.
-  session.listen_start = noted + 0.2
-  local pos = resume_and_read(toggle)
-  MiniTest.expect.equality(pos >= noted + 0.15 and pos <= noted + 2.5, true, { fail_reason = "position " .. pos })
+  MiniTest.expect.equality(
+    pos >= second_pause - 5.3 and pos <= second_pause - 5 + 2.5,
+    true,
+    { fail_reason = "resumed at " .. pos .. " from " .. second_pause }
+  )
 end
 
 for _, rewind in ipairs({ 5, 0 }) do
@@ -536,7 +544,6 @@ T["turning the loop off while paused moves nothing: the resume still rewinds"] =
   helpers.wait_until(paused_with_note, "paused")
   vim.wait(150)
   local noted = session.pause_note.pos
-  session.listen_start = nil
   player.toggle_loop(bufnr)
   helpers.wait_until(function()
     return not session.loop_on
@@ -546,52 +553,23 @@ T["turning the loop off while paused moves nothing: the resume still rewinds"] =
   MiniTest.expect.equality(pos <= noted - 4, true, { fail_reason = "resumed in place: " .. pos })
 end
 
-T["turning the loop off while playing leaves the start of the listening"] = function()
-  config.current.loop_back_seconds = 0
-  helpers.seek_confirmed(player, session, 40, "seek to 40")
-  player.toggle_loop(bufnr)
-  helpers.wait_until(function()
-    return session.loop_on and session.paused == false and session.listen_start ~= nil
-  end, "looping", 40000)
-  local start = session.listen_start
-  player.toggle_loop(bufnr)
-  helpers.wait_until(function()
-    return not session.loop_on
-  end, "loop off")
-  vim.wait(300)
-  MiniTest.expect.equality(session.listen_start, start)
-end
-
-T["a loop wrap ends the listening: the next resume goes back to the loop start"] = function()
+T["a loop wrap does not matter: the next resume goes back to the loop start at most"] = function()
   config.current.loop_back_seconds = 0
   config.current.loop_seconds = 3
   helpers.seek_confirmed(player, session, 60, "seek to 60")
   player.toggle_loop(bufnr)
   helpers.wait_until(function()
-    return session.loop_on and session.paused == false and session.listen_start ~= nil
-  end, "looping", 40000)
+    return session.loop_on and session.paused == false and session.last_time_pos >= 62.5
+  end, "near the end of the loop", 40000)
   helpers.wait_until(function()
-    return session.listen_start == nil
-  end, "wrap seen", 40000)
+    return session.last_time_pos <= 61.5
+  end, "wrapped", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused")
   vim.wait(150)
   local pos = resume_and_read(toggle)
   -- 5 s back is before the loop start (60): it stops there.
   MiniTest.expect.equality(pos >= 59.5 and pos <= 62.9, true, { fail_reason = "position " .. pos })
-end
-
-T["a seek in mpv's own window while playing ends the listening"] = function()
-  play_and_pause(40, 1.5, true)
-  MiniTest.expect.equality(session.listen_start ~= nil, true)
-  player.set_pause(session, false)
-  helpers.wait_until(function()
-    return session.paused == false
-  end, "playing")
-  player.dispatch(session, { "seek", 90, "absolute+exact" })
-  helpers.wait_until(function()
-    return session.listen_start == nil
-  end, "start cleared")
 end
 
 T["a seek key that lands where it started still counts as a move"] = function()

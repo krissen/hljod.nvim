@@ -610,9 +610,7 @@ local function on_detach(session)
   session.paused = nil
   session.pause_note = nil
   session.resume_pending = nil
-  session.listen_start = nil
-  session.listen_explicit = false
-  session.listen_start_next = false
+  session.play_span = nil
   session.own_seeks = 0
   session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
@@ -638,9 +636,7 @@ local function on_process_exit(session)
   session.paused = nil
   session.pause_note = nil
   session.resume_pending = nil
-  session.listen_start = nil
-  session.listen_explicit = false
-  session.listen_start_next = false
+  session.play_span = nil
   session.own_seeks = 0
   session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
@@ -934,10 +930,6 @@ local function on_time_pos(session, data)
     return
   end
   session.last_time_pos = data
-  if session.listen_start_next and session.paused == false then
-    session.listen_start_next = false
-    session.listen_start = data
-  end
   coverage.observe(session.coverage_tracker)
   if session.paused == false then
     local closed = coverage.track(session.coverage_tracker, data, coverage_speed(session), coverage_mode(session))
@@ -964,8 +956,6 @@ local function on_pause(session, data)
   session.paused = data
   session.resume_pending = nil
   if data == true then
-    session.listen_explicit = false
-    session.listen_start_next = false
     if was_playing then
       -- Where playback stopped, and how many moves (seeks the user made)
       -- there had been: the resume rewind needs both.
@@ -973,14 +963,6 @@ local function on_pause(session, data)
     end
   else
     session.pause_note = nil
-    if session.listen_explicit then
-      session.listen_explicit = false
-    else
-      -- Unpaused by something that did not say where: the first position
-      -- reported from now is the start of the listening.
-      session.listen_start = nil
-      session.listen_start_next = true
-    end
   end
   coverage_close(session)
   if data == false then
@@ -1002,16 +984,10 @@ local function on_coverage_event(session, event_name)
   if event_name == "seek" then
     if (session.own_seeks or 0) > 0 then
       session.own_seeks = session.own_seeks - 1
-    elseif session.paused == true then
+    elseif session.paused == true and session.pause_note then
       -- A seek nobody here sent while paused (mpv's own window): no
       -- resume rewind.
-      if session.pause_note then
-        session.pause_note.moved = true
-      end
-    else
-      -- A loop wrap, or a seek in mpv's own window while playing: the
-      -- listening that was going on has ended.
-      session.listen_start = nil
+      session.pause_note.moved = true
     end
     coverage_record(session, coverage.on_seek(session.coverage_tracker))
   elseif event_name == "playback-restart" then
@@ -1468,25 +1444,11 @@ end
 local function send_seek(session, command, cb, user)
   if user then
     session.moves = (session.moves or 0) + 1
+    -- A range played once lasts until the position is moved by hand again.
+    session.play_span = nil
   end
   session.own_seeks = (session.own_seeks or 0) + 1
   return dispatch(session, command, cb)
-end
-
---- Playback starts at `pos` with the unpause that follows: the start of the
---- listening now going on, which a resume never goes behind.
-local function begin_listening(session, pos)
-  session.listen_start = pos
-  session.listen_explicit = true
-end
-
---- A seek key (or another action that moves the position by hand): the
---- listening that was going on has ended when playing, or when a play
---- action has just been sent. While paused the next unpause sets it.
-local function end_listening(session)
-  if session.paused ~= true or session.listen_explicit then
-    session.listen_start = nil
-  end
 end
 
 --- How far apart, in seconds, the position at the pause and the position
@@ -1503,10 +1465,6 @@ local END_TOLERANCE = 0.25
 --- make the next press of the key a pause.
 local RESUME_PENDING_MS = 2000
 
---- How far, in seconds, mpv can report a position before the place it was
---- told to seek to, just after the landing (measured up to 0.27 s).
-local UNDERSHOOT = 0.5
-
 --- Where a resume from the pause in `note` starts, or nil to resume in
 --- place. `pos` is the position now.
 ---   * the position was moved while paused (a seek, a play action, a loop
@@ -1514,9 +1472,10 @@ local UNDERSHOOT = 0.5
 ---     pos differs from the position noted): no rewind. Turning the loop
 ---     off moves nothing;
 ---   * paused at the end of the file: no rewind;
----   * otherwise pos - rewind, but never before the start of the listening
----     now going on (session.listen_start, also when mpv reports a position
----     slightly before it), before the start of a loop span, or before 0.
+---   * otherwise pos - rewind, always the full length, also past where the
+---     listening began and also when that makes short pauses creep back;
+---     never before the start of a loop span, of the lines played once
+---     (play_span), or of the file.
 local function resume_target(session, note, pos, rewind)
   if type(pos) ~= "number" or note == nil or type(note.pos) ~= "number" then
     return nil
@@ -1531,21 +1490,18 @@ local function resume_target(session, note, pos, rewind)
   if session.loop_on and session.loop_a ~= nil then
     target = math.max(target, session.loop_a)
   end
-  target = math.min(target, pos)
-  local start = session.listen_start
-  if start ~= nil and pos >= start - UNDERSHOOT then
-    target = math.max(target, start)
+  if session.play_span ~= nil then
+    target = math.max(target, session.play_span.from)
   end
-  target = math.max(target, 0)
-  if math.abs(target - pos) < 0.01 then
+  target = math.max(math.min(target, pos), 0)
+  if pos - target < 0.01 then
     return nil
   end
   return target
 end
 
 --- Resume from a pause with the key, starting a little earlier when the
---- rules in resume_target allow it (`note` is nil when no pause was seen
---- being made, a first start). The position is read first (the pause may
+--- rules in resume_target allow it. The position is read first (the pause may
 --- have been noted a moment before it settled), then the seek and the
 --- unpause are sent back to back: mpv runs them in order, so nothing is
 --- heard from the old place. A newer action that took over the position
@@ -1585,7 +1541,6 @@ local function resume_key(session, note, rewind, cb)
     end
     local target = resume_target(session, note, pos, rewind)
     if target ~= nil then
-      begin_listening(session, target)
       local seek_err
       send_seek(session, { "seek", target, "absolute+exact" }, function(err2)
         seek_err = M.chain_abort(session, proc, bound, err2, token, "position")
@@ -1594,9 +1549,6 @@ local function resume_key(session, note, rewind, cb)
         return seek_err
       end)
       return
-    end
-    if type(pos) == "number" then
-      begin_listening(session, pos)
     end
     unpause()
   end)
@@ -1637,10 +1589,10 @@ function M.toggle_pause(session_or_bufnr, cb)
     M.set_property(session, "pause", true, cb)
     return
   end
-  if session.paused == true and session.state == "connected" then
-    -- Paused, as mpv has reported: the key resumes (with the rewind when
-    -- the pause was seen being made, in place otherwise). A state that is
-    -- not known yet uses the plain cycle.
+  if rewind > 0 and session.paused == true and note and session.state == "connected" then
+    -- Only a pause that was seen being made (note), with the pause state
+    -- known: a first start, an unknown state, or rewind 0 resumes with the
+    -- cycle, as before the rewind existed.
     resume_key(session, note, rewind, cb)
     return
   end
@@ -1662,7 +1614,6 @@ function M.seek_absolute(session_or_bufnr, time, cb)
   local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "position" })
-    end_listening(session)
     send_seek(session, { "seek", time, "absolute+exact" }, cb, true)
   end
 end
@@ -1682,7 +1633,6 @@ function M.seek_relative(session_or_bufnr, delta, cb)
   local session = require_session(session_or_bufnr, cb)
   if session then
     begin_writes(session, { "position" })
-    end_listening(session)
     -- no-state: the seek response callback only notifies; it touches no session state
     send_seek(session, { "seek", delta, "relative+exact" }, function(err)
       if not err then
@@ -1805,7 +1755,6 @@ local function play_segment_start(bufnr, start, cb)
   local proc = started == nil and session.process or nil
   local bound = session.bufnr
   local token = begin_writes(session, { "position", "pause" })
-  begin_listening(session, start)
   send_seek(session, { "seek", start, "absolute+exact" }, function(err)
     local abort = M.chain_abort(session, proc, bound, err, token, "pause")
     if abort then
@@ -1878,7 +1827,6 @@ function M.play_from_start(session_or_bufnr, cb)
   end
   local proc = started == nil and session.process or nil
   local token = begin_writes(session, { "position", "pause" })
-  begin_listening(session, 0)
   send_seek(session, { "seek", 0, "absolute+exact" }, function(err)
     local abort = M.chain_abort(session, proc, bufnr, err, token, "pause")
     if abort then
@@ -1953,7 +1901,6 @@ local function engage_loop(session, bufnr, proc, bound, token, start_t, end_t, e
       end
       return
     end
-    begin_listening(session, start_t)
     send_seek(session, { "seek", start_t, "absolute+exact" }, function(err_seek)
       local abort_seek = M.chain_abort(session, proc, bound, err_seek, token, "pause")
       if abort_seek then
@@ -2239,7 +2186,6 @@ local function run_play_range(bufnr, plan0, cb)
       follow.clear_loop_range(session)
       status.update(session)
     end
-    begin_listening(session, plan.start_t)
     send_seek(session, { "seek", plan.start_t, "absolute+exact" }, function(err)
       local abort = M.chain_abort(session, proc, bound, err, token, "pause")
       if abort then
@@ -2263,6 +2209,8 @@ local function run_play_range(bufnr, plan0, cb)
         end
       end)
     end, true)
+    -- The lines played once: a resume rewind stays inside them.
+    session.play_span = { from = plan.start_t }
   end)
 end
 

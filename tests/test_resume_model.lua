@@ -3,7 +3,7 @@
 -- position and the playing state are checked against a small reference
 -- model of the rules (design.md, "Resume rewind"): a move while paused (a
 -- seek, a play action, a loop on) gives a resume in place; otherwise the
--- resume goes to max(pause - rewind, start of the listening, loop start, 0).
+-- resume goes to max(pause - rewind, loop start, 0), always the full rewind.
 -- A fixed seed and a bounded number of sequences run in the suite; more with
 --   HLJOD_MODEL_SEQUENCES=300 HLJOD_MODEL_SEED=<n> make test
 -- (a sequence takes about 6 s). A failure names the seed of its sequence and
@@ -163,9 +163,9 @@ local function run_sequence(seed)
       error(message .. "\n  " .. table.concat(log, "\n  "), 0)
     end
   end
-  -- The model. start is the start of the listening now going on: a number,
-  -- nil (none) or "unknown" (after a pair of presses too quick to tell).
-  local m = { paused = true, note = false, moved = false, start = nil, loop_a = nil }
+  -- The model. quick: the pause state after a pair of presses too quick to
+  -- tell is not known well enough for an exact target (bounds only).
+  local m = { paused = true, note = false, moved = false, quick = false, loop_a = nil }
   helpers.seek_confirmed(player, session, math.random(20, 90), "start position")
   local function toggle_key()
     player.toggle_pause(session)
@@ -182,25 +182,27 @@ local function run_sequence(seed)
         target = math.max(target, m.loop_a)
         target = math.min(target, p)
       end
-      if type(m.start) == "number" and p >= m.start - 0.5 then
-        target = math.max(target, m.start)
-      end
       target = math.max(target, 0)
     end
     log[#log + 1] = string.format(
-      "resume from %.2f (note %s, moved %s, start %s): model target %.2f",
+      "resume from %.2f (note %s, moved %s, quick %s): model target %.2f",
       p,
       tostring(m.note),
       tostring(m.moved),
-      tostring(m.start),
+      tostring(m.quick),
       target
     )
     toggle_key()
     settle(false, "resume")
     local r = fresh_pos()
     check(session.paused == false, "not playing after the resume")
-    if m.start == "unknown" then
-      check(r >= p - rewind - 0.35 and r <= p + 1.8, string.format("resume at %.2f outside the bounds from %.2f", r, p))
+    if m.quick then
+      -- The first press of the pair may have rewound, and the pause it was
+      -- cut by may then be rewound again: at most two rewinds.
+      check(
+        r >= p - 2 * rewind - 0.35 and r <= p + 1.8,
+        string.format("resume at %.2f outside the bounds from %.2f", r, p)
+      )
     else
       check(
         r >= target - 0.35 and r <= target + 1.8,
@@ -208,15 +210,13 @@ local function run_sequence(seed)
       )
     end
     checked = checked + 1
-    -- After a pair of presses too quick to tell, where the listening began
-    -- stays unknown until something sets it.
-    m.paused, m.note, m.moved, m.start = false, false, false, m.start == "unknown" and "unknown" or target
+    m.paused, m.note, m.moved, m.quick = false, false, false, false
   end
 
   local function pause()
     toggle_key()
     settle(true, "pause")
-    m.paused, m.note, m.moved = true, true, false
+    m.paused, m.note, m.moved, m.quick = true, true, false, false
     log[#log + 1] = string.format("pause at %.2f", fresh_pos())
   end
 
@@ -242,8 +242,6 @@ local function run_sequence(seed)
       player.seek_relative(session, delta)
       if m.paused then
         m.moved = true
-      else
-        m.start = nil
       end
       vim.wait(SETTLE_MS)
     end,
@@ -256,7 +254,7 @@ local function run_sequence(seed)
       vim.api.nvim_win_set_cursor(0, { line, 0 })
       player.play_from_line(bufnr)
       settle(false, "play from line")
-      m.paused, m.note, m.moved, m.start = false, false, false, (line - 1) * 5
+      m.paused, m.note, m.moved, m.quick = false, false, false, false
     end,
     function() -- loop on or off
       if m.loop_a then
@@ -275,7 +273,7 @@ local function run_sequence(seed)
           return session.loop_on and session.paused == false
         end, "loop on", 15000)
         vim.wait(SETTLE_MS)
-        m.loop_a, m.paused, m.note, m.moved, m.start = session.loop_a, false, false, false, session.loop_a
+        m.loop_a, m.paused, m.note, m.moved, m.quick = session.loop_a, false, false, false, false
       end
     end,
     function() -- speed
@@ -284,7 +282,7 @@ local function run_sequence(seed)
       player.set_speed_percent(session, percent)
       vim.wait(100)
     end,
-    function() -- two quick presses from a pause: paused again, start unknown
+    function() -- two quick presses from a pause: paused again
       if not m.paused then
         return
       end
@@ -296,7 +294,7 @@ local function run_sequence(seed)
       toggle_key()
       vim.wait(SETTLE_MS * 2)
       check(session.paused == true, "two quick presses did not end paused")
-      m.start = "unknown"
+      m.quick = true
       m.note = m.note or "unknown"
     end,
   }
