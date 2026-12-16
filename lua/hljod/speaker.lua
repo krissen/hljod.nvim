@@ -535,10 +535,11 @@ local function stretch_starts(lnums)
   return out
 end
 
---- The plan for changing the speaker of line `lnum`: { kind = "switch", lnum, from, to, label,
---- current, guess, known, writes, guessed, finished } where the 0-based byte columns `from` to
---- `to` (exclusive) are the label that is replaced by `label` (nothing when the line has none,
---- then from == to), `current` is the speaker the line has now (`guess` when that is carried over
+--- The plan for changing the speaker of line `lnum`: { kind = "switch", lnum, from, to, separator,
+--- label, current, guess, known, writes, guessed, finished } where the 0-based byte columns `from`
+--- to `to` (exclusive) are the label that is replaced by `label`; an empty one (`[00:12.34] : text`)
+--- is a label, and keeps its separator, while a line that has no label gets `label .. ": "` written
+--- at `from` (`separator` is true, and from == to), `current` is the speaker the line has now (`guess` when that is carried over
 --- from the segment before), `writes` is { [lnum] = label } for the lines that get their own
 --- speaker as a label so that they keep it, `guessed` the lines that follow the new speaker
 --- because their speaker was only a guess (nothing is written on them), `known` the speakers it
@@ -584,14 +585,29 @@ function M.plan_switch(lines, lnum, ctx, run)
     return { reason = "this line has no transcript text, so it has no speaker to change" }
   end
   local bom = line:sub(1, 3) == "\239\187\191" and 3 or 0
-  local from, to = 0, 0
+  -- The bytes `from` to `to` (0-based, exclusive) are the label that is replaced; a line that has
+  -- no label gets `label .. ": "` written at `from` (`separator`). Whether there is a label is
+  -- asked of the parser (split_label, which also finds an empty one, as in `[00:12.34] : text`),
+  -- not guessed from the length of the speaker; an existing label keeps the separator it has.
+  local from, to, separator = 0, 0, true
   local timestamped = parser.parse_line(line) ~= nil
   if timestamped then
-    local _, _, _, _, at = parser.split_timestamp(line:sub(bom + 1))
+    local _, _, _, rest, at = parser.split_timestamp(line:sub(bom + 1))
     from = bom + at - 1
-    to = from + #part.speaker
+    to = from
+    local existing = parser.split_label(rest)
+    if not existing then
+      -- "label:" with nothing after the colon, for a label the reader knows.
+      local bare = parser.empty_label(rest)
+      existing = bare ~= nil and bare == part.speaker and bare or nil
+    end
+    if existing then
+      to = from + #existing
+      separator = false
+    end
   elseif parser.starts_a_speaker_line(lines, lnum, labels) then
     to = #parser.split_label(line)
+    separator = false
   end
   local entries = M.sequence(lines, ctx and ctx.segments, labels)
   local current, source = "", "carried"
@@ -608,7 +624,7 @@ function M.plan_switch(lines, lnum, ctx, run)
   -- one in the order is tried.
   local function switched_lines(candidate)
     local finished = vim.list_slice(lines)
-    finished[lnum] = line:sub(1, from) .. candidate .. (from == to and ": " or "") .. line:sub(to + 1)
+    finished[lnum] = line:sub(1, from) .. candidate .. (separator and ": " or "") .. line:sub(to + 1)
     return finished
   end
   local finished
@@ -656,6 +672,7 @@ function M.plan_switch(lines, lnum, ctx, run)
     lnum = lnum,
     from = from,
     to = to,
+    separator = separator,
     label = label,
     current = current,
     guess = source == "carried",
@@ -1272,7 +1289,7 @@ function M.switch(bufnr)
     plan.from,
     plan.lnum - 1,
     plan.to,
-    { plan.label .. (plan.from == plan.to and ": " or "") }
+    { plan.label .. (plan.separator and ": " or "") }
   )
   local states = series and series.states or { plan.base_lines }
   if #states >= 32 then

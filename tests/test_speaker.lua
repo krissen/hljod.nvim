@@ -362,6 +362,24 @@ T["plan_switch: the label is replaced where it is and written where there is non
   eq(speaker.plan_switch(lines, 4).current, "SPEAKER_01")
 end
 
+T["plan_switch: an empty label is a label: its separator is kept, none is written twice"] = function()
+  local function finished(line, lnum)
+    local plan = speaker.plan_switch({ "[00:00.00] SPEAKER_00: Hej.", line }, lnum or 2)
+    return plan.finished[lnum or 2], plan.separator
+  end
+  eq({ finished("[00:12.34] : She said: yes, really") }, { "[00:12.34] SPEAKER_01: She said: yes, really", false })
+  eq({ finished("[00:12.34] : Hej") }, { "[00:12.34] SPEAKER_01: Hej", false })
+  -- The separator the line has, whatever its spaces.
+  eq({ finished("[00:12.34]   :   Hej") }, { "[00:12.34]   SPEAKER_01:   Hej", false })
+  eq({ finished("[00:12.34]\194\160:\194\160Hej") }, { "[00:12.34]\194\160SPEAKER_01:\194\160Hej", false })
+  -- No label at all: the label and its separator are written, in front of the text.
+  eq({ finished("[00:12.34] Hej") }, { "[00:12.34] SPEAKER_01: Hej", true })
+  eq({ finished("[00:12.34]   Hej") }, { "[00:12.34]   SPEAKER_01: Hej", true })
+  -- With a BOM on the first line.
+  local plan = speaker.plan_switch({ "\239\187\191[00:00.00] : Hej.", "[00:05.00] SPEAKER_01: Tack." }, 1)
+  eq(plan.finished[1], "\239\187\191[00:00.00] " .. plan.label .. ": Hej.")
+end
+
 T["plan_switch: a label in front of a line with Unicode spaces and a BOM keeps every other byte"] = function()
   local line = "\239\187\191[00:00.00]\194\160SPEAKER_00: Hej\194\160du."
   local plan = speaker.plan_switch({ line, "[00:05.00] SPEAKER_01: Tack." }, 1)

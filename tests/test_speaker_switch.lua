@@ -514,6 +514,168 @@ T["an UNKNOWN turn followed by a plain line, with UNKNOWN on another line: the l
   eq(notes(child), {})
 end
 
+-- The form of the cursor line. A line's prefix has forms that the sets above do not have: the
+-- label and the separators are asked of the parser and kept as the line has them, whatever its
+-- spaces, and an empty label (`[00:12.34] : She said: yes`, which json_to_proof_lines writes) is a
+-- label. {timestamp and label, timestamp without a label, timestamp and empty label, untimed label,
+-- plain continuation} x {one space, several, a no-break space} x {text with and without a colon}
+-- x {a BOM on the first line, the cursor line first, or not} x {JSON, no JSON}, four presses
+-- each (a full cycle). The oracle is the one above for every other line, and the text the reader
+-- gives the cursor line is the same before and after each press, with the bytes of its head kept,
+-- and one `u` per press restores the bytes.
+
+local BOM = "\239\187\191"
+local SEPARATORS = { one = " ", several = "   ", ["a no-break space"] = "\194\160" }
+local TEXTS = { ["without a colon"] = "Berätta mig.", ["with a colon"] = "Berätta: hur gick det" }
+
+local FORMS = {
+  {
+    name = "timestamp and label",
+    timestamped = true,
+    build = function(sep, text)
+      return "[00:10.00]" .. sep .. "SPEAKER_02:" .. sep .. text, "[00:10.00]" .. sep
+    end,
+  },
+  {
+    name = "timestamp without a label",
+    timestamped = true,
+    build = function(sep, text)
+      return "[00:10.00]" .. sep .. text, "[00:10.00]" .. sep
+    end,
+  },
+  {
+    name = "timestamp and empty label",
+    timestamped = true,
+    build = function(sep, text)
+      return "[00:10.00]" .. sep .. ":" .. sep .. text, "[00:10.00]" .. sep
+    end,
+  },
+  {
+    name = "untimed label",
+    build = function(sep, text)
+      return "SPEAKER_02:" .. sep .. text, ""
+    end,
+  },
+  {
+    name = "plain continuation",
+    only_one_space = true,
+    build = function(_, text)
+      return text, ""
+    end,
+  },
+}
+
+for _, form in ipairs(FORMS) do
+  for sep_name, sep in pairs(SEPARATORS) do
+    for text_name, text in pairs(TEXTS) do
+      for _, bom in ipairs(form.timestamped and { false, true } or { false }) do
+        for _, with_json in ipairs({ false, true }) do
+          if not (form.only_one_space and sep_name ~= "one") then
+            T[string.format(
+              "form: %s, %s space, text %s%s, %s",
+              form.name,
+              sep_name,
+              text_name,
+              bom and ", a BOM on the first line" or "",
+              with_json and "JSON" or "no JSON"
+            )] = function()
+              local cursor_line, head = form.build(sep, text)
+              local lines
+              local cursor
+              if bom then
+                lines = { cursor_line, "Och mer.", "[00:30.00] SPEAKER_01: Nej." }
+                cursor = 1
+              else
+                lines = vim.list_slice(HEAD)
+                if not form.timestamped then
+                  -- An untimed line belongs to the segment above it.
+                  lines[#lines + 1] = "[00:10.00] SPEAKER_02: Först."
+                end
+                lines[#lines + 1] = cursor_line
+                cursor = #lines
+                vim.list_extend(lines, { "Och mer.", "[00:30.00] SPEAKER_01: Nej." })
+              end
+              local opts = {}
+              if with_json then
+                opts.machine = {
+                  { 0, "Hej.", "SPEAKER_00" },
+                  { 5, "Tack.", "SPEAKER_01" },
+                  { 10, "Berätta mig. Och mer.", "SPEAKER_02" },
+                  { 30, "Nej.", "SPEAKER_01" },
+                }
+              end
+              local child = open_child(make_clip(lines, opts))
+              if bom then
+                child.api.nvim_buf_set_lines(0, 0, 1, false, { BOM .. cursor_line })
+                lines[1] = BOM .. cursor_line
+                head = BOM .. head
+              end
+              local base_state = reader_state(child)
+              local function say(press, what)
+                return { fail_reason = string.format("%s, press %d: %s", vim.inspect(cursor_line), press, what) }
+              end
+              local steps = { lines }
+              for press = 1, 4 do
+                put_cursor(child, cursor, 0)
+                child.lua("_G.notes = {}")
+                child.type_keys(",p")
+                local now = lines_of(child)
+                local named = table.concat(notes(child), "\n")
+                local refused = vim.deep_equal(now, steps[#steps])
+                if refused then
+                  -- A refusal changes nothing and says why: a text with a colon on a line without a
+                  -- label reads as a label of that line (a name that only the line has), and the
+                  -- plain line below depends on it.
+                  eq(contains(named, "nothing is changed"), true, say(press, "no change and no notice: " .. named))
+                else
+                  steps[#steps + 1] = now
+                end
+                if not refused then
+                  eq(#now, #lines, say(press, "the number of lines"))
+                  local after_state = reader_state(child)
+                  -- The text the reader gives the cursor line is what it was, and its head and its
+                  -- text are the same bytes: only the label changed.
+                  eq(
+                    after_state[tostring(cursor)].text,
+                    base_state[tostring(cursor)].text,
+                    say(press, "the text of the cursor line: " .. now[cursor])
+                  )
+                  eq(now[cursor]:sub(-#text), text, say(press, "the end of the line: " .. now[cursor]))
+                  if form.timestamped then
+                    eq(now[cursor]:sub(1, #head), head, say(press, "the head of the line: " .. now[cursor]))
+                  end
+                  -- No separator is written twice: the label is followed by the separator the line
+                  -- had, or by one ": " when it had no label.
+                  local label_and_rest = now[cursor]:sub(#head + 1)
+                  eq(label_and_rest:find("^SPEAKER_%d+:") ~= nil, true, say(press, "the label: " .. now[cursor]))
+                  local expected_separator = (
+                    form.name == "timestamp without a label" or form.name == "plain continuation"
+                  )
+                      and " "
+                    or sep
+                  eq(
+                    (label_and_rest:gsub("^SPEAKER_%d+:", "")),
+                    expected_separator .. text,
+                    say(press, "the separator: " .. now[cursor])
+                  )
+                  local wrong = others_differ(base_state, after_state, function(lnum)
+                    return lnum
+                  end, { [cursor] = true }, named)
+                  eq(wrong, nil, say(press, tostring(wrong)))
+                end
+              end
+              for index = #steps - 1, 1, -1 do
+                child.type_keys("u")
+                eq(lines_of(child), steps[index], { fail_reason = "undo to step " .. index })
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
 -- A line with a label of its own is never taken for a plain line: a labelled UNKNOWN line, in
 -- another segment or directly below, makes the switch refuse, as for any other name, with advice
 -- that fits UNKNOWN. And a broken timestamp does not hide a name that would be lost.
