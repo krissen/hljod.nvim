@@ -197,6 +197,8 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 
 Mappings are buffer-local (only on proofreading buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "§" })` selects the section-sign prefix on a Swedish keyboard, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. The action names `seek_back_3`, `seek_forward_3`, `speed_70`, `speed_100` and `speed_140` are historical: they name the key slot, not the amount, which follows the settings above (key descriptions, `:HljodHelp` and the winbar show the configured values). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type; without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss` / `STOPPED`, with `COMPARE` added while the overlay is on), the speed, and a short key reminder.
 
+The help window groups the keys by what one is doing (playback, loop, speaker lines, moving and reading, annotations, the rest) and shows them as they are mapped in your setup. It scrolls like any window (`j`, `k`, `<C-d>`, `<C-u>`, the mouse wheel); the footer says where in the text you are when not all of it fits, and `q` or `<Esc>` closes it.
+
 ## Settings
 
 All settings go in `require("hljod").setup({ ... })`; defaults shown:
