@@ -215,8 +215,8 @@ local function check(session, bufnr, unparsed)
   return entries
 end
 
---- One message per problem of save_problems, with the line number and what to do; those that
---- write_revised has already told are not repeated.
+--- One message per problem of save_problems (what --proof refuses), with the line number and what to
+--- do; those that write_revised has already told are not repeated.
 local function tell_each(entries)
   local problems = vim.tbl_filter(function(entry)
     return not entry.extra and not entry.reported
@@ -227,9 +227,7 @@ local function tell_each(entries)
       break
     end
     local where = problem.lnum and ("line " .. problem.lnum) or "the file"
-    local refused = proof_rules.severity(problem.rule) == "ERROR"
-    local head = refused and "hljod: --proof refuses " or "hljod: "
-    notify(head .. where .. ": " .. proof_rules.save_problem_text(problem), vim.log.levels.WARN)
+    notify("hljod: --proof refuses " .. where .. ": " .. proof_rules.save_problem_text(problem), vim.log.levels.WARN)
   end
 end
 
