@@ -116,10 +116,8 @@ local function oracle(kind, key, count)
   end
   open(lines, false)
   local row, col
-  if empty then
-    row, col = 3, 0
-  elseif key:find("^[bBg(]") then
-    row, col = 3, 0 -- the first character of the line below
+  if empty or key:find("^[bBg(]") then
+    row, col = 3, 0 -- the empty line itself, or the first character of the line below
   else
     row, col = 2, #TEXTS[2] - 1 -- the last character of the line above
   end
