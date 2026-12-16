@@ -965,8 +965,8 @@ end
 -- The class: the cursor line is in an unreadable stretch, a line whose timestamp does not parse and
 -- what follows it up to the next timestamp. The reader gives all of it the speaker of the line
 -- above, which is not the speaker it has once the timestamp is mended (here SPEAKER_01), so a label
--- chosen from that reading or written on it is a guess from the wrong reading. The switch refuses
--- on every line of the stretch, with a notice that names the broken line, and writes nothing.
+-- chosen from that reading or written on it is a guess from the wrong reading. All four keys refuse
+-- on every line of the stretch, with a notice that names the broken line, and write nothing.
 
 local STRETCH = {
   { name = "the broken line", at = 2, col = #"[00:05,00] SPEAKER_01: Sec ", broken = 2 },
@@ -977,7 +977,7 @@ local STRETCH = {
 }
 
 for _, place in ipairs(STRETCH) do
-  for _, key in ipairs({ "p" }) do
+  for _, key in ipairs({ "o", "i", "I", "p" }) do
     T[string.format("class: %s of an unreadable stretch, `%s` refuses", place.name, key)] = function()
       local lines = {
         "[00:00.00] SPEAKER_00: First",

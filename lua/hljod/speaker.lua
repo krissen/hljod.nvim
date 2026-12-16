@@ -279,6 +279,10 @@ end
 --- The plan for a new reply below line `lnum`: { kind = "reply", lnum, label, below } (`below` as
 --- in below_of).
 function M.plan_reply(lines, lnum, ctx)
+  local reason = unreadable_reason(lines, lnum, labels_of(ctx))
+  if reason then
+    return { reason = reason }
+  end
   local before, after = M.around(M.sequence(lines, ctx and ctx.segments, labels_of(ctx)), lnum)
   return {
     kind = "reply",
@@ -332,6 +336,10 @@ end
 --- { kind = "split", lnum, cut, first, label, below }, see split_point for the cut. Without a split
 --- the plan is { reason = ... }.
 function M.plan_split(lines, lnum, col0, ctx)
+  local reason = unreadable_reason(lines, lnum, labels_of(ctx))
+  if reason then
+    return { reason = reason }
+  end
   local point = split_point(lines, lnum, col0, ctx)
   if point.reason then
     return point
@@ -380,6 +388,10 @@ end
 --- reply's speaker like the text of a split, so `below` is as for a split. With `own` the moved
 --- text carries on the cursor line's speaker, so the lines below keep theirs and `below` is nil.
 function M.plan_interject(lines, lnum, col0, ctx)
+  local reason = unreadable_reason(lines, lnum, labels_of(ctx))
+  if reason then
+    return { reason = reason }
+  end
   local point = split_point(lines, lnum, col0, ctx)
   if point.reason then
     return point
@@ -1253,6 +1265,10 @@ function M.new_reply(bufnr)
   end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local plan = M.plan_reply(lines, vim.api.nvim_win_get_cursor(0)[1], context(bufnr))
+  if plan.reason then
+    notify(plan.reason)
+    return nil
+  end
   run(bufnr, plan)
   return plan
 end
