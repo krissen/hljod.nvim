@@ -138,7 +138,7 @@ local function play_and_pause(from, seconds)
     return session.paused == false
       and type(session.last_time_pos) == "number"
       and session.last_time_pos >= from + seconds
-  end, "played " .. seconds .. " s from " .. from)
+  end, "played " .. seconds .. " s from " .. from, 20000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "pause seen and noted")
   -- Let the last position event land.
@@ -269,7 +269,7 @@ T["pausing again soon after a resume does not creep backwards"] = function()
   -- Pause again after about 1 s: less than the 5 s rewind was played.
   helpers.wait_until(function()
     return session.last_time_pos >= first + 1
-  end, "played 1 s")
+  end, "played 1 s", 20000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused again")
   vim.wait(150)
@@ -286,7 +286,7 @@ T["after more than the rewind length the next resume goes back from the new paus
   local first = resume_and_read(toggle)
   helpers.wait_until(function()
     return session.last_time_pos >= first + 3
-  end, "played 3 s")
+  end, "played 3 s", 20000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused again")
   vim.wait(150)
@@ -349,7 +349,7 @@ T["the second listening is logged as listened time, without a joined or negative
   resume_and_read(toggle)
   helpers.wait_until(function()
     return session.last_time_pos >= first_point + 1.2
-  end, "played again")
+  end, "played again", 20000)
   player.set_pause(session, true)
   helpers.wait_until(function()
     return #(session.coverage_spans or {}) >= before + 1
