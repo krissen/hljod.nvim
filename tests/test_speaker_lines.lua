@@ -838,7 +838,7 @@ end
 -- A name that only the cursor line has, and UNKNOWN. The keys that put in lines (`o`, `i`, `I`)
 -- leave the cursor line where it is with its label (the cut keeps the front of the line), so no
 -- name is taken from the reader. What they can change is the speaker of a line below, and the
--- invariant is the one of the switch, with the reader as the oracle: every other line has the
+-- invariant has the reader as the oracle: every other line has the
 -- same speaker and the same text as before, or no label of its own and a notice names it.
 
 local NAMED_BELOW = {
@@ -886,6 +886,78 @@ for _, name in ipairs({ "Eva", "UNKNOWN" }) do
           eq(lines_of(child), lines, { fail_reason = action .. ": one u" })
         end
       end
+    end
+  end
+end
+
+-- A timestamped line with an explicit empty label and text (`[00:12.34] : She said: yes, really`,
+-- which parser.json_to_proof_lines writes): the label is empty and the separator after it is
+-- kept as it is. No separator is doubled or lost, the lines the keys leave are read with the
+-- speaker and text they should have (the one invariant over every other line), and the save
+-- reports nothing new.
+
+local EMPTY_LABEL = "[00:12.34] : She said: yes, really"
+
+for _, with_json in ipairs({ false, true }) do
+  for _, action in ipairs({ "o", "I", "i" }) do
+    T[string.format(
+      "an explicit empty label: %s, %s",
+      action,
+      with_json and "the transcript has a speaker" or "no JSON"
+    )] = function()
+      local lines = { "[00:00.00] SPEAKER_00: Hej.", EMPTY_LABEL, "Och mer.", "[00:20.00] SPEAKER_01: Tack." }
+      local machine = nil
+      if with_json then
+        machine = {
+          { 0, "Hej.", "SPEAKER_00" },
+          { 12.34, "She said: yes, really Och mer.", "SPEAKER_02" },
+          { 20, "Tack.", "SPEAKER_01" },
+        }
+      end
+      local child = open_child(make_clip(lines, { machine = machine }))
+      local base = child_helpers.reader_state(child)
+      local problems = problems_of(child)
+      put_cursor(child, 2, action == "o" and 0 or #"[00:12.34] : She said: ye")
+      child.lua("_G.notes = {}")
+      child.type_keys("," .. action)
+      wait_mode(child, "s")
+      child.type_keys("<Tab>")
+      if action ~= "I" then
+        child.type_keys("Mm.")
+      end
+      finish(child)
+      local now = lines_of(child)
+      -- The head of the line is what it was, up to the cut: one separator after the empty label.
+      eq(now[2]:sub(1, #"[00:12.34] : She"), "[00:12.34] : She")
+      eq(now[2]:find("^%[00:12%.34%] : [^:%s]") ~= nil, true, { fail_reason = now[2] })
+      if action == "o" then
+        eq(now[2], EMPTY_LABEL)
+      else
+        eq(now[2], "[00:12.34] : She said:")
+      end
+      -- Nothing is lost: the text of the lines, in order, is the text of the line and what was put in.
+      local text = {}
+      for lnum = 2, #now - 1 do
+        text[#text + 1] = (now[lnum]:gsub("^%[[^%]]*%] ", ""):gsub("^[%w_]*: ", ""))
+      end
+      local joined = table.concat(text, " ")
+      for _, word in ipairs({ "She", "said:", "yes,", "really", "Och", "mer." }) do
+        eq(joined:find(word, 1, true) ~= nil, true, { fail_reason = action .. ": " .. word .. " is lost: " .. joined })
+      end
+      local shift = action == "i" and 2 or 1
+      local named = table.concat(notes(child), "\n")
+      local wrong = child_helpers.others_differ(base, child_helpers.reader_state(child), function(lnum)
+        return lnum > 2 and lnum + shift or lnum
+      end, { [2] = true }, named)
+      eq(wrong, nil, { fail_reason = action .. ": " .. tostring(wrong) })
+      -- The cursor line keeps the speaker the reader gave it, and its first words.
+      local after = child_helpers.reader_state(child)
+      eq(after["2"].speaker, base["2"].speaker)
+      eq(after["2"].text:sub(1, #"She said:"), "She said:")
+      -- The save has nothing new to say.
+      eq(#problems_of(child) <= #problems, true, { fail_reason = action .. ": " .. vim.inspect(problems_of(child)) })
+      child.type_keys("u")
+      eq(lines_of(child), lines, { fail_reason = action .. ": one u" })
     end
   end
 end
