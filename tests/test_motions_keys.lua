@@ -599,4 +599,33 @@ T["keys: a view is read once per change, and again after one"] = function()
   eq(type_at(1, #"[00:01.00] SPEAKER_00: ", "w"), { 1, #"[00:01.00] SPEAKER_00: Ja " })
 end
 
+T["keys: detach and a second attach take away only their own mappings"] = function()
+  open(LINES)
+  local buffer = vim.api.nvim_get_current_buf()
+  -- another plugin or the user maps keys over ours after we attached: one in normal mode, one in
+  -- operator-pending mode (which ours maps as an expression)
+  vim.keymap.set("n", "w", "<Cmd>let g:mine = 'later w'<CR>", { buffer = buffer, desc = "theirs" })
+  vim.keymap.set("o", "e", "<Cmd>let g:mine = 'later e'<CR>", { buffer = buffer, desc = "theirs" })
+  motions.attach(buffer)
+  eq(vim.fn.maparg("w", "n", false, true).desc, "theirs")
+  eq(vim.fn.maparg("e", "o", false, true).desc, "theirs")
+  eq(mapped("n", "b"), true)
+  motions.detach(buffer)
+  eq(vim.fn.maparg("w", "n", false, true).desc, "theirs")
+  eq(vim.fn.maparg("e", "o", false, true).desc, "theirs")
+  eq(mapped("n", "b"), false)
+  eq(mapped("o", "b"), false)
+end
+
+T["keys: a mapping put over ours after attach is not removed by detach"] = function()
+  open(LINES)
+  local buffer = vim.api.nvim_get_current_buf()
+  vim.keymap.set("n", "b", "<Cmd>let g:mine = 'later b'<CR>", { buffer = buffer, desc = "theirs" })
+  vim.keymap.set("o", "b", "<Cmd>let g:mine = 'later b'<CR>", { buffer = buffer, desc = "theirs" })
+  motions.detach(buffer)
+  eq(vim.fn.maparg("b", "n", false, true).desc, "theirs")
+  eq(vim.fn.maparg("b", "o", false, true).desc, "theirs")
+  eq(mapped("n", "w"), false)
+end
+
 return T

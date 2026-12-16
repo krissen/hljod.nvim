@@ -9,6 +9,7 @@
 -- of its text, so no operator takes a timestamp or a label with it. The cursor in the timestamp or
 -- the label gets Vim's own key.
 local config = require("hljod.config")
+local maps = require("hljod.maps")
 local parser = require("hljod.parser")
 
 local M = {}
@@ -622,7 +623,11 @@ function M.attach(bufnr)
       for _, mode in ipairs(entry.modes) do
         if not taken(bufnr, mode, entry.lhs) then
           map(mode, entry.lhs, entry, { buffer = bufnr, silent = true })
-          mapped[bufnr][#mapped[bufnr] + 1] = { mode = mode, lhs = entry.lhs }
+          mapped[bufnr][#mapped[bufnr] + 1] = {
+            mode = mode,
+            lhs = entry.lhs,
+            callback = mode == "o" and entry.expression or entry.callback,
+          }
         end
       end
     end
@@ -632,7 +637,8 @@ end
 function M.detach(bufnr)
   bufnr = bufnr == 0 and vim.api.nvim_get_current_buf() or bufnr
   for _, item in ipairs(mapped[bufnr] or {}) do
-    pcall(vim.keymap.del, item.mode, item.lhs, { buffer = bufnr })
+    -- only what is still ours: a mapping put on the key since is the user's
+    maps.delete_ours(bufnr, item.mode, item.lhs, maps.by_callback(item.callback))
   end
   mapped[bufnr] = nil
   views[bufnr] = nil
