@@ -30,6 +30,7 @@ M.defaults = {
   annotation_display = false,
   seek_back_seconds = 3,
   seek_forward_seconds = 3,
+  resume_rewind_seconds = 5,
   speed_presets = { 70, 100, 140 },
   speed_step_percent = 3,
   speed_min = 0.1,
@@ -37,6 +38,7 @@ M.defaults = {
   diff_overlay = true,
   notify = true,
   save_warnings = "diagnostics",
+  marks_display = true,
   subs_original = true,
   keys_prefix = "<localleader>",
   keys = {},
@@ -121,6 +123,9 @@ local function validate(config)
       fail(key .. " must be a positive number")
     end
   end
+  if type(config.resume_rewind_seconds) ~= "number" or config.resume_rewind_seconds < 0 then
+    fail("resume_rewind_seconds must be a non-negative number (0 turns it off)")
+  end
   if type(config.speed_presets) ~= "table" or #config.speed_presets ~= 3 then
     fail("speed_presets must be a list of three positive numbers (percent)")
   end
@@ -152,6 +157,9 @@ local function validate(config)
   local warnings = config.save_warnings
   if warnings ~= "diagnostics" and warnings ~= "messages" and warnings ~= "both" then
     fail('save_warnings must be "diagnostics", "messages" or "both"')
+  end
+  if type(config.marks_display) ~= "boolean" then
+    fail("marks_display must be a boolean")
   end
   if type(config.keys_prefix) ~= "string" or config.keys_prefix == "" then
     fail("keys_prefix must be a non-empty string")

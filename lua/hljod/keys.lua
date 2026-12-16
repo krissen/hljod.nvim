@@ -110,6 +110,8 @@ function M.describe(action)
     return string.format("seek back %g s", cfg.seek_back_seconds)
   elseif action == "seek_forward_3" then
     return string.format("seek forward %g s", cfg.seek_forward_seconds)
+  elseif action == "play_pause" and cfg.resume_rewind_seconds > 0 then
+    return string.format("play/pause (a resume starts %g s earlier)", cfg.resume_rewind_seconds)
   elseif action == "speed_70" then
     return string.format("speed %g%%", cfg.speed_presets[1])
   elseif action == "speed_100" then

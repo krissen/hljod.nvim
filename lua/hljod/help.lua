@@ -71,6 +71,10 @@ function M.lines()
     lines[#lines + 1] =
       "Problems in the file are diagnostics, checked when it is opened and saved: ]d and [d go to the next and the previous, Ctrl-W d shows the whole text."
   end
+  if config.current.marks_display then
+    lines[#lines + 1] =
+      "Marks in the text (*emphasis*, <sound>, [comment], pauses, arrows, =) are shown as you type (highlight groups HljodEmphasis and HljodNote); a mark that does not show is not closed or not a mark."
+  end
   lines[#lines + 1] = "Close with q or Esc. The compare key shows the machine original (mini.diff overlay)."
   return lines
 end

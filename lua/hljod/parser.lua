@@ -363,6 +363,29 @@ function M.parse_lines(lines, labels)
   return segments
 end
 
+--- The words of the reply that part number `part` of a segment belongs to, as the reader joins them
+--- before it looks for marks (the lines of one speaker that follow each other): { words, places, last },
+--- where a place is { lnum, first, last }, the line of a word and its bytes there (1-based), and
+--- `last` is the number of the reply's last part.
+function M.reply_words(lines, parts, part)
+  local first, last = part, part
+  while first > 1 and parts[first - 1].speaker == parts[part].speaker do
+    first = first - 1
+  end
+  while last < #parts and parts[last + 1].speaker == parts[part].speaker do
+    last = last + 1
+  end
+  local words, places = {}, {}
+  for number = first, last do
+    local lnum = parts[number].lnum
+    for _, span in ipairs(M.word_spans(lines[lnum], parts[number].text_col0 + 1)) do
+      words[#words + 1] = lines[lnum]:sub(span[1], span[2])
+      places[#places + 1] = { lnum = lnum, first = span[1], last = span[2] }
+    end
+  end
+  return { words = words, places = places, last = last }
+end
+
 --- Line numbers worth warning about at save time, with a category
 --- for each: "orphan" (before the first timestamped segment),
 --- "malformed" (timestamp-like but does not parse), "empty"
@@ -487,6 +510,13 @@ function M.cue_text(segment)
     end
   end
   return table.concat(lines, "\n")
+end
+
+--- Subtitle text that mpv draws as it is typed. mpv takes `<laughs>` and `{...}` for markup and
+--- leaves them out, makes `<b>` bold and reads `\N` as a line break. An invisible character (U+2060,
+--- word joiner) after the sign stops that; a brace needs the escape of ASS before it too.
+function M.srt_as_typed(text)
+  return (text:gsub("[<{\\]", { ["<"] = "<\226\129\160", ["{"] = "\\{\226\129\160", ["\\"] = "\\\226\129\160" }))
 end
 
 --- Build SRT text from proofreading lines.
