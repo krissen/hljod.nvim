@@ -401,4 +401,149 @@ for _, engine in ipairs(ENGINES) do
   end
 end
 
+-- What ends the watch of an unfinished label and what keeps it silent (hljod.nvim#68)
+--
+-- The line `SPEAKER_: Mm.` got its notice and is watched. The notice comes again only when insert
+-- mode is left with the cursor on that line (the line the mark follows, wherever it has moved to),
+-- and only while the label is still not finished: a name that was chosen gets one more notice and
+-- the watch ends. Every cell is the number of notices that insert mode left in that place gives,
+-- after the line was brought into the state of the row.
+
+local WATCHED_STATES = {
+  { name = "left unfinished", set = function() end, on = 1, elsewhere = 0, away = 0 },
+  {
+    name = "mended",
+    set = function(child)
+      child.fn.setline(2, "SPEAKER_01: Mm.")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "made blank",
+    set = function(child)
+      child.fn.setline(2, "")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "deleted",
+    set = function(child)
+      child.api.nvim_buf_set_lines(0, 1, 2, false, {})
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "given a name",
+    set = function(child)
+      child.fn.setline(2, "Zed: Mm.")
+    end,
+    on = 1,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "given a known label",
+    set = function(child)
+      child.fn.setline(2, "SPEAKER_00: Mm.")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "undone",
+    set = function(child)
+      child.type_keys("u")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+}
+
+--- Insert mode left once on a line, with a character typed when `typed` is given; the number of
+--- notices it gave.
+local function append_on(child, row, typed)
+  local before = #notes(child)
+  put_cursor(child, row, 0)
+  child.type_keys("A")
+  if typed then
+    child.type_keys(typed)
+  end
+  finish(child)
+  return #notes(child) - before
+end
+
+for _, engine in ipairs(ENGINES) do
+  for _, state in ipairs(WATCHED_STATES) do
+    local function watched_line()
+      local child = child_for(engine)
+      child.type_keys("1G", ",o")
+      wait_mode(child, "s")
+      child.type_keys("<BS>")
+      child.jump()
+      child.type_keys("Mm.")
+      finish(child)
+      eq(lines_of(child)[2], "SPEAKER_: Mm.")
+      eq(#notes(child), 1)
+      state.set(child)
+      return child
+    end
+
+    T["watch, " .. engine .. ", " .. state.name .. ": insert mode left on the line"] = function()
+      eq(append_on(watched_line(), 2), state.on)
+    end
+
+    T["watch, " .. engine .. ", " .. state.name .. ": insert mode left on another line"] = function()
+      eq(append_on(watched_line(), 1, "!"), state.elsewhere)
+    end
+
+    T["watch, " .. engine .. ", " .. state.name .. ": insert mode left in another buffer and back"] = function()
+      local child = watched_line()
+      child.o.hidden = true
+      child.cmd("enew")
+      child.type_keys("A", "x")
+      finish(child)
+      child.cmd("buffer #")
+      eq(append_on(child, 2), state.away)
+    end
+  end
+
+  T["watch, " .. engine .. ": a name gets one more notice and then none"] = function()
+    local child = child_for(engine)
+    child.type_keys("1G", ",o")
+    wait_mode(child, "s")
+    child.type_keys("<BS>")
+    child.jump()
+    child.type_keys("Mm.")
+    finish(child)
+    child.fn.setline(2, "Zed: Mm.")
+    eq(append_on(child, 2), 1)
+    eq(append_on(child, 2), 0)
+  end
+
+  T["watch, " .. engine .. ": an insert that began on the line and ended on another gives no notice"] = function()
+    local child = child_for(engine)
+    child.type_keys("1G", ",o")
+    wait_mode(child, "s")
+    child.type_keys("<BS>")
+    child.jump()
+    child.type_keys("Mm.")
+    finish(child)
+    local before = #notes(child)
+    put_cursor(child, 2, 0)
+    child.type_keys("A", "!", "<Down>")
+    finish(child)
+    eq(#notes(child) - before, 0)
+    -- The line is still watched: leaving insert mode on it later gives the notice.
+    eq(append_on(child, 2), 1)
+  end
+end
+
 return T

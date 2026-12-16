@@ -976,8 +976,9 @@ end
 -- A line that got a notice, and whose label is not finished, stays watched: when insert mode is
 -- left on it again and it is still a line the reader takes for text of the speaker above, the
 -- notice is given again (the text was written after the notice, as when the number was emptied
--- by a key of the user's own and insert mode was left at once). bufnr -> { id = the mark of the line }. The watch ends when the
--- line is right, blank or gone, or the buffer is left.
+-- by a key of the user's own and insert mode was left at once). Only an insert mode left with the
+-- cursor on the line counts. bufnr -> { id = the mark of the line }. The watch ends when the line is
+-- right, blank, gone or given a name, or the buffer is left.
 local watch_namespace = vim.api.nvim_create_namespace("hljod_speaker_watch")
 local watching = {}
 
@@ -1018,12 +1019,20 @@ local function watch(bufnr, lnum)
         return unwatch(bufnr)
       end
       local row = mark[1] + 1
+      -- Insert mode left on another line (the cursor is where it was left) is work elsewhere: the
+      -- line is judged when insert mode is left on it, not before.
+      if vim.api.nvim_win_get_cursor(0)[1] ~= row then
+        return
+      end
       local session = require("hljod.player").get_session_for_buffer(bufnr)
       local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
       local problem = M.judge(lines, row, session and session.clip_labels)
       if problem then
         notify(M.notice(problem, session ~= nil))
-      else
+      end
+      -- Over when the line is right or blank, and when the label is a name the user chose: that
+      -- is finished, only not known, and has had its notice.
+      if not (problem and incomplete(problem)) then
         unwatch(bufnr)
       end
     end,
