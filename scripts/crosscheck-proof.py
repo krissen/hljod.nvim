@@ -18,7 +18,8 @@ Usage:
       random corrections files (also files hljod wrote for an earlier edit, with
       notes on parts, replies and merges), with speaker changes anywhere between
       words, new replies, rewrites above them, transcription marks (in the file and in the
-      machine's own text) and several problems per file. hljod lists every problem it finds in one run
+      machine's own text) and several problems per file. Half of the files are those that
+      hljod's --write-proof makes from a transcript with pauses between the words. hljod lists every problem it finds in one run
       and so must hljod.nvim: the two lists must agree problem by problem (rule
       and line, and the machine words a refusal names), except for the problems
       hljod.nvim does not check (see docs/design.md)
@@ -36,11 +37,11 @@ Usage:
       and _unmarked_word and proof_rules.read_marks and unmarked_word, and N random rows
       through _align_runs and _deleted_members and proof_rules.row_reading
   --fuzz N --baseline DIR2 also compares with the hljod.nvim checkout in DIR2 and lists
-      every file without marks that the two judge differently
+      every file without marks (--without pauses: without pauses) that the two judge differently
   --checkout DIR2 judges the hljod.nvim checkout in DIR2 instead of this one, with the built-in
       cases or --fuzz of this script (what does a new case find in an older version?)
 
-DIR is a hljod checkout, krissen/hljod@cc36388 or later (it holds transcript2pandoc.py;
+DIR is a hljod checkout, krissen/hljod@6d338d3 or later (it holds transcript2pandoc.py;
 reading it is enough, nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
 hljod.nvim does not check (see docs/design.md) are reported as "not checked"
 and do not fail the run.
@@ -121,8 +122,8 @@ LATE = {
 }
 # What hljod.nvim does not decide: an edit hljod refuses with a text no rule matches.
 UNCHECKED = {"not checked"}
-# The hljod version the rules are mirrored from; an older one reads no transcription marks.
-HLJOD_VERSION = "krissen/hljod@cc36388"
+# The hljod version the rules are mirrored from; an older one writes no pauses.
+HLJOD_VERSION = "krissen/hljod@6d338d3"
 NOTES_PREFIX = "noter i den befintliga korrigeringsfilen kan inte föras över: "
 NOTES_SUFFIX = " (ta bort dem ur filen eller återställ texten de hör till)"
 
@@ -1131,6 +1132,143 @@ def space_cases():
     return cases
 
 
+def timed_segment(text, gaps=(), start=0.0, speaker="SPEAKER_00", speakers=None):
+    """A machine segment as hljod's tests/test_pauses.py makes it: every word lasts 0.3 s and is
+    followed by the gap with its number (0.1 s when there is none)."""
+    words, at = [], start
+    for i, word in enumerate(text.split()):
+        words.append({"word": word, "start": round(at, 3), "end": round(at + 0.3, 3), "speaker": speakers[i] if speakers else speaker})
+        at += 0.3 + (gaps[i] if i < len(gaps) else 0.1)
+    return {"start": start, "end": words[-1]["end"] if words else start + 0.5, "text": text, "speaker": speaker, "words": words}
+
+
+def hljod_proof_lines(t2p, data, *thresholds):
+    """The file that hljod's --write-proof makes from the transcript `data` (a dict)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "x_raw.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return t2p.proof_lines(t2p.load_segments_from_json(str(path)), *thresholds)
+
+
+def pause_cases(t2p):
+    """Cases for the pauses written out from the word times (hljod#13): those of hljod's
+    tests/test_pauses.py that go through --proof, files that --write-proof made, unedited and
+    edited, and segments without text, which need no line any more."""
+    cases = []
+
+    def case(name, lines, segments, corrections=None, expected=(), reply=False):
+        cases.append((f"pauses: {name}" + (" [reply]" if reply else ""), lines, {"segments": segments}, corrections, None if expected is None else set(expected)))
+
+    def written(segments, *thresholds):
+        return hljod_proof_lines(t2p, {"segments": segments}, *thresholds)
+
+    gone = {"merged_segment_without_words"}
+    three = [
+        timed_segment("Det var... en dag, men huset. Alltså", [0.1, 0.1, 0.1, 1.0, 0.6, 2.0]),
+        timed_segment("Ja...", start=20.0, speaker="SPEAKER_01"),
+        timed_segment("Hur då? Nej, [Musik] så", [1.5, 1.5, 0.1, 18.0], start=30.0),
+        timed_segment("Ja. Ja. Ja. Ja, så ja. Ja.", [0.1, 1.0, 0.1, 0.7, 0.1, 2.0], start=60.0),
+        timed_segment("Han sa: ja", [2.0], start=70.0, speaker=None),
+        timed_segment("Hej: ja", start=75.0, speaker=None, speakers=["SPEAKER_01", "SPEAKER_01"]),
+        {"start": 80.0, "end": 80.5, "text": " ", "words": []},
+        timed_segment("ja... 25 nej", [2.0, 2.0], start=90.0),
+    ]
+    for threshold in [0.5, 1.0, 1.5, 0]:
+        for gap in [15.0, 5, 0]:
+            case(f"a written file, unedited, --pause-threshold {threshold} --gap-threshold {gap}", written(three, threshold, gap), three)
+    lines = written(three)
+    case("the short reply joined with its dots taken away", [f"{lines[0]} Ja.", *lines[2:]], three)
+    case("the short reply deleted", [lines[0], *lines[2:]], three, None, gone)
+    case("a written file with a segment's own line for the one without text", [*lines[:6], "[01:20.00] SPEAKER_00:", *lines[6:]], three)
+
+    for above, deleted in [("Det var bra...", "Nej, bra."), ("Bra ja...", "Bra ja. Mm."), ("Ja...", "Ja."), ("Ja...", "Ja"), ("Ja...", "Ja..."), ("Ja", "Ja."), ("Ja.", "Ja"), ("Ja,", "Ja...")]:
+        segments = [timed_segment(above), timed_segment(deleted, start=10.0, speaker="SPEAKER_01"), timed_segment("Vi tar nästa.", start=20.0)]
+        for what, rows in [("written", written(segments)), ("as the machine has it", written(segments, 0))]:
+            text = rows[1].partition(": ")[2]
+            case(f"{deleted} deleted under {above}, {what}", [rows[0], rows[2]], segments, None, gone)
+            case(f"{deleted} joined to {above}, {what}", [f"{rows[0]} {text}", rows[2]], segments)
+            case(f"{deleted} below {above} without its timestamp, {what}", [rows[0], rows[1].partition("] ")[2], rows[2]], segments)
+    # The machine's dots may become any of these; its other stops only a pause.
+    for heard in ["Jo...", "Jo.", "Jo,", "Jo"]:
+        for said in ["Jo", "Jo.", "Jo,", "Jo..", "Jo....", "Jo (2s)", "Jo (2 s).", "Jo=", "Jo..="]:
+            segments = [timed_segment("Det var så."), timed_segment(heard, start=10.0), timed_segment("Sen.", start=20.0)]
+            case(f"the machine's {heard} joined as {said}", [f"[00:00.00] SPEAKER_00: Det var så. {said}", "[00:20.00] SPEAKER_00: Sen."], segments, None, None)
+    for pause in ["..", " (1s)", " (1 s)", "="]:
+        segments = [timed_segment("Ja. Ja. Ja. Ja.")]
+        case(f"repeated words with {pause}", [f"[00:00.00] SPEAKER_00: Ja{pause} Ja{pause} Ja. Ja."], segments)
+        case(f"repeated words with {pause}, another speaker", [f"[00:00.00] SPEAKER_00: Ja{pause} Ja{pause}", "SPEAKER_01: Ja. Ja."], segments)
+
+    # Edits of a written file with pauses, on both sides of a pause.
+    segments = [
+        timed_segment("Vi for dit. Sen kom vi hem.", [0.1, 0.1, 1.0, 0.1, 0.1, 0.6], start=0.0),
+        timed_segment("Ja, just det. Så var det.", [0.6, 0.1, 2.0], start=10.0, speaker="SPEAKER_01"),
+        timed_segment("Mm. Ja.", [1.0], start=20.0),
+    ]
+    lines = written(segments)
+    plain = [line.partition(": ")[2] for line in lines]
+    for what, old, new in [("removed", "dit... Sen", "dit Sen"), ("a full stop again", "dit... Sen", "dit. Sen"), ("longer", "dit... Sen", "dit..... Sen"), ("in figures", "dit... Sen", "dit (1 s) Sen"), ("moved", "dit... Sen kom", "dit. Sen... kom"), ("and the sentence end gone", "dit... Sen", "dit sen")]:
+        changed = lines[0].replace(old, new)
+        assert changed != lines[0], lines[0]
+        case(f"a pause {what}", [changed, *lines[1:]], segments)
+        case(f"a pause {what}, the next line joined", [f"{changed} {plain[1]}", lines[2]], segments)
+        case(f"a pause {what}, the next line deleted", [changed, lines[2]], segments, None, gone)
+    case("a change of speaker at a pause", [lines[0].replace("... Sen", "..."), "SPEAKER_01: Sen kom vi hem.", *lines[1:]], segments)
+    case("a reply at a pause", [lines[0].replace(" Sen kom vi hem.", ""), "SPEAKER_01: Mm.", "SPEAKER_00: Sen kom vi hem.", *lines[1:]], segments)
+    case("all joined", [" ".join([lines[0], *plain[1:]])], segments)
+
+    # Segments without text need no line, and go with the two that they stand between.
+    def spoken(start, text, speaker="SPEAKER_00"):
+        return {"start": start, "end": start + 1, "text": text, "speaker": speaker, "words": [{"word": w} for w in text.split()]}
+
+    def note(key, **rule):
+        return {"segments": {key: {"note": "n", **rule}}}
+
+    for empty in range(4):
+        texts = ["Ja då.", "Nej då.", "Jo då."]
+        texts.insert(empty, " ")
+        segments = [spoken(5.0 * i, text) for i, text in enumerate(texts)]
+        rows = [f"[00:{5 * i:02d}.00] SPEAKER_00: {text}" for i, text in enumerate(texts) if text.strip()]
+        key = f"00:{5 * empty:02d}"
+        name = f"segment {empty} without text"
+        case(f"{name}, no line", rows, segments)
+        case(f"{name}, its note has no row", rows, segments, note(key), {"corrections_orphan_note"})
+        case(f"{name}, a note on its merge has no row", rows, segments, note(key, merge="previous"), {"corrections_orphan_note"})
+        case(f"{name}, a reply noted after it has no place", rows, segments, {"insert": [{"after": key, "untimed": True, "speaker": "SPEAKER_01", "text": "Mm.", "note": "n"}]}, None)
+        case(f"{name}, a decimal key without a note", rows, segments, {"segments": {f"{key}.0": {"speaker": "SPEAKER_01"}}})
+        case(f"{name}, the lines after the first joined to it", [" ".join([rows[0], *(row.partition(": ")[2] for row in rows[1:])])], segments)
+        case(f"{name}, joined, with its note", [" ".join([rows[0], *(row.partition(": ")[2] for row in rows[1:])])], segments, note(key), None)
+        case(f"{name}, the second line deleted", [rows[0], rows[2]], segments, None, gone)
+        case(f"{name}, the first line deleted", rows[1:], segments, None, {"leading_segment_missing"})
+        with_line = [*rows[:empty], f"[{key}.00] SPEAKER_00:", *rows[empty:]]
+        case(f"{name}, with a line", with_line, segments, note(key))
+        case(f"{name}, a reply after the last line", [*rows, "SPEAKER_01: Mm."], segments, reply=True)
+        # A clip: counted from the first segment with text, then from the first one.
+        for late in [2.5, 7.0]:
+            moved = [{**seg, "start": seg["start"] + late, "end": seg["end"] + late} for seg in segments]
+            case(f"{name}, a clip {late} s in, counted from the first text", hljod_clip(rows), moved)
+            case(f"{name}, a clip {late} s in, counted from the first segment", with_line, moved)
+            case(f"{name}, a clip {late} s in, a line that meets nothing", [*hljod_clip(rows), "[00:59.00] SPEAKER_00: Nej."], moved, None, None)
+    close = [spoken(5.0, "Ja."), spoken(5.04, " "), spoken(9.0, "Nej.")]
+    case("a segment without text so close that the key names both", ["[00:05.00] SPEAKER_00: Ja!", "[00:09.00] SPEAKER_00: Nej."], close, None, None)
+    case("a file without lines, and no segment has text", [""], [spoken(0.0, " ")], None, None)
+    case("a line for a transcript without text", ["[00:00.00] SPEAKER_00: Ja."], [spoken(5.0, " "), spoken(8.0, "")], None, None)
+    return cases
+
+
+def hljod_clip(rows):
+    """The lines with their times counted from the first one's; lines without a time as they are."""
+    out, first = [], None
+    for row in rows:
+        stamp = re.match(r"\[(\d+):(\d+\.\d\d)\]", row)
+        if stamp:
+            at = round(int(stamp.group(1)) * 6000 + float(stamp.group(2)) * 100)
+            first = at if first is None else first
+            if at >= first:
+                row = f"[{(at - first) // 6000:02d}:{(at - first) % 6000 // 100:02d}.{(at - first) % 100:02d}]{row[stamp.end():]}"
+        out.append(row)
+    return out
+
+
 def empty_segment_cases():
     """A noted reply next to a segment without text (hljod#38: hljod crashed on some of these)."""
     cases = []
@@ -1187,7 +1325,7 @@ def untouched_cases():
     return [(name, lines, data, corr, expected) for (name, _, data, corr, expected), lines in zip(cases, written)]
 
 
-def builtin_cases():
+def builtin_cases(t2p):
     """(name, proof lines, machine json, corrections, expected rules)."""
     raw = json.loads((FIXTURE / "samtal_raw.json").read_text(encoding="utf-8"))
     base = (
@@ -1586,7 +1724,7 @@ def builtin_cases():
             {"leading_segment_missing"},
         ),
         (
-            "deleted first line before an empty segment",
+            "a first segment without text has no line (accepted, hljod#13)",
             ["[00:03.00] SPEAKER_01: Ja visst.", "[00:05.00] SPEAKER_00: Bra."],
             {
                 "segments": [
@@ -1596,7 +1734,7 @@ def builtin_cases():
                 ]
             },
             None,
-            {"leading_segment_missing"},
+            set(),
         ),
         (
             "speaker change in a segment without word timestamps (accepted, hljod#25)",
@@ -1678,6 +1816,7 @@ def builtin_cases():
         *word_part_cases(),
         *mark_cases(),
         *space_cases(),
+        *pause_cases(t2p),
         *empty_segment_cases(),
         *untouched_cases(),
     ]
@@ -2039,6 +2178,65 @@ def pause_join(rng, lines, pick):
     return lines
 
 
+PAUSE = re.compile(r"\.{2,}| \(\d[\d.,]* ?s\)")
+# --pause-threshold and --gap-threshold of a file that hljod writes.
+THRESHOLDS = [(0.5, 15.0), (0.5, 15.0), (0.5, 15.0), (1.0, 15.0), (1.5, 5.0), (0.5, 0), (0, 15.0)]
+
+
+def dots_edit(rng, lines, pick):
+    """An edit of a pause that the file has (hljod#13), on line `pick` or, when it has none, on
+    another: taken away, with or without the sentence end, made longer or shorter, given in
+    figures, or moved to another word; and now and then the line below is joined to it or deleted."""
+    lines = list(lines)
+    having = [i for i, line in enumerate(lines) if PAUSE.search(line, line.find("]") + 1)]
+    if not having:
+        return lines
+    pick = pick if pick in having else rng.choice(having)
+    line = lines[pick]
+    match = rng.choice(list(PAUSE.finditer(line, line.find("]") + 1)))
+    new = rng.choice(["", "", ".", ".", ",", "..", "...", ".....", " (2s)", " (1,5 s)", "=", "moved"])
+    if new == "moved":
+        words = (line[: match.start()] + line[match.end() :]).split(" ")
+        at = rng.randrange(1, len(words)) if len(words) > 1 else 0
+        words[at] = words[at].rstrip(".,") + match.group().strip()
+        lines[pick] = " ".join(words)
+    else:
+        after = line[match.end() :]
+        if new == "" and rng.random() < 0.5:
+            after = after[:1] + after[1:2].lower() + after[2:]
+        lines[pick] = line[: match.start()] + new + after
+    if pick + 1 < len(lines) and rng.random() < 0.4:
+        below = re.sub(r"^\[[^\]]*\] ", "", lines.pop(pick + 1))
+        action = rng.choice(["delete", "join", "join", "own line"])
+        if action == "join":
+            lines[pick] += " " + re.sub(r"^[^\s:]*: ", "", below)
+        elif action == "own line":
+            lines.insert(pick + 1, below)
+    return lines
+
+
+def with_gaps(rng, data):
+    """The transcript `data` with word times where it has none, and with pauses: in half of the
+    segments some words come later, so that --write-proof has gaps of every length to write."""
+    data = json.loads(json.dumps(data))
+    for seg in data["segments"]:
+        words = seg.get("words") or []
+        if seg.get("start") is None or not words:
+            continue
+        if [word["word"] for word in words] != seg["text"].split() and rng.random() < 0.8:
+            words = seg["words"] = [{"word": word} for word in seg["text"].split()]
+        at, shift, paused = seg["start"], 0.0, rng.random() < 0.5
+        for word in words:
+            if "start" not in word:
+                word["start"], word["end"] = at, at + 0.2
+                at += 0.25
+            word["start"], word["end"] = round(word["start"] + shift, 3), round(word["end"] + shift, 3)
+            word.setdefault("speaker", seg.get("speaker") or "SPEAKER_00")
+            if paused and rng.random() < 0.3:
+                shift += rng.choice([0.3, 0.5, 0.7, 1.0, 1.2, 2.0, 6.0, 20.0])
+    return data
+
+
 def samtal_with_marks(rng, raw, base):
     """The fixture as if the machine had written some of the signs itself: the same marks in the
     segments' texts and in the lines of the unedited file. Some segments are one word (the fixture
@@ -2048,7 +2246,7 @@ def samtal_with_marks(rng, raw, base):
         text = seg["text"].strip()
         rows = [i for i, line in enumerate(base) if text and line.endswith(": " + text)]
         if len(rows) == 1:
-            marked = rng.choice(["Ja.", "Nej.", "Jo,"]) if rng.random() < 0.4 else with_marks(rng, text)
+            marked = rng.choice(["Ja.", "Nej.", "Jo,", "Ja...", "ja.. nej", "Ja"]) if rng.random() < 0.4 else with_marks(rng, text)
             base[rows[0]] = base[rows[0]][: -len(text)] + marked
             seg["text"] = marked
     return raw, base
@@ -2099,6 +2297,9 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
                 "mark",
                 "mark",
                 "pause",
+                "dots",
+                "dots",
+                "dots",
             ]
         )
         line = lines[pick]
@@ -2109,6 +2310,10 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
             lines = mark_edit(rng, lines, pick)
         elif kind == "pause":
             lines = pause_join(rng, lines, pick)
+        elif kind == "dots":
+            lines = dots_edit(rng, lines, pick)
+            if rng.random() < 0.3 and len(lines) > 1:
+                del lines[rng.randrange(len(lines))]
         elif kind == "delete":
             del lines[pick]
         elif kind == "strip_ts" and match:
@@ -2182,6 +2387,13 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
     plain_raw, plain_base = raw, base
     for number in range(count):
         raw, base = samtal_with_marks(rng, plain_raw, plain_base) if rng.random() < 0.33 else (plain_raw, plain_base)
+        if rng.random() < 0.5:
+            # The file that hljod writes from a transcript with pauses (hljod#13).
+            raw = with_gaps(rng, raw)
+            base = hljod_proof_lines(t2p, raw, *rng.choice(THRESHOLDS))
+            if rng.random() < 0.1:
+                cases.append((f"written {number}", base, raw, None, None))
+                continue
         lines = base
         for _ in range(rng.choice([1, 1, 2, 3, 4, 6])):
             lines = mutate(lines)
@@ -2194,6 +2406,8 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
                 for _ in range(rng.choice([0, 1, 1, 2])):
                     lines = mutate(lines)
         lines = unicode_spaces(rng, lines)
+        if rng.random() < 0.06:
+            lines = hljod_clip(lines)
         cases.append((f"fuzz {number}", lines, raw, corrections, None))
     return cases
 
@@ -2317,7 +2531,7 @@ def synthetic_transcript(rng):
             rng.choice(VOCAB) for _ in range(rng.choice([0, 1, 2, 3, 4, 5]))
         )
         if rng.random() < 0.15:
-            text = rng.choice(["Ja.", "Nej.", "Jo,"])
+            text = rng.choice(["Ja.", "Nej.", "Jo,", "Ja...", "Ja... nej.", "Ja", "Nej..."])
         if text and rng.random() < 0.15:
             text += " " + text.split()[-1]  # a repeated last word
         if text and rng.random() < 0.2:
@@ -2377,6 +2591,7 @@ def synthetic_edit(rng, lines):
             + ["speaker"] * 5
             + ["mark"] * 6
             + ["pause"] * 2
+            + ["dots"] * 4
             + ["strip", "word", "label", "split", "delete", "punct", "addtext", "join"]
         )
         line = lines[pick]
@@ -2387,6 +2602,10 @@ def synthetic_edit(rng, lines):
             lines = mark_edit(rng, lines, pick)
         elif kind == "pause":
             lines = pause_join(rng, lines, pick)
+        elif kind == "dots":
+            lines = dots_edit(rng, lines, pick)
+            if rng.random() < 0.3 and len(lines) > 1:
+                del lines[rng.randrange(len(lines))]
         elif kind == "strip" and line.startswith("["):
             lines[pick] = body if rng.random() < 0.5 else body.split(": ", 1)[-1]
         elif kind == "word":
@@ -2532,6 +2751,13 @@ def fuzz_synthetic_cases(count, seed, t2p, tmpdir):
             cases.append((f"untouched {number}", plugin_lines, data, None, None))
             continue
         base = plugin_lines if rng.random() < 0.5 else synthetic_proof(data)
+        if rng.random() < 0.5:
+            # The file that hljod writes from a transcript with pauses (hljod#13).
+            data = with_gaps(rng, data)
+            base = hljod_proof_lines(t2p, data, *rng.choice(THRESHOLDS))
+            if rng.random() < 0.15:
+                cases.append((f"written {number}", base, data, None, None))
+                continue
         lines = unicode_spaces(rng, synthetic_edit(rng, base))
         corrections = synthetic_corrections(rng, data)
         if rng.random() < 0.4:
@@ -2542,6 +2768,8 @@ def fuzz_synthetic_cases(count, seed, t2p, tmpdir):
                 for _ in range(rng.choice([0, 1, 1, 2])):
                     lines = synthetic_edit(rng, lines)
                 lines = unicode_spaces(rng, lines)
+        if rng.random() < 0.06:
+            lines = hljod_clip(lines)
         cases.append((f"synthetic {number}", lines, data, corrections, None))
     return cases
 
@@ -2553,25 +2781,32 @@ def has_marks(t2p, lines, machine):
     return any("**" in text or t2p.read_marks(text)[1] for text in texts)
 
 
-def report_baseline(t2p, cases, verdicts, older):
+def has_pauses(t2p, lines, machine):
+    """True when the file or the machine's text has a pause: dots in a row, a time in figures, "="."""
+    texts = [*lines, *(str(seg.get("text") or "") for seg in machine["segments"])]
+    return any(re.search(r"\.{2,}|=", text) or t2p._TIMED_PAUSE.search(text) for text in texts)
+
+
+def report_baseline(t2p, cases, verdicts, older, without):
     """How the verdicts differ from those of another hljod.nvim checkout, file by file: every
-    difference in a file without marks, and the number of them in files with marks."""
+    difference in a file without marks or pauses (`without`), and the number in the others."""
+    has = {"marks": has_marks, "pauses": has_pauses}[without]
     marked = collections.Counter()
     plain = collections.Counter()
     for name, lines, machine, corrections, _ in cases:
         now, before = ({(p["rule"], p.get("lnum")) for p in v[name]} for v in (verdicts, older))
-        kind = marked if has_marks(t2p, lines, machine) else plain
+        kind = marked if has(t2p, lines, machine) else plain
         kind["cases"] += 1
         if now == before:
             continue
         kind["differ"] += 1
         if kind is plain:
-            print(f"DIFFERS without marks: {name}: before {sorted(before, key=str)} now {sorted(now, key=str)}")
+            print(f"DIFFERS without {without}: {name}: before {sorted(before, key=str)} now {sorted(now, key=str)}")
             print("\n".join(lines) + f"\n  machine {[s.get('text') for s in machine['segments']]}\n  corrections {corrections}")
-    print(f"against the other checkout: without marks {dict(plain)}, with marks {dict(marked)}")
+    print(f"against the other checkout: without {without} {dict(plain)}, with {without} {dict(marked)}")
 
 
-def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None):
+def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without="marks"):
     """Compare the hljod.nvim in `checkout` on random edits; returns True when no case disagrees.
     `baseline` is another checkout whose verdicts are compared too (report_baseline)."""
     make = fuzz_synthetic_cases if source == "synthetic" else fuzz_samtal_cases
@@ -2592,7 +2827,7 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None):
         manifest.append(entry)
     verdicts = nvim_verdicts(manifest, checkout)
     if baseline:
-        report_baseline(t2p, cases, verdicts, nvim_verdicts(manifest, baseline))
+        report_baseline(t2p, cases, verdicts, nvim_verdicts(manifest, baseline), without)
     stats = {"accepted": 0, "refused": 0, "unchecked": 0, "disagree": 0}
     tally = collections.Counter()
     reached = collections.Counter()
@@ -2608,6 +2843,14 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None):
             why = ["a file hljod.nvim wrote from the transcript was refused: " + message[:200]]
         if name.startswith("untouched"):
             reached["untouched generated files"] += 1
+        # A pause is a change of the text, so a segment that has one needs a key of its own.
+        if name.startswith("written"):
+            # (From a transcript without text it writes an empty file, which it does not read.)
+            if lines and not why and any(r not in ("strong_emphasis", "ambiguous_key") for r, _ in hljod):
+                why = ["a file that --write-proof wrote was refused: " + message[:200]]
+            reached["files --write-proof wrote, unedited, " + ("refused" if hljod else "accepted")] += 1
+        if any(PAUSE.search(line) for line in lines):
+            reached["files with a pause"] += 1
         if has_marks(t2p, lines, machine):
             reached["files with marks, " + ("refused" if hljod else "accepted")] += 1
         if any(re.search(r"[(\[<*][^\S ]|\(\d[\d.,]*[^\S ]s\)|[(\[<][^)\]>]*[^\S ][^(\[<]*[)\]>]", line) for line in lines):
@@ -2703,7 +2946,7 @@ MARK_PIECES = [
 
 
 # Words of which many are alike, so that the alignment and the word diff have near ties.
-ROW_WORDS = ["hem", "hem.", "hem,", "ja", "Ja.", "Ja", "nej", "så", "så.", "och", "for", "...", "(ja)", "[Musik]", "x=", "..", "*så*"]
+ROW_WORDS = ["hem", "hem.", "hem,", "hem...", "ja..", "ja (2s)", "Ja...", "ja", "Ja.", "Ja", "nej", "så", "så.", "och", "for", "...", "(ja)", "[Musik]", "x=", "..", "*så*"]
 
 
 def row_case(rng):
@@ -2733,7 +2976,7 @@ def hljod_row(t2p, group, runs, new_text):
     return {"ranges": [list(span) for span in ranges], "missing": gone}
 
 
-def check_marks(t2p, count, seed):
+def check_marks(t2p, count, seed, checkout):
     """Compare hljod's read_marks and _unmarked_word with proof_rules', on `count` random texts of
     MARK_PIECES, half of them read against a machine text that shares pieces with them, and every
     code point (below U+30000) where a character class decides: beside an asterisk, inside a sound,
@@ -2761,7 +3004,7 @@ def check_marks(t2p, count, seed):
         path = Path(tmp) / "cases.json"
         path.write_text(json.dumps(cases + rows), encoding="utf-8")
         run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "read_marks.lua"), str(path)],
+            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(Path(checkout) / "scripts" / "read_marks.lua"), str(path)],
             capture_output=True,
             text=True,
             timeout=300,
@@ -2898,6 +3141,12 @@ def main():
         help="another hljod.nvim checkout: with --fuzz, also list where its verdicts differ",
     )
     parser.add_argument(
+        "--without",
+        choices=["marks", "pauses"],
+        default="marks",
+        help="with --baseline: list the differing files that have no marks (default), or no pauses",
+    )
+    parser.add_argument(
         "--checkout",
         metavar="DIR",
         default=ROOT,
@@ -2920,13 +3169,13 @@ def main():
         import transcript2pandoc as t2p
     except ModuleNotFoundError as exc:
         sys.exit(f"cannot import transcript2pandoc from {args.hljod} ({exc}): it must be a checkout of {HLJOD_VERSION} or later")
-    if not hasattr(t2p, "read_marks"):
-        sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (it has no read_marks)")
+    if not hasattr(t2p, "proof_lines"):
+        sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (it has no proof_lines)")
 
     if args.chars:
         sys.exit(0 if check_chars() else 1)
     if args.marks:
-        sys.exit(0 if check_marks(t2p, args.marks, args.seed) else 1)
+        sys.exit(0 if check_marks(t2p, args.marks, args.seed, args.checkout) else 1)
     if args.costs:
         sys.exit(0 if check_costs(t2p) else 1)
     with tempfile.TemporaryDirectory() as tmp:
@@ -2934,7 +3183,7 @@ def main():
         if args.fuzz:
             sys.exit(
                 0
-                if run_fuzz(t2p, args.fuzz, args.seed, args.fuzz_source, tmpdir, args.checkout, args.baseline)
+                if run_fuzz(t2p, args.fuzz, args.seed, args.fuzz_source, tmpdir, args.checkout, args.baseline, args.without)
                 else 1
             )
         cases = []  # (name, proof text, json path, corrections dict | None, expected | None)
@@ -2957,7 +3206,7 @@ def main():
             )
         else:
             for index, (name, lines, machine, corrections, expected) in enumerate(
-                builtin_cases()
+                builtin_cases(t2p)
             ):
                 json_path = tmpdir / f"{index}.json"
                 json_path.write_text(json.dumps(machine), encoding="utf-8")
