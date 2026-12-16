@@ -1846,6 +1846,19 @@ local function between(heard, lines)
   return all_problems(lines, data)
 end
 
+T["the machine's text keeps its own spaces, which its marks and replacements need"] = function()
+  local segments = proof_rules.machine_segments({ { start = 0, text = "\194\160Ja\226\128\131visst. \28" } })
+  expect.equality(segments[1].text, "Ja\226\128\131visst.")
+  -- "(2,5 s)" with an em space is no pause the machine wrote, so the reply has no machine words:
+  -- it is a new reply, and its note is carried.
+  local data = { segments = { machine_seg(0, "Hej x (2,5\226\128\131s)") } }
+  local corrections = {
+    insert = { { after = "00:00", untimed = true, speaker = "SPEAKER_01", text = "(2,5 s)", note = "i" } },
+  }
+  local lines = { "[00:00.00] SPEAKER_00: Hej x", "SPEAKER_01: (2,5 s)" }
+  expect.equality(all_problems(lines, data, corrections), {})
+end
+
 T["a removed timestamp is known by a word with marks"] = function()
   for _, word in ipairs({ "Ja.", "*Ja.*", "*Ja*.", "↑Ja.↑", "(Ja.)", "Ja..", "Ja= och", "[skrattar] *Ja*... (2s)" }) do
     expect.equality(between("Ja.", { KYRKA .. " " .. word, HEM }), {})

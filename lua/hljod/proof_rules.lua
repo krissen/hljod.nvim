@@ -646,7 +646,9 @@ function M.machine_segments(data)
       segments[#segments + 1] = {
         time = seconds_to_timestamp(start) or seconds_to_timestamp(finish) or "",
         speaker = speaker,
-        text = py_strip(seg.text == nil and "" or (seg.text == vim.NIL and "None" or tostring(seg.text))),
+        -- str.strip(): the spaces inside keep their characters, which a mark and a replacement of
+        -- corrections.json tell apart.
+        text = parser.strip(seg.text == nil and "" or (seg.text == vim.NIL and "None" or tostring(seg.text))),
         start = start,
         start1 = start and round1(start) or nil, -- the start to 0.1 s, as decimal keys compare it
       }
