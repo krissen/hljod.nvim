@@ -229,6 +229,20 @@ T["every rule in the code has a severity and a case above"] = function()
   eq(without_case, {})
 end
 
+-- What the machine wrote is no damage on its own segment's line, and on another line it is (#63): the
+-- range and the severity are those of the line that is warned about.
+T["a damaged label the machine wrote is shown only where it was not the machine's"] = function()
+  local case = {
+    lines = { "[00:00.00] SPEAKER_00: SPEAKER_O1: ja", "[00:05.00] SPEAKER_00:  SPEAKER_O1: Okej då." },
+    heard = { seg(0, "SPEAKER_O1: ja"), seg(5, "Okej då.") },
+  }
+  local got, bufnr = check_case(case)
+  eq(#got, 1)
+  eq({ got[1].code, got[1].lnum, got[1].severity }, { "damaged_label", 1, vim.diagnostic.severity.WARN })
+  local line = vim.api.nvim_buf_get_lines(bufnr, 1, 2, false)[1]
+  eq(line:sub(got[1].col + 1, got[1].end_col), "SPEAKER_O1:")
+end
+
 T["the messages say that --proof refuses what is an ERROR, and only that"] = function()
   config.current.save_warnings = "messages"
   local ok, err = pcall(function()
