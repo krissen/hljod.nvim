@@ -1,8 +1,9 @@
 -- Speaker lines in a proofreading buffer: a new reply below the cursor line (`speaker_reply`), an
 -- interjection at the cursor word (`speaker_interject`: the line is cut, a reply of the other
 -- speaker comes between, and the rest keeps its speaker), a split of the cursor line, the rest
--- going to the other speaker (`speaker_split`). They put the label in as a snippet whose first
--- field is the speaker, so typing over it changes the speaker and the next jump goes to the text. The
+-- going to the other speaker (`speaker_split`), and a change of the cursor line's speaker
+-- (`speaker_switch`). The first three put the label in as a snippet whose first field is the
+-- speaker, so typing over it changes the speaker and the next jump goes to the text. The
 -- decisions are in docs/design.md ("Speaker lines").
 --
 -- The first half of this file is pure (lines in, plan out); the second half does the editing.
@@ -189,19 +190,39 @@ end
 --- The lines no key may write a label in front of: a line the reader reports as unreadable (a
 --- timestamp that does not parse) and everything after it up to the next timestamped line, since
 --- that belongs to it once it is mended. { [lnum] = true }. A label in front of such a line would
---- hide its warning on save, so below_of looks past them.
+--- hide its warning on save, so below_of and the switch both look past them with this. The value
+--- is the line number of the line whose timestamp does not parse.
 local function unreadable_lines(lines, labels)
   local out = {}
   for _, entry in ipairs(parser.unparsed_lines(lines, labels)) do
     if entry.category == "malformed" then
       local index = entry.lnum
       repeat
-        out[index] = true
+        out[index] = entry.lnum
         index = index + 1
       until index > #lines or parser.parse_line(lines[index])
     end
   end
   return out
+end
+
+--- Why no key may be pressed on line `lnum`, or nil: the line is unreadable (a timestamp that does
+--- not parse) or belongs to such a line (see unreadable_lines). The reader gives such a line the
+--- speaker of the line above, which is not the speaker it has once the timestamp is mended, so a
+--- label chosen from it, or written on it, would be a guess from the wrong reading. One question to
+--- one helper for the four keys.
+local function unreadable_reason(lines, lnum, labels)
+  local broken = unreadable_lines(lines, labels)[lnum]
+  if not broken then
+    return nil
+  end
+  if broken == lnum then
+    return "the timestamp of this line does not parse; mend it first, then this key can be used here"
+  end
+  return string.format(
+    "the timestamp of line %d does not parse and this line belongs to it; mend it first, then this key can be used here",
+    broken
+  )
 end
 
 --- The line below `lnum` that a new line put right after it would give another speaker, found
@@ -258,6 +279,10 @@ end
 --- The plan for a new reply below line `lnum`: { kind = "reply", lnum, label, below } (`below` as
 --- in below_of).
 function M.plan_reply(lines, lnum, ctx)
+  local reason = unreadable_reason(lines, lnum, labels_of(ctx))
+  if reason then
+    return { reason = reason }
+  end
   local before, after = M.around(M.sequence(lines, ctx and ctx.segments, labels_of(ctx)), lnum)
   return {
     kind = "reply",
@@ -311,6 +336,10 @@ end
 --- { kind = "split", lnum, cut, first, label, below }, see split_point for the cut. Without a split
 --- the plan is { reason = ... }.
 function M.plan_split(lines, lnum, col0, ctx)
+  local reason = unreadable_reason(lines, lnum, labels_of(ctx))
+  if reason then
+    return { reason = reason }
+  end
   local point = split_point(lines, lnum, col0, ctx)
   if point.reason then
     return point
@@ -359,6 +388,10 @@ end
 --- reply's speaker like the text of a split, so `below` is as for a split. With `own` the moved
 --- text carries on the cursor line's speaker, so the lines below keep theirs and `below` is nil.
 function M.plan_interject(lines, lnum, col0, ctx)
+  local reason = unreadable_reason(lines, lnum, labels_of(ctx))
+  if reason then
+    return { reason = reason }
+  end
   local point = split_point(lines, lnum, col0, ctx)
   if point.reason then
     return point
@@ -373,6 +406,336 @@ function M.plan_interject(lines, lnum, col0, ctx)
     label = M.suggest(before, after, M.known_elsewhere(ctx)),
     own = own or false,
     below = not own and M.below_of(lines, lnum, ctx) or nil,
+  }
+end
+
+--- The order the speakers are taken in when a line is switched: SPEAKER_nn by number, then the
+--- other names alphabetically. It does not depend on where in the buffer a speaker is first
+--- heard, so the order is the same after each press.
+local function speaker_order(a, b)
+  local digits_a, digits_b = parser.speaker_digits(a), parser.speaker_digits(b)
+  if digits_a and digits_b and tonumber(digits_a) ~= tonumber(digits_b) then
+    return tonumber(digits_a) < tonumber(digits_b)
+  end
+  if (digits_a ~= nil) ~= (digits_b ~= nil) then
+    return digits_a ~= nil
+  end
+  return a < b
+end
+
+--- The speaker a line is switched to: the next speaker the reader knows after `current`, in
+--- speaker_order and round again (with two speakers that is the other one). The speakers are
+--- those the buffer has (parser.speakers_in) and those of the clip's files (known_elsewhere);
+--- UNKNOWN never. Where fewer than two are known, the suggestion is taken (the next free
+--- SPEAKER_nn). `remembered` (a list, optional) is a set of speakers that were known at the press
+--- before on the same line: a speaker that is only on this line is gone from the buffer once the
+--- line has another, and the next press has to be able to come back to it.
+--- Returns the speaker and the sorted list of the speakers it chose from.
+function M.next_speaker(lines, current, before, after, ctx, remembered)
+  local set = parser.speakers_in(lines, labels_of(ctx))
+  for _, label in ipairs(M.known_elsewhere(ctx)) do
+    set[label] = true
+  end
+  for _, label in ipairs(remembered or {}) do
+    set[label] = true
+  end
+  set[current] = current ~= "" or nil
+  set["UNKNOWN"] = nil
+  set[""] = nil
+  local known = vim.tbl_keys(set)
+  table.sort(known, speaker_order)
+  if #known < 2 then
+    return M.suggest(before, after, M.known_elsewhere(ctx)), known
+  end
+  for index, label in ipairs(known) do
+    if label == current then
+      return known[index % #known + 1], known
+    end
+  end
+  return known[1], known
+end
+
+--- The speaker the reader gives each line that belongs to a segment: { [lnum] = speaker }.
+local function readers_of(lines, labels)
+  local out = {}
+  for _, segment in ipairs(parser.parse_lines(lines, labels)) do
+    for _, part in ipairs(segment.parts) do
+      out[part.lnum] = part.speaker
+    end
+  end
+  return out
+end
+
+--- The line numbers as text for a notice: "4", "4 and 6", "4, 6 and 9", at most five, then
+--- "(and more)" when there are more (keep_others stops looking a little past five).
+local function list_lines(lnums)
+  local shown = {}
+  for index = 1, math.min(#lnums, 5) do
+    shown[index] = tostring(lnums[index])
+  end
+  local text = table.concat(shown, ", ", 1, math.max(#shown - 1, 1))
+  if #shown > 1 then
+    text = text .. " and " .. shown[#shown]
+  end
+  return #lnums > 5 and text .. " (and more)" or text
+end
+
+--- The finished lines of a switch, checked by the reader: every line but the cursor line must have
+--- the speaker it had before the run of presses began (`base_lines`, the lines before the first
+--- press), as `sequence` gives it (a label, else the speaker above in the segment, else the
+--- transcript's). `finished` has the cursor line switched; a line that differs gets its own
+--- speaker as a label (written into `finished`, listed in `writes`) when that speaker was a fact
+--- before the run (a label in its segment, or the transcript's speaker) and the reader recognises
+--- the label on it. A line whose speaker was only a guess is never written, however many presses
+--- there have been, and is listed in `guessed`; a line whose speaker was a fact but cannot be
+--- written (a name the reader knows only from the line that was switched: an untimed `Eva:` is
+--- text of the speaker above without it) is listed in `lost`, and the search stops at the sixth
+--- (the notice shows five). A line whose speaker was UNKNOWN is a guess in that sense: it is the
+--- same voice the transcript could not place, so it follows the new speaker and is listed in
+--- `guessed`. Lines the reader calls unreadable (see unreadable_lines) are left alone. A
+--- timestamped line without a label whose speaker is a guess is left out: the file does not say
+--- whose it is before or after.
+--- Passes repeat, since a label written on one line may be what keeps the lines after it right.
+local function keep_others(base_lines, finished, lnum, ctx)
+  local labels = labels_of(ctx)
+  local unreadable = unreadable_lines(finished, labels)
+  local segments = ctx and ctx.segments
+  local base_entry = {}
+  for _, entry in ipairs(M.sequence(base_lines, segments, labels)) do
+    base_entry[entry.lnum] = entry
+  end
+  local writes, tried = {}, {}
+  -- A line that is only an empty label (`Eva:`, which the reader skips and warns about) is read as
+  -- a label while its name is known; once the name is gone it is text of the speaker above, and the
+  -- warning with it. Such a line has no speaker to keep, but it must stay what it is.
+  local function empty_labels(source)
+    local out = {}
+    for _, entry in ipairs(parser.unparsed_lines(source, labels)) do
+      if entry.category == "empty" then
+        out[entry.lnum] = parser.empty_label(source[entry.lnum])
+      end
+    end
+    return out
+  end
+  local empty_before = empty_labels(base_lines)
+  while true do
+    local guessed, lost, written_now = {}, {}, false
+    for _, entry in ipairs(M.sequence(finished, segments, labels)) do
+      local index = entry.lnum
+      local base = base_entry[index]
+      if index ~= lnum and base and entry.speaker ~= base.speaker then
+        local fact = base.speaker ~= "" and base.source ~= "carried"
+        -- An untimed line with a label of its own in the lines before the run: the label is what
+        -- the reader read it by, and it is not put in front of the line a second time.
+        local labelled = not parser.parse_line(base_lines[index])
+          and parser.starts_a_speaker_line(base_lines, index, labels)
+        if unreadable[index] then
+          -- Never written on, whatever it is, but a labelled line that loses its label is lost.
+          if fact and labelled then
+            lost[#lost + 1] = index
+          end
+        elseif fact then
+          if not labelled and not tried[index] then
+            tried[index] = true
+            local before = finished[index]
+            finished[index] = base.speaker .. ": " .. before
+            if parser.starts_a_speaker_line(finished, index, labels) then
+              writes[index] = base.speaker
+              written_now = true
+              break
+            end
+            finished[index] = before
+          end
+          if base.speaker == "UNKNOWN" and not labelled and not parser.parse_line(finished[index]) then
+            -- The transcript's name for a voice it could not place: a plain line is the same
+            -- unplaced voice, so it follows the new speaker (a notice names it) and nothing known
+            -- is lost. A line with an UNKNOWN label of its own is lost like any other name.
+            guessed[#guessed + 1] = index
+          else
+            lost[#lost + 1] = index
+          end
+        elseif not parser.parse_line(finished[index]) then
+          guessed[#guessed + 1] = index
+        end
+        if #lost > 5 then
+          -- The notice shows five, and every line costs a reading of the whole buffer.
+          return writes, guessed, lost, base_entry
+        end
+      end
+    end
+    if not written_now then
+      local empty_after = empty_labels(finished)
+      for index = 1, #base_lines do
+        if empty_before[index] and index ~= lnum and not empty_after[index] then
+          base_entry[index] = { speaker = empty_before[index], source = "label" }
+          lost[#lost + 1] = index
+        end
+      end
+      table.sort(lost)
+      return writes, guessed, lost, base_entry
+    end
+  end
+end
+
+--- The first line of each stretch of consecutive line numbers.
+local function stretch_starts(lnums)
+  local out = {}
+  for index, lnum in ipairs(lnums) do
+    if index == 1 or lnums[index - 1] ~= lnum - 1 then
+      out[#out + 1] = lnum
+    end
+  end
+  return out
+end
+
+--- The plan for changing the speaker of line `lnum`: { kind = "switch", lnum, from, to, separator,
+--- label, current, guess, known, writes, guessed, finished } where the 0-based byte columns `from`
+--- to `to` (exclusive) are the label that is replaced by `label`; an empty one (`[00:12.34] : text`)
+--- is a label, and keeps its separator, while a line that has no label gets `label .. ": "` written
+--- at `from` (`separator` is true, and from == to), `current` is the speaker the line has now (`guess` when that is carried over
+--- from the segment before), `writes` is { [lnum] = label } for the lines that get their own
+--- speaker as a label so that they keep it, `guessed` the lines that follow the new speaker
+--- because their speaker was only a guess (nothing is written on them), `known` the speakers it
+--- chose from and `finished` the lines as they will be. A line with a label gets it replaced, a
+--- line without one (a timestamped line, or an untimed one, which is text of the speaker above)
+--- gets the label written in front of its text. The line must be a line of a segment: not a blank
+--- one, one before the first timestamp, an empty label (which the reader skips) or a timestamp
+--- that does not parse; the plan is then { reason = ... }, as it is when the switch would take a
+--- speaker away from other lines that cannot be given a label to keep it (see keep_others).
+---
+--- `run` (optional) is what the presses before this one on the same line left: { lines, known }, the
+--- lines before the first press and the speakers it chose from. Every line is judged against those
+--- lines, and the speakers are chosen from them as well: a speaker that only the line had is gone
+--- from the buffer once the line has another, and has to be able to come back.
+function M.plan_switch(lines, lnum, ctx, run)
+  local labels = labels_of(ctx)
+  local line = lines[lnum]
+  -- A line the reader reports as unreadable (a timestamp that does not parse), and what belongs to
+  -- it, is never changed, whatever it looks like to the parser: it is read as text of the line
+  -- above until it is mended.
+  local reason = unreadable_reason(lines, lnum, labels)
+  if reason then
+    return { reason = reason }
+  end
+  local category = nil
+  for _, entry in ipairs(parser.unparsed_lines(lines, labels)) do
+    if entry.lnum == lnum then
+      category = entry.category
+    end
+  end
+  local part = nil
+  for _, segment in ipairs(parser.parse_lines(lines, labels)) do
+    for _, candidate in ipairs(segment.parts) do
+      if candidate.lnum == lnum then
+        part = candidate
+      end
+    end
+  end
+  if not part then
+    if category == "empty" then
+      return {
+        reason = "this line is an empty label, which is not read as a line of the transcript; give it text first",
+      }
+    end
+    return { reason = "this line has no transcript text, so it has no speaker to change" }
+  end
+  local bom = line:sub(1, 3) == "\239\187\191" and 3 or 0
+  -- The bytes `from` to `to` (0-based, exclusive) are the label that is replaced; a line that has
+  -- no label gets `label .. ": "` written at `from` (`separator`). Whether there is a label is
+  -- asked of the parser (split_label, which also finds an empty one, as in `[00:12.34] : text`),
+  -- not guessed from the length of the speaker; an existing label keeps the separator it has.
+  local from, to, separator = 0, 0, true
+  local timestamped = parser.parse_line(line) ~= nil
+  if timestamped then
+    local _, _, _, rest, at = parser.split_timestamp(line:sub(bom + 1))
+    from = bom + at - 1
+    to = from
+    local existing = parser.split_label(rest)
+    if not existing then
+      -- "label:" with nothing after the colon, for a label the reader knows.
+      local bare = parser.empty_label(rest)
+      existing = bare ~= nil and bare == part.speaker and bare or nil
+    end
+    if existing then
+      to = from + #existing
+      separator = false
+    end
+  elseif parser.starts_a_speaker_line(lines, lnum, labels) then
+    to = #parser.split_label(line)
+    separator = false
+  end
+  local entries = M.sequence(lines, ctx and ctx.segments, labels)
+  local current, source = "", "carried"
+  for _, entry in ipairs(entries) do
+    if entry.lnum == lnum then
+      current, source = entry.speaker, entry.source
+    end
+  end
+  local before, after = M.around(entries, lnum)
+  local base_lines = run and run.lines or lines
+  local label, known = M.next_speaker(lines, current, before, after, ctx, run and run.known)
+  -- The next speaker the reader would take for this line: a name that no timestamped line, no
+  -- file of the clip has any more is text of the speaker above on an untimed line, so the next
+  -- one in the order is tried.
+  local function switched_lines(candidate)
+    local finished = vim.list_slice(lines)
+    finished[lnum] = line:sub(1, from) .. candidate .. (separator and ": " or "") .. line:sub(to + 1)
+    return finished
+  end
+  local finished
+  local tried = 0
+  while true do
+    finished = switched_lines(label)
+    if readers_of(finished, labels)[lnum] == label or tried >= #known then
+      break
+    end
+    tried = tried + 1
+    label = M.next_speaker(lines, label, before, after, ctx, known)
+  end
+  if readers_of(finished, labels)[lnum] ~= label then
+    return { reason = "the reader would not take " .. label .. " for a speaker on this line" }
+  end
+  local writes, guessed, lost, base_entry = keep_others(base_lines, finished, lnum, ctx)
+  if #lost > 0 then
+    local names, seen = {}, {}
+    for _, index in ipairs(lost) do
+      local name = base_entry[index].speaker
+      if not seen[name] then
+        seen[name] = true
+        names[#names + 1] = name
+      end
+    end
+    local advice = ' give %s a timestamped line, or add it to "speakers" in corrections.json'
+    if #names == 1 and names[1] == "UNKNOWN" then
+      -- A voice the transcript could not place is not a speaker to add: say who spoke first.
+      advice = " give the line a speaker first (UNKNOWN stands for a voice the transcript could not place)"
+    end
+    return {
+      reason = string.format(
+        "nothing is changed: line %s would become text of the speaker above, since %s is known to the reader"
+          .. " only from this line (an untimed label is read only for a speaker that a timestamped line or"
+          .. " a file of the clip has);"
+          .. advice,
+        list_lines(lost),
+        table.concat(names, ", "),
+        #names > 1 and "them" or names[1]
+      ),
+    }
+  end
+  return {
+    kind = "switch",
+    lnum = lnum,
+    from = from,
+    to = to,
+    separator = separator,
+    label = label,
+    current = current,
+    guess = source == "carried",
+    known = known,
+    writes = writes,
+    guessed = guessed,
+    finished = finished,
+    base_lines = base_lines,
   }
 end
 
@@ -902,6 +1265,10 @@ function M.new_reply(bufnr)
   end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local plan = M.plan_reply(lines, vim.api.nvim_win_get_cursor(0)[1], context(bufnr))
+  if plan.reason then
+    notify(plan.reason)
+    return nil
+  end
   run(bufnr, plan)
   return plan
 end
@@ -932,6 +1299,73 @@ end
 --- for the other speaker comes between, and the rest keeps its speaker, label written out.
 function M.interject(bufnr)
   return cut_and_run(bufnr, M.plan_interject)
+end
+
+-- The run of presses on one line: bufnr -> { lnum, lines, known, states }. `lines` are the
+-- lines before the first press, `known` the speakers chosen from, `states` every text the run
+-- has left the buffer in (the lines before the first press, and after each press, the last 32).
+-- Another press on the same line while the buffer is exactly one of them belongs to the run,
+-- and is judged against its lines, so an undo or a redo inside the run does not end it; any other
+-- edit does. A write is no edit, and neither is an autosave, since they leave the text as it is.
+local switched = {}
+
+--- Change the speaker of the cursor line to the next one the reader knows, the label only. It
+--- is a plain edit in normal mode, so it works in a macro (a count is ignored) and is one undo
+--- step; it is not repeated by `.`.
+function M.switch(bufnr)
+  if not writable(bufnr) then
+    return nil
+  end
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local lnum = vim.api.nvim_win_get_cursor(0)[1]
+  local series = switched[bufnr]
+  -- A run goes on from any state it has been in: the lines before the first press, and those after
+  -- each press, so an undo or a redo inside the run does not start a new one (and a guess would
+  -- be taken for a fact).
+  local matches = false
+  if series and series.lnum == lnum then
+    for _, state in ipairs(series.states) do
+      if vim.deep_equal(state, lines) then
+        matches = true
+        break
+      end
+    end
+  end
+  if not matches then
+    series = nil
+  end
+  local plan = M.plan_switch(lines, lnum, context(bufnr), series)
+  if plan.reason then
+    notify(plan.reason)
+    return nil
+  end
+  for index, label in pairs(plan.writes) do
+    vim.api.nvim_buf_set_text(bufnr, index - 1, 0, index - 1, 0, { label .. ": " })
+  end
+  vim.api.nvim_buf_set_text(
+    bufnr,
+    plan.lnum - 1,
+    plan.from,
+    plan.lnum - 1,
+    plan.to,
+    { plan.label .. (plan.separator and ": " or "") }
+  )
+  local states = series and series.states or { plan.base_lines }
+  if #states >= 32 then
+    table.remove(states, 2)
+  end
+  states[#states + 1] = plan.finished
+  switched[bufnr] = { lnum = plan.lnum, lines = plan.base_lines, known = plan.known, states = states }
+  for _, index in ipairs(stretch_starts(plan.guessed)) do
+    notify(
+      string.format(
+        "line %d has no speaker label and none is known for it, so it now follows the new speaker;"
+          .. " write its label if it should not",
+        index
+      )
+    )
+  end
+  return plan
 end
 
 return M
