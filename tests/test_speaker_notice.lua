@@ -285,4 +285,120 @@ T["o: the notice comes once, when insert mode is left, not while the line is wri
   eq(#notes(child), 1)
 end
 
+-- Emptying the number (hljod.nvim#67)
+--
+-- <BS> and <Del> in the selected number used to leave for normal mode at once, so the next keys
+-- ran as commands and the notice came before the text was written. They empty the number and stay
+-- in insert mode; and a line that is still read as text of the speaker above gets its notice again
+-- when insert mode is left on it a second time.
+
+local JAG = #"[00:00.00] SPEAKER_00: Hej och välkommen. "
+
+local function problems(child)
+  local out = {}
+  for _, note in ipairs(notes(child)) do
+    if contains(note, "is not a speaker the reader knows") then
+      out[#out + 1] = note
+    end
+  end
+  return out
+end
+
+local STARTS = {
+  {
+    name = "o",
+    row = 2,
+    start = function(child)
+      child.type_keys("1G", ",o")
+    end,
+  },
+  {
+    name = "i",
+    row = 2,
+    start = function(child)
+      put_cursor(child, 1, JAG)
+      child.type_keys(",i")
+    end,
+  },
+  {
+    name = "I",
+    row = 2,
+    start = function(child)
+      put_cursor(child, 1, JAG)
+      child.type_keys(",I")
+    end,
+  },
+}
+
+local EMPTYING = {
+  { name = "<BS>", keys = { "<BS>" } },
+  { name = "<Del>", keys = { "<Del>" } },
+  { name = "<C-h>", keys = { "<C-h>" } },
+  { name = "a digit typed and deleted", keys = { "7", "<BS>" } },
+}
+
+for _, engine in ipairs(ENGINES) do
+  for _, start in ipairs(STARTS) do
+    for _, emptying in ipairs(EMPTYING) do
+      local title = start.name .. ", " .. engine .. ", " .. emptying.name .. ": "
+
+      T[title .. "insert mode stays, the notice comes once the text is written"] = function()
+        local child = child_for(engine)
+        start.start(child)
+        wait_mode(child, "s")
+        for _, key in ipairs(emptying.keys) do
+          child.type_keys(key)
+        end
+        eq(child.fn.mode(), "i")
+        eq(lines_of(child)[start.row]:sub(1, #"SPEAKER_: "), "SPEAKER_: ")
+        eq(problems(child), {})
+        child.jump()
+        child.type_keys("Mm.")
+        finish(child)
+        eq(lines_of(child)[start.row]:sub(1, #"SPEAKER_: Mm."), "SPEAKER_: Mm.")
+        eq(#problems(child), 1)
+        eq(contains(problems(child)[1], "line " .. start.row), true)
+        -- Written to again later and still wrong: the notice is given again.
+        put_cursor(child, start.row, 0)
+        child.type_keys("A", "!")
+        finish(child)
+        eq(#problems(child), 2)
+      end
+
+      T[title .. "left at once, the notice comes at <Esc>"] = function()
+        local child = child_for(engine)
+        start.start(child)
+        wait_mode(child, "s")
+        for _, key in ipairs(emptying.keys) do
+          child.type_keys(key)
+        end
+        eq(child.fn.mode(), "i")
+        finish(child)
+        eq(#problems(child), 1)
+      end
+    end
+  end
+
+  T["o, " .. engine .. ": no mapping of ours is left, and the user's own select-mode mappings come back"] = function()
+    local child = child_for(engine)
+    child.lua([[
+      vim.keymap.set("s", "<Del>", "<Cmd>let g:mine = 1<CR>", { buffer = 0 })
+      vim.keymap.set("s", "<C-h>", "<Cmd>let g:global = 1<CR>")
+    ]])
+    local function rhs(lhs)
+      return child.lua_get(string.format("vim.fn.maparg(%q, 's', false, true).rhs or ''", lhs))
+    end
+    eq(rhs("<BS>"), "")
+    child.type_keys("1G", ",o")
+    wait_mode(child, "s")
+    eq(rhs("<BS>") ~= "", true)
+    child.type_keys("<BS>")
+    finish(child)
+    eq(rhs("<BS>"), "")
+    eq(rhs("<Del>"), "<Cmd>let g:mine = 1<CR>")
+    eq(rhs("<C-h>"), "<Cmd>let g:global = 1<CR>")
+    eq(child.lua_get("vim.fn.maparg('<C-h>', 's', false, true).buffer"), 0)
+  end
+end
+
 return T
