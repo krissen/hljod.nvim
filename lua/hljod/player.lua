@@ -2200,11 +2200,16 @@ end
 -- Typing must not be moved to another line: entering insert or replace mode in the proofreading
 -- buffer turns follow off, as the follow key does, and the follow key turns it on again. Select
 -- mode alone (`gh`, a mouse selection) does not turn it off, but typing over the selection enters
--- insert mode and does. Select mode in insert mode (a snippet's field) is part of the typing
--- that began it. Only the current buffer counts: a prompt or another window changes nothing.
--- Leaving insert or replace mode is believed at once. Leaving select mode is believed once the
--- command is done: a snippet's jump passes through normal mode inside one command ("s>n",
--- "n>i"), and that is not the end of the typing.
+-- insert mode and does. Only the current buffer counts: a prompt or another window changes
+-- nothing.
+--
+-- `editing[bufnr]` says that typing is under way, so that coming back into insert mode from a
+-- temporary leave is not an entry. The typing ends when normal mode is reached ("n" exactly);
+-- every other mode that is left for (the command line, an operator, visual mode, a completion
+-- mode) is a leave that returns to the typing. Two exceptions are believed once the command is
+-- done, because normal mode is passed on the way back: a snippet's jump ("s>n", "n>i") and the
+-- speaker keys ("i>n", "n>v", "v>s"). The follow key and the `:` command that turn follow on
+-- while typing change nothing about this.
 local typing_group = vim.api.nvim_create_augroup("HljodFollowTyping", { clear = true })
 vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
   group = typing_group,
@@ -2212,32 +2217,42 @@ vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
     editing[args.buf] = nil
   end,
 })
+
+--- The session of the current buffer, when it is its proofreading buffer.
+local function typing_session()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local session = vim.b[bufnr].hljod_audio_key and M.get_session_for_buffer(bufnr) or nil
+  if session and session.bufnr == bufnr then
+    return session, bufnr
+  end
+  return nil, bufnr
+end
+
 vim.api.nvim_create_autocmd("ModeChanged", {
   group = typing_group,
   callback = function()
-    local bufnr = vim.api.nvim_get_current_buf()
-    local session = vim.b[bufnr].hljod_audio_key and M.get_session_for_buffer(bufnr) or nil
-    if not (session and session.bufnr == bufnr) then
+    local session, bufnr = typing_session()
+    if not session then
       return
     end
     local old, new = vim.v.event.old_mode, vim.v.event.new_mode
     if follow.typing(new) then
-      -- A speaker line or a snippet in progress is typing that has begun: its keys leave insert
-      -- mode for a moment on the way to the field ("i>n", "n>v", "v>s").
-      local continuing = editing[bufnr] or require("hljod.speaker").active(bufnr) or vim.snippet.active()
-      if not continuing and session.follow_cursor then
+      if not editing[bufnr] and session.follow_cursor then
         set_follow(session, bufnr, false)
       end
       editing[bufnr] = true
-    elseif not follow.editing(new) and editing[bufnr] then
-      if follow.typing(old) or old:match("^ni") then
-        editing[bufnr] = nil
-      else
+    elseif new == "n" and editing[bufnr] then
+      -- Normal mode ends the typing, whichever mode it was left from (`<C-o>:stopinsert<CR>` too),
+      -- except on the way through of a snippet's jump or a speaker line.
+      local passing = old:match("^[sS\19]") or require("hljod.speaker").active(bufnr) or vim.snippet.active()
+      if passing then
         vim.schedule(function()
           if vim.api.nvim_get_current_buf() == bufnr and not follow.editing(vim.fn.mode(1)) then
             editing[bufnr] = nil
           end
         end)
+      else
+        editing[bufnr] = nil
       end
     end
   end,
