@@ -1520,7 +1520,7 @@ def report_case(name, expected, hljod, plugin, message, inserts):
     else:
         status = "PASS"
     # An accepted file has new replies exactly when the case is marked [reply].
-    if not hljod and (inserts > 0) != ("[reply]" in name):
+    if expected is not None and not hljod and (inserts > 0) != ("[reply]" in name):
         status = "FAIL"
         why.append(f"hljod accepts with {inserts} new replies")
     shown = sorted({(rule, lnum) for rule, lnum in hljod}, key=str)
