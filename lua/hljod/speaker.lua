@@ -460,8 +460,9 @@ end
 --- text of the speaker above without it) is listed in `lost`, and the search stops at the sixth
 --- (the notice shows five). A line whose speaker was UNKNOWN is a guess in that sense: it is the
 --- same voice the transcript could not place, so it follows the new speaker and is listed in
---- `guessed`. Lines the reader calls unreadable (see unreadable_lines) are left alone. A timestamped line without a label
---- whose speaker is a guess is left out: the file does not say whose it is before or after.
+--- `guessed`. Lines the reader calls unreadable (see unreadable_lines) are left alone. A
+--- timestamped line without a label whose speaker is a guess is left out: the file does not say
+--- whose it is before or after.
 --- Passes repeat, since a label written on one line may be what keeps the lines after it right.
 local function keep_others(base_lines, finished, lnum, ctx)
   local labels = labels_of(ctx)
