@@ -1530,22 +1530,6 @@ local function old_layout(rules, inserts, machine_text, where)
   return tokens, items, lost
 end
 
---- A stable sort, descending: Python's sorted(reverse=True) keeps equal keys in order.
-local function sort_places(found)
-  for index, place in ipairs(found) do
-    place.order = index
-  end
-  table.sort(found, function(a, b)
-    if a.agreement ~= b.agreement then
-      return a.agreement > b.agreement
-    end
-    if a.on_target ~= b.on_target then
-      return a.on_target
-    end
-    return a.order < b.order
-  end)
-end
-
 --- hljod: _place_notes. Gives each noted item of the earlier text (old_layout) its place in
 --- `rows`. When the text is unchanged every item stays where it is, whoever the file now says
 --- spoke it. Otherwise a note needs its own text, word for word, at a place that stands for the
@@ -1584,115 +1568,158 @@ local function place_notes(tokens, items, rows, word_offset)
   local led = cut_positions(tokens, words, cuts)
 
   local machine_of = {}
-  local function places(item, target)
-    local wanted = {}
-    for index = item.at[1] + 1, item.at[2] do
-      wanted[#wanted + 1] = tokens[index]
-    end
-    local missed = item.span[1] == item.span[2]
-    local found = {}
-    for _, unit in ipairs(units) do
-      local row, said = unit.row, unit.said
-      local row_start = word_offset[row.seg]
-      local machine = machine_of[row]
-      if not machine then
-        machine = py_split(row.base)
-        machine_of[row] = machine
-      end
-      spend(math.max(0, #said - #wanted) + 2)
-      for a = 0, #said - #wanted do
-        local b = a + #wanted
-        local place = { unit.start + a, unit.start + b }
-        local whole = unit.kind == "reply" or (missed and not unchanged)
-        local same = true
-        for index = 1, #wanted do
-          if said[a + index] ~= wanted[index] then
-            same = false
-            break
-          end
-        end
-        if same and not (whole and #said ~= #wanted) then
-          local agreement
-          local on_target = place[1] == target[1] and place[2] == target[2]
-          if unchanged then
-            agreement = on_target and 1 or 0
-          else
-            local edges = {}
-            local seen = {}
-            for _, edge in ipairs({ 0, a, b, #said }) do
-              if not seen[edge] then
-                seen[edge] = true
-                edges[#edges + 1] = edge
-              end
-            end
-            table.sort(edges)
-            local span = unit.kind == "run" and (row.ranges[unit.number] or { 0, 0 }) or { #machine, #machine }
-            local at = run_places(said, machine, span, edges)
-            local function index_of(edge)
-              for index, value in ipairs(edges) do
-                if value == edge then
-                  return index
-                end
-              end
-            end
-            local now = { at[index_of(a)] + row_start, at[index_of(b)] + row_start }
-            agreement = shared_span(item.span, now)
-          end
-          if agreement > 0 then
-            found[#found + 1] = {
-              agreement = agreement,
-              on_target = on_target,
-              place = place,
-              row = row,
-              kind = unit.kind,
-              number = unit.number,
-              a = a,
-              b = b,
-            }
-          end
-        end
-      end
-    end
-    sort_places(found)
-    return found
-  end
-
-  local candidates = {}
-  for index, item in ipairs(items) do
-    candidates[index] = places(item, { led[2 * index - 1], led[2 * index] })
-  end
-  local taken, dropped = {}, {}
+  -- The words and the text of each item, built once.
+  local wanted_of, texts, item_words = {}, {}, 0
   for index, item in ipairs(items) do
     local wanted = {}
     for position = item.at[1] + 1, item.at[2] do
       wanted[#wanted + 1] = tokens[position]
     end
-    local text = table.concat(wanted, " ")
-    local missed = item.span[1] == item.span[2]
-    local found = candidates[index]
-    -- Of equal replies at one place, some are gone: nobody can tell which.
-    local equal = 0
-    if missed then
-      spend(#items)
-      for _, other in ipairs(items) do
-        if other.span[1] == item.span[1] and other.span[2] == item.span[2] then
-          local same = {}
-          for position = other.at[1] + 1, other.at[2] do
-            same[#same + 1] = tokens[position]
-          end
-          if table.concat(same, " ") == text then
-            equal = equal + 1
+    wanted_of[index] = wanted
+    texts[index] = table.concat(wanted, " ")
+    item_words = item_words + #wanted
+  end
+  spend(item_words + #items)
+
+  --- Where the words `wanted` stand at word `a` of `unit` and how far that agrees with `span`
+  --- (the machine's words the item stood for), or nil when they do not stand there as the item
+  --- needs. With `target` (the text is unchanged) only the place the item had counts.
+  local function consider(unit, a, wanted, missed, span, target)
+    local row, said = unit.row, unit.said
+    local b = a + #wanted
+    local place = { unit.start + a, unit.start + b }
+    local whole = unit.kind == "reply" or (missed and not unchanged)
+    for index = 1, #wanted do
+      if said[a + index] ~= wanted[index] then
+        return nil
+      end
+    end
+    if whole and #said ~= #wanted then
+      return nil
+    end
+    local agreement
+    if unchanged then
+      agreement = place[1] == target[1] and place[2] == target[2] and 1 or 0
+    else
+      local machine = machine_of[row]
+      if not machine then
+        machine = py_split(row.base)
+        machine_of[row] = machine
+      end
+      local edges = {}
+      local seen = {}
+      for _, edge in ipairs({ 0, a, b, #said }) do
+        if not seen[edge] then
+          seen[edge] = true
+          edges[#edges + 1] = edge
+        end
+      end
+      table.sort(edges)
+      local range = unit.kind == "run" and (row.ranges[unit.number] or { 0, 0 }) or { #machine, #machine }
+      local at = run_places(said, machine, range, edges)
+      local function index_of(edge)
+        for index, value in ipairs(edges) do
+          if value == edge then
+            return index
           end
         end
       end
+      local row_start = word_offset[row.seg]
+      agreement = shared_span(span, { at[index_of(a)] + row_start, at[index_of(b)] + row_start })
     end
-    if equal > #found and not unchanged then
-      found = {}
+    if agreement == 0 then
+      return nil
     end
+    return { agreement = agreement, place = place, row = row, kind = unit.kind, number = unit.number, a = a, b = b }
+  end
+
+  local function with_places(list)
+    list.at = {}
+    for _, found in ipairs(list) do
+      list.at[found.place[1] .. ":" .. found.place[2]] = found
+    end
+    return list
+  end
+
+  -- The places a text may take, for every item with the same text and the same machine words
+  -- once: they do not depend on the item, only on those two. Best agreement first, then in the
+  -- order of the words.
+  local by_text = {}
+  local function places_of(index)
+    local item, wanted = items[index], wanted_of[index]
+    local missed = item.span[1] == item.span[2]
+    local target = { led[2 * index - 1], led[2 * index] }
+    if unchanged then
+      -- Only the place the item had: found by position, not by going through every word.
+      local list = {}
+      local low, high = 1, #units + 1
+      while low < high do
+        local middle = math.floor((low + high) / 2)
+        if units[middle].start + #units[middle].said >= target[1] then
+          high = middle
+        else
+          low = middle + 1
+        end
+      end
+      for at = low, #units do
+        local unit = units[at]
+        if unit.start > target[1] then
+          break
+        end
+        local a = target[1] - unit.start
+        if a >= 0 and a <= #unit.said - #wanted then
+          list[#list + 1] = consider(unit, a, wanted, missed, item.span, target)
+        end
+      end
+      spend(#list + 2)
+      return with_places(list)
+    end
+    local key = texts[index] .. "\0" .. item.span[1] .. ":" .. item.span[2]
+    local list = by_text[key]
+    if not list then
+      list = {}
+      for _, unit in ipairs(units) do
+        spend(math.max(0, #unit.said - #wanted) + 2)
+        for a = 0, #unit.said - #wanted do
+          list[#list + 1] = consider(unit, a, wanted, missed, item.span, target)
+        end
+      end
+      for order, found in ipairs(list) do
+        found.order = order
+      end
+      table.sort(list, function(x, y)
+        if x.agreement ~= y.agreement then
+          return x.agreement > y.agreement
+        end
+        return x.order < y.order
+      end)
+      by_text[key] = with_places(list)
+    end
+    return list
+  end
+
+  -- Of equal replies at one place, some are gone: nobody can tell which. How many there are of
+  -- each text and place, counted once.
+  local same_reply = {}
+  for index, item in ipairs(items) do
+    if item.span[1] == item.span[2] then
+      local key = texts[index] .. "\0" .. item.span[1]
+      same_reply[key] = (same_reply[key] or 0) + 1
+    end
+  end
+
+  local taken, dropped = {}, {}
+  for index, item in ipairs(items) do
+    local missed = item.span[1] == item.span[2]
+    local list = places_of(index)
+    local equal = missed and same_reply[texts[index] .. "\0" .. item.span[1]] or 0
     local placed = false
-    for _, candidate in ipairs(found) do
-      local key = candidate.place[1] .. ":" .. candidate.place[2]
-      if not taken[key] then
+    if not (equal > #list and not unchanged) then
+      local function try(candidate)
+        local key = candidate.place[1] .. ":" .. candidate.place[2]
+        if taken[key] then
+          return false
+        end
         local ok = true
         if item.note == nil then
           ok = true
@@ -1710,12 +1737,30 @@ local function place_notes(tokens, items, rows, word_offset)
         if ok then
           taken[key] = true
           placed = true
+          return true
+        end
+        return false
+      end
+      -- The place the item had comes first among those that agree as well.
+      local front = list.at[led[2 * index - 1] .. ":" .. led[2 * index]]
+      local yielded, visits = false, 0
+      for _, candidate in ipairs(list) do
+        visits = visits + 1
+        if front and not yielded and candidate.agreement <= front.agreement then
+          yielded = true
+          if try(front) then
+            break
+          end
+        end
+        if candidate ~= front and try(candidate) then
           break
         end
       end
+      spend(visits)
     end
     if not placed and item.note then
-      dropped[#dropped + 1] = { kind = missed and "reply" or "text", where = item.where, text = text, note = item.note }
+      dropped[#dropped + 1] =
+        { kind = missed and "reply" or "text", where = item.where, text = texts[index], note = item.note }
     end
   end
   return dropped

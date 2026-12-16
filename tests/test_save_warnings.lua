@@ -1707,4 +1707,35 @@ T["a noted text longer than the runs gives no units back (hljod.nvim#47)"] = fun
   expect.equality(proof_rules.last_run.work >= #words, true)
 end
 
+T["equal replies at one place are charged for what is done (hljod.nvim#47)"] = function()
+  -- 400 equal untimed replies after one segment, of two speakers in turn, one with a note: each
+  -- used to meet every other one, a table and a sort for each, for a few units.
+  local reply_count = 400
+  local segments = { machine_seg(5, "ett tu tre.") }
+  local lines = { stamp(5) .. "SPEAKER_00: ett tu fyra." }
+  local inserts = {}
+  for index = 1, reply_count do
+    inserts[index] = {
+      after = "00:05",
+      untimed = true,
+      speaker = "SPEAKER_0" .. index % 2 + 1,
+      text = "Mm jo.",
+      note = index == 1 and "n" or nil,
+    }
+    lines[#lines + 1] = "SPEAKER_0" .. index % 2 + 1 .. ": Mm jo."
+  end
+  local data = proof_rules.machine_segments({ segments = segments })
+  local problems = proof_rules.save_problems(lines, { segments = data, corrections = { insert = inserts } })
+  expect.equality(problems, {})
+  expect.equality(proof_rules.last_run.notes_left_out, false)
+  expect.equality(proof_rules.last_run.work < 300000, true)
+  -- With a limit that is spent in the middle of it, the stage says nothing.
+  local saved = proof_rules.work_limit
+  proof_rules.work_limit = 20000
+  problems = proof_rules.save_problems(lines, { segments = data, corrections = { insert = inserts } })
+  proof_rules.work_limit = saved
+  expect.equality(problems, {})
+  expect.equality(proof_rules.last_run.notes_left_out, true)
+end
+
 return T
