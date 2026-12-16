@@ -2592,6 +2592,10 @@ function M.save_problems(lines, ctx)
 
   local orphans = {}
   local dropped = {}
+  -- The segments each timestamped line stands for, as the matching below has paired them: the
+  -- line's lnum -> the segment it matched and those merged into its row. A line the matching has
+  -- no row for (the file does not match, or it is right above a line that did not) is not here.
+  local row_of = {}
   if machine and started then
     local pending = {}
     for _, seg in ipairs(machine) do
@@ -2605,6 +2609,13 @@ function M.save_problems(lines, ctx)
         found[#found + 1] = problem
       end
       triples = usable
+    end
+    for _, triple in ipairs(triples) do
+      local row = { triple.seg }
+      for _, member in ipairs(triple.merged) do
+        row[#row + 1] = member
+      end
+      row_of[triple.proof.lnum] = row
     end
 
     -- hljod: corrections_from_proof, the existing file's own keys: one that names several
@@ -2838,16 +2849,25 @@ function M.save_problems(lines, ctx)
   M.last_run.work = M.work_limit - work_left
   -- Last, so that they stop none of the checks that run only when nothing else is found: to hljod
   -- they are no problems.
-  -- Nor is it damage when the machine wrote it: an untouched file gives no warning.
-  local heard = {}
-  for _, segment in ipairs(machine or {}) do
-    local label = damaged_label(parser.strip(segment.text or ""))
-    if label then
-      heard[label] = true
+  -- Nor is it damage when the machine wrote it: an untouched file gives no warning. That holds for
+  -- the line whose own segment (or, in a row that merges several, any of its segments) begins with
+  -- that label, so the same label written by hand on another line is warned about. A line with no
+  -- row (the file does not match its transcript there) is judged against every segment of the
+  -- transcript: what cannot be placed is not warned about.
+  local function begins_with(segment, label)
+    return damaged_label(parser.strip(segment.text or "")) == label
+  end
+  local function machine_wrote(entry)
+    local row = row_of[entry.lnum]
+    for _, segment in ipairs(row or machine or {}) do
+      if begins_with(segment, entry.label) then
+        return true
+      end
     end
+    return false
   end
   for _, entry in ipairs(damaged) do
-    if not (entry.timed and heard[entry.label]) then
+    if not (entry.timed and machine_wrote(entry)) then
       found[#found + 1] = entry
     end
   end
