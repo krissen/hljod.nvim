@@ -396,6 +396,92 @@ T["objects: in the label Vim's own is and as"] = function()
 end
 
 -- ---------------------------------------------------------------------------
+-- Comments in brackets (hljod.nvim#60, #65): the keys ask the parser where the text begins
+-- ---------------------------------------------------------------------------
+
+local COMMENTS = {
+  { "[00:01.00] SPEAKER_00: ", "Ja." },
+  { "[00:02.00] ", "[refers to: the headmaster] yes" },
+  { "", "[refers to: the headmaster] yes" },
+  { "", "[2 people laugh] Yes." },
+  { "", "[00:o4.00] SPEAKER_00: damaged" },
+  { "[00:06.00] SPEAKER_01: ", "Ja. [refers to: him] Nej. Okej." },
+  { "[00:07.00] SPEAKER_00: ", "[refers to: the headmaster] yes" },
+}
+
+local function comment_lines(with_prefix)
+  local out = {}
+  for _, row in ipairs(COMMENTS) do
+    out[#out + 1] = (with_prefix and row[1] or "") .. row[2]
+  end
+  return out
+end
+
+T["comments: the parser says where the text of each line begins"] = function()
+  local reader = require("hljod.parser").text_reader(comment_lines(true))
+  for index, row in ipairs(COMMENTS) do
+    eq(reader.span(index), #row[1], "line " .. index)
+  end
+end
+
+T["comments: the word keys and the operators are Vim's on the text alone"] = function()
+  local failures = {}
+  local text_only = comment_lines(false)
+  local with = comment_lines(true)
+  for _, keys in ipairs({ "w", "3w", "b", "3b", "e", "ge", "W", "B", "dw", "d3w", "yw", "cwX<Esc>", "db", "dW" }) do
+    for index, row in ipairs(COMMENTS) do
+      local col = 0
+      while col < #row[2] do
+        -- an operator is compared on a line of its own, as in test_motions.lua
+        local single = keys:sub(1, 1) == "d" or keys:sub(1, 1) == "y" or keys:sub(1, 1) == "c"
+        open(single and { row[2] } or text_only, false)
+        local native = type_at(single and 1 or index, col, keys)
+        local native_lines = lines_now()
+        open(with, true)
+        local ours = type_at(index, #row[1] + col, keys)
+        local ours_col = ours[2] - #(COMMENTS[ours[1]] or { "" })[1]
+        local want_row = single and index or native[1]
+        local want_lines = with
+        if single then
+          want_lines = vim.deepcopy(with)
+          want_lines[index] = row[1] .. native_lines[1]
+        end
+        if
+          ours[1] ~= want_row
+          or (not single and ours_col ~= native[2])
+          or not vim.deep_equal(lines_now(), want_lines)
+        then
+          failures[#failures + 1] = string.format("%s from (%d,%d)", keys, index, col)
+        end
+        col = col + #vim.fn.strpart(row[2], col, 1, true)
+      end
+    end
+  end
+  eq(failures, {})
+end
+
+T["comments: ) ( and is see a comment as part of its sentence"] = function()
+  open(comment_lines(true))
+  local row = 6
+  local start = #COMMENTS[row][1]
+  -- Ja. | [refers to: him] Nej. | Okej.
+  eq(type_at(row, start, ")"), { row, at(row, "[refers") })
+  eq(type_at(row, start, "2)"), { row, at(row, "Okej") })
+  eq(type_at(row, at(row, "Okej"), "("), { row, at(row, "[refers") })
+  type_at(row, at(row, "him") + 1, "dis")
+  eq(lines_now()[row], COMMENTS[row][1] .. "Ja.  Okej.")
+  open(comment_lines(true))
+  type_at(row, at(row, "him") + 1, "das")
+  eq(lines_now()[row], COMMENTS[row][1] .. "Ja. Okej.")
+  -- A line that begins with a comment: the comment is the first sentence.
+  open(comment_lines(true))
+  eq(type_at(4, 0, ")"), { 5, 0 }) -- one sentence, so ) goes on to the next text
+  open(comment_lines(true))
+  type_at(7, #COMMENTS[7][1], "d)")
+  eq(lines_now()[7], COMMENTS[7][1])
+end
+
+-- ---------------------------------------------------------------------------
 -- Files without timestamps
 -- ---------------------------------------------------------------------------
 
