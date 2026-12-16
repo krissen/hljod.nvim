@@ -348,9 +348,9 @@ local function editing_mode()
   return vim.fn.mode():match("^[iRsS\19]") ~= nil
 end
 
---- True from the moment a speaker line is put in until insert mode is left. (Cursor following
---- no longer reads this: it turns off when insert mode is entered, and holds the cursor in every
---- editing mode.)
+--- True from the moment a speaker line is put in until insert mode is left. The handler that
+--- turns cursor following off when typing starts (player.lua) reads it: a speaker line in
+--- progress is typing that has already begun.
 function M.active(bufnr)
   return armed[bufnr] ~= nil
 end
