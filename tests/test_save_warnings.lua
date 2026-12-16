@@ -75,7 +75,8 @@ local T = MiniTest.new_set({
       raw = read_json(FIXTURE .. "/samtal_raw.json")
       base = read_lines(FIXTURE .. "/samtal_proof.txt")
       machine = proof_rules.machine_segments(raw)
-      config.setup({})
+      -- A message for each problem; the diagnostics are in test_diagnostics.lua.
+      config.setup({ save_warnings = "messages" })
     end,
   },
 })

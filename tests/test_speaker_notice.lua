@@ -208,7 +208,7 @@ for _, engine in ipairs(ENGINES) do
 end
 
 T["o: the empty reply, SPEAKER_01 with nothing after it, gives no notice and the save reports it"] = function()
-  local child = open_child(make_clip(LINES))
+  local child = open_child(make_clip(LINES), { config = { save_warnings = "messages" } })
   child.type_keys("1G", ",o")
   wait_mode(child, "s")
   child.type_keys("<Tab>")

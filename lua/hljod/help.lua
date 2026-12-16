@@ -58,6 +58,10 @@ function M.lines()
   lines[#lines + 1] = "In visual mode, play from line plays the selected lines' segments once and loop loops them."
   lines[#lines + 1] =
     "Bookmark, tag and comment take the cursor line's segment, the loop span or the selected lines (visual mode)."
+  if config.current.save_warnings ~= "messages" then
+    lines[#lines + 1] =
+      "Problems in the file are diagnostics, checked when it is opened and saved: ]d and [d go to the next and the previous, Ctrl-W d shows the whole text."
+  end
   lines[#lines + 1] = "Close with q or Esc. The compare key shows the machine original (mini.diff overlay)."
   return lines
 end
