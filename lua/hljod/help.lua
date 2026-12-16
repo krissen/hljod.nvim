@@ -31,6 +31,7 @@ local ACTIONS = {
   "speaker_reply",
   "speaker_interject",
   "speaker_split",
+  "speaker_switch",
   "stop",
   "detach",
   "help",
