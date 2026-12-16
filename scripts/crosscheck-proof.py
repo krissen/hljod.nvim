@@ -754,6 +754,58 @@ def word_part_cases():
             None,
             set(),
         ),
+        # What the interjection key (`i`) leaves: a reply in the middle of a turn, the same speaker
+        # on both sides, between sentences and inside one, with the label of the moved text written
+        # out whether the segment has a label or not, and with the number of the reply changed.
+        (
+            "an interjection between two sentences, the same speaker on both sides",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection inside a sentence, the same speaker on both sides",
+            ["[00:00.00] SPEAKER_00: Hej", "SPEAKER_01: Mm.", "SPEAKER_00: alla. Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection in a segment without a label, the speaker written on the moved text",
+            ["[00:00.00] Hej", "SPEAKER_01: Mm.", "SPEAKER_00: alla. Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection with the number of the reply changed",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_07: Mm.", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection of a named speaker, who only the transcript has",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "Eva: Mm.", "SPEAKER_00: Vad sa du?", okej],
+            machine((0.0, "Hej alla. Vad sa du?"), (5.0, "Okej då.", "Eva")),
+            None,
+            set(),
+        ),
+        (
+            "two interjections in one turn",
+            ["[00:00.00] SPEAKER_00: Hej", "SPEAKER_01: Mm.", "SPEAKER_00: alla.", "SPEAKER_01: Ja.", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection left empty",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01:", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            {"empty_label"},
+        ),
         (
             "a missed reply between two speaker changes",
             [hej, "SPEAKER_01: Vad", "SPEAKER_02: Mm.", "SPEAKER_01: sa du?", okej],
@@ -1429,7 +1481,7 @@ def builtin_cases():
 
 
 def speaker_line_cases():
-    """Cases for the speaker keys (`o`, `i`): (name, lines, machine json, speaker of each line).
+    """Cases for the speaker keys (`o`, `i`, `I`): (name, lines, machine json, speaker of each line).
 
     The speaker of a line is what hljod gives it: its own label, else the speaker above it in the
     segment, else (the segment's first line) the transcript's. The plugin writes the label of the
@@ -1445,7 +1497,7 @@ def speaker_line_cases():
             {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
         ),
         (
-            "i: the moved text is the new speaker's, the line below keeps its own",
+            "I: the moved text is the new speaker's, the line below keeps its own",
             ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
             one,
             {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
@@ -1467,6 +1519,18 @@ def speaker_line_cases():
             ["[00:00.00] Hej alla. Vad sa du?", "SPEAKER_01: Mm.", "Eva: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
             machine((0.0, "Hej alla. Vad sa du?", "Eva"), (5.0, "Tack.", "SPEAKER_01")),
             {1: "Eva", 2: "SPEAKER_01", 3: "Eva", 4: "SPEAKER_01"},
+        ),
+        (
+            "i: the reply between, the moved text and the line below keep the speaker of the line",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", "Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_00", 5: "SPEAKER_01"},
+        ),
+        (
+            "i: the speaker of the line is the transcript's and is written on the moved text",
+            ["[00:00.00] Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", "[00:05.00] SPEAKER_01: Tack."],
+            machine((0.0, "Hej alla. Vad sa du?", "SPEAKER_00"), (5.0, "Tack.", "SPEAKER_01")),
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
         ),
         (
             "without the label the line below follows the new speaker",

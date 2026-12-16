@@ -1,4 +1,4 @@
--- The notice at the end of insert mode for a line that `o` or `i` wrote: when the label that is
+-- The notice at the end of insert mode for a line that `o`, `i` or `I` wrote: when the label that is
 -- left is one the reader does not know, the line is text of the speaker above, and the notice says
 -- so with the line number and what to do. Typed into a child Neovim, so the snippet, the field and
 -- undo are the real ones. The reading itself (what the reader knows) is in test_speaker_labels.lua.
@@ -127,7 +127,7 @@ for _, engine in ipairs(ENGINES) do
   T["i, " .. engine .. ": the same for a split"] = function()
     local child = child_for(engine)
     put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej och välkommen. ")
-    child.type_keys(",i")
+    child.type_keys(",I")
     wait_mode(child, "s")
     child.type_keys("Zed")
     child.jump()

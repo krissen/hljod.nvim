@@ -107,6 +107,86 @@ function M.finish(child)
   end, "the speaker line to be finished")
 end
 
+--- What the reader makes of every line of the buffer, for the invariant of the speaker keys:
+--- { [lnum] = { raw, speaker, source, text, timestamped } } with the speaker `sequence` gives
+--- (a label, the transcript's, or a carried guess) and `text`, the text of the line without its
+--- label, as the reader has it.
+function M.reader_state(child)
+  return child.lua_get([[(function()
+    local session = require("hljod.player").get_session_for_buffer(0)
+    local ctx = require("hljod.subs").clip_context(session, 0)
+    local parser = require("hljod.parser")
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local out = {}
+    for _, entry in ipairs(require("hljod.speaker").sequence(lines, ctx.segments, session.clip_labels)) do
+      out[tostring(entry.lnum)] = {
+        raw = lines[entry.lnum],
+        speaker = entry.speaker,
+        source = entry.source,
+        timestamped = parser.parse_line(lines[entry.lnum]) ~= nil,
+      }
+    end
+    for _, segment in ipairs(parser.parse_lines(lines, session.clip_labels)) do
+      for _, part in ipairs(segment.parts) do
+        if out[tostring(part.lnum)] then
+          out[tostring(part.lnum)].text = part.text
+        end
+      end
+    end
+    return out
+  end)()]])
+end
+
+--- The invariant of every key that puts in or changes a speaker, with the reader as the oracle:
+--- each line but the ones in `skip` has the same speaker AND the same text as before, or it had no
+--- label of its own and the notice names it, whatever the key was. `before` and `after` are
+--- `reader_state`s, `map` gives the line number after the key for a line number before it, `named`
+--- is the text of the notices. A line that was only a guess is not written on (its text is what it
+--- was); a timestamped line without a label that follows is not named (the file does not say
+--- whose it is, before or after). A plain line that kept its speaker by a label written in front
+--- of it has the same speaker and the same text. Returns nil, or what is wrong, as text.
+function M.others_differ(before, after, map, skip, named)
+  local lnums = {}
+  for key in pairs(before) do
+    lnums[#lnums + 1] = tonumber(key)
+  end
+  table.sort(lnums)
+  local following = false
+  for _, lnum in ipairs(lnums) do
+    local was, now = before[tostring(lnum)], after[tostring(map(lnum))]
+    local changed = false
+    if not skip[lnum] then
+      if not now then
+        return string.format("line %d is not a line of the transcript any more", lnum)
+      elseif now.speaker ~= was.speaker or now.text ~= was.text then
+        changed = true
+        local own_label = not was.timestamped and was.text ~= was.raw
+        if own_label then
+          return string.format(
+            "line %d had a label of its own and is now %s: %s (was %s: %s)",
+            lnum,
+            now.speaker,
+            now.text,
+            was.speaker,
+            was.text
+          )
+        elseif now.text ~= was.text or now.raw ~= was.raw then
+          return string.format("line %d was written on: %s (was %s)", lnum, now.raw, was.raw)
+        elseif not was.timestamped then
+          local stretch = named:find("line " .. map(lnum) .. " has no speaker label", 1, true) ~= nil
+          if not (stretch or following) then
+            return string.format("line %d follows %s without a notice: %s", lnum, now.speaker, named)
+          end
+        elseif was.source ~= "carried" then
+          return string.format("line %d is now %s, was %s", lnum, now.speaker, was.speaker)
+        end
+      end
+    end
+    following = changed and not was.timestamped
+  end
+  return nil
+end
+
 --- Stop every child that was started.
 function M.stop_all()
   for _, child in ipairs(M.children) do

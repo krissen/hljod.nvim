@@ -29,6 +29,7 @@ local ACTIONS = {
   "next_unreviewed",
   "prev_unreviewed",
   "speaker_reply",
+  "speaker_interject",
   "speaker_split",
   "stop",
   "detach",
@@ -52,7 +53,7 @@ function M.lines()
   lines[#lines + 1] = ""
   lines[#lines + 1] = "A SPEAKER_xx: line inside a segment marks a speaker change; a plain line continues the segment."
   lines[#lines + 1] =
-    "New reply and split put SPEAKER_nn: in as a snippet: type a number to change the speaker, Tab jumps to the text; not in a macro."
+    "New reply, interjection and split put SPEAKER_nn: in as a snippet: type a number to change the speaker, Tab jumps to the text (for an interjection: the reply, then the moved text); not in a macro."
   lines[#lines + 1] = "In visual mode, play from line plays the selected lines' segments once and loop loops them."
   lines[#lines + 1] =
     "Bookmark, tag and comment take the cursor line's segment, the loop span or the selected lines (visual mode)."
