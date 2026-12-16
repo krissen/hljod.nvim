@@ -191,6 +191,46 @@ local function inaudible_at(flat, at)
   return flat:match("^.%s*[oO][hH]\195[\150\182][rR][bB][aA][rR][tT]%s*[>%])]()", at) or flat:match("^%(%s*%)()", at)
 end
 
+--- _EMPHASIS at byte `at`, a "*": no digit or asterisk outside it, no space just inside. Returns the
+--- byte after it and the words inside, or nil.
+local function emphasis_at(text, at)
+  local before, first = char_before(text, at), char_at(text, at + 1)
+  if before == "*" or char_kind(before) == "digit" or first == "*" or char_kind(first) == "space" then
+    return nil
+  end
+  local close = text:find("*", at + 1, true)
+  if not close or char_kind(char_before(text, close)) == "space" then
+    return nil
+  end
+  local after = char_at(text, close + 1)
+  if after == "*" or char_kind(after) == "digit" then
+    return nil
+  end
+  return close + 1, text:sub(at + 1, close - 1)
+end
+
+--- _UNCERTAIN at byte `at`, a "(": a pair of round brackets with a word character and no bracket
+--- inside, which is not an inaudible passage or a timed pause (`flat` is the text with flat spaces).
+--- Returns the byte after it and the words inside, or nil.
+local function uncertain_at(text, flat, at)
+  if inaudible_at(flat, at) or timed_pause_at(text, at, true) then
+    return nil
+  end
+  local close = text:find("[()]", at + 1)
+  if not close or text:byte(close) ~= 0x29 then
+    return nil
+  end
+  local inside = text:sub(at + 1, close - 1)
+  if inside:find("[%w_]") then
+    return close + 1, inside
+  end
+  for char in inside:gmatch("[\194-\244][\128-\191]*") do
+    if is_word_kind(char_kind(char)) then
+      return close + 1, inside
+    end
+  end
+end
+
 -- hljod: _HOLE, _PAUSE, _GO_ON. The private-use characters that stand for an inaudible passage, a
 -- pause and a direct continuation while a text is read (U+E000 to U+E002).
 local HOLE, PAUSE, GO_ON = "\238\128\128", "\238\128\129", "\238\128\130"
@@ -252,19 +292,7 @@ local function read_marks(text, keep)
 
   -- _EMPHASIS: no digit or asterisk outside it, no space just inside.
   text = replace_marks(text, "%*", function(at)
-    local before, first = char_before(text, at), char_at(text, at + 1)
-    if before == "*" or char_kind(before) == "digit" or first == "*" or char_kind(first) == "space" then
-      return nil
-    end
-    local close = text:find("*", at + 1, true)
-    if not close or char_kind(char_before(text, close)) == "space" then
-      return nil
-    end
-    local after = char_at(text, close + 1)
-    if after == "*" or char_kind(after) == "digit" then
-      return nil
-    end
-    return close + 1, text:sub(at + 1, close - 1)
+    return emphasis_at(text, at)
   end)
 
   text = text:gsub("\226\134[\145\147]", "") -- the arrows
@@ -292,22 +320,7 @@ local function read_marks(text, keep)
   -- _UNCERTAIN: a pair of round brackets with a word character and no bracket inside.
   flat = parser.flat_spaces(text)
   text = replace_marks(text, "%(", function(at)
-    if inaudible_at(flat, at) or timed_pause_at(text, at, true) then
-      return nil
-    end
-    local close = text:find("[()]", at + 1)
-    if not close or text:byte(close) ~= 0x29 then
-      return nil
-    end
-    local inside = text:sub(at + 1, close - 1)
-    if inside:find("[%w_]") then
-      return close + 1, inside
-    end
-    for char in inside:gmatch("[\194-\244][\128-\191]*") do
-      if is_word_kind(char_kind(char)) then
-        return close + 1, inside
-      end
-    end
+    return uncertain_at(text, flat, at)
   end)
 
   local taken = 0
@@ -363,6 +376,51 @@ end
 --- and scripts/crosscheck-proof.py --marks. `machine` is the machine's text it is compared with.
 function M.read_marks(text, machine)
   return read_marks(text, machine and machine_signs(machine) or nil)
+end
+
+--- Where the marks of a text are: a list of { first, last } (1-based bytes, the mark included), left
+--- to right, each the outermost one that holds what is inside it. The same readers as read_marks
+--- (comments and sounds, a timed pause, an inaudible passage, emphasis, an uncertain hearing), each
+--- looked for at its first character; the raised and lowered voice (an arrow to the next arrow of
+--- the same kind) is a mark here too, though read_marks only takes the arrows away. A sign that is
+--- not closed is no mark.
+function M.marks_in(text)
+  local out = {}
+  if not text:find("[*<>%[%]()]") and not text:find("\226\134[\145\147]") then
+    return out
+  end
+  local flat = parser.flat_spaces(text)
+  local from = 1
+  while true do
+    local at = text:find("[*<%[(]", from) or nil
+    local arrow = text:find("\226\134[\145\147]", from)
+    if arrow and (not at or arrow < at) then
+      at = arrow
+    end
+    if not at then
+      break
+    end
+    local byte = text:byte(at)
+    local after
+    if byte == 0x2A then
+      after = emphasis_at(text, at)
+    elseif byte == 0x28 then
+      after = inaudible_at(flat, at) or timed_pause_at(text, at) or uncertain_at(text, flat, at)
+    elseif byte == 0xE2 then
+      local sign = text:sub(at, at + 2)
+      local close = text:find(sign, at + 3, true)
+      after = close and close + 3 or nil
+    else
+      after = inaudible_at(flat, at) or aside_at(text, at)
+    end
+    if after then
+      out[#out + 1] = { at, after - 1 }
+      from = after
+    else
+      from = at + (byte == 0xE2 and 3 or 1)
+    end
+  end
+  return out
 end
 
 --- hljod: _unmarked_word. `word` as written but without marks, for finding a noted text again. One
