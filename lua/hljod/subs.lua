@@ -2,6 +2,7 @@
 -- subtitle tracks (revised primary, machine original secondary).
 local atomic = require("hljod.atomic")
 local config = require("hljod.config")
+local diagnostics = require("hljod.diagnostics")
 local parser = require("hljod.parser")
 local proof_rules = require("hljod.proof_rules")
 local paths = require("hljod.paths")
@@ -31,7 +32,8 @@ local function last_end_for(session, segments)
   return nil
 end
 
---- Generate the revised srt from buffer lines. Returns true on success.
+--- Generate the revised srt from buffer lines. Returns true on success, and the lines it could not
+--- read (parser.unparsed_lines).
 --- One session owns one buffer; the saved buffer writes the revised srt.
 function M.write_revised(session, bufnr)
   bufnr = bufnr or session.bufnr
@@ -45,12 +47,12 @@ function M.write_revised(session, bufnr)
   local time_table = parser.build_time_table(segments)
   local text, ok = parser.to_srt(lines, last_end_for(session, segments), session.clip_labels)
   -- validate
-  if #unparsed > 0 then
+  if #unparsed > 0 and config.current.save_warnings ~= "diagnostics" then
     notify("hljod: " .. parser.unparsed_warning(unparsed), vim.log.levels.WARN)
   end
   if not ok or not text then
     notify("hljod: segment times are not monotonic; revised srt not written", vim.log.levels.WARN)
-    return false
+    return false, unparsed
   end
   -- commit
   if session.bufnr == bufnr then
@@ -62,9 +64,9 @@ function M.write_revised(session, bufnr)
   local wrote, err = write_atomic(session.revised_srt, text)
   if not wrote then
     notify("hljod: " .. tostring(err), vim.log.levels.ERROR)
-    return false
+    return false, unparsed
   end
-  return true
+  return true, unparsed
 end
 
 local MAX_SAVE_WARNINGS = 8
@@ -137,15 +139,18 @@ end
 
 --- What the files next to the clip say, as `proof_rules.save_problems` takes it:
 --- { segments = the machine transcript, corrections = the decoded corrections file }, each nil
---- when the clip has none (or it cannot be read). The files are parsed once per change.
+--- when the clip has none (or it cannot be read). `unreadable` is the name of a corrections file that
+--- is there and cannot be read. The files are parsed once per change.
 function M.clip_context(session, bufnr)
   local name = vim.api.nvim_buf_get_name(bufnr)
   local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
   local sources = paths.find_sources(dir, stem, config.current.proof_suffix)
   local corrections_path = paths.find_corrections(dir, stem)
+  local corrections = corrections_path and corrections_file(session, corrections_path) or nil
   return {
     segments = sources.json and machine_segments(session, sources.json) or nil,
-    corrections = corrections_path and corrections_file(session, corrections_path) or nil,
+    corrections = corrections,
+    unreadable = corrections_path and not corrections and vim.fn.fnamemodify(corrections_path, ":t") or nil,
   }
 end
 
@@ -166,34 +171,106 @@ function M.refresh_labels(session, bufnr)
   return ctx, changed
 end
 
---- Warn about edits that transcript2pandoc.py --proof refuses, and damaged labels (never blocks the
---- save). One message per problem, with the line number and what to do; the rule
---- set lives in proof_rules.save_problems. Lines that unparsed_lines already warns
---- about are not repeated.
-function M.warn_proof_problems(session, bufnr)
-  if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
-    return
-  end
-  local ok, problems = pcall(function()
-    return proof_rules.save_problems(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), M.clip_context(session, bufnr))
+--- Everything there is to say about the buffer's lines, sorted as proof_rules.save_problems does:
+--- its problems, the lines the reader skips though hljod accepts them, and what was not checked.
+--- The entries that save_problems did not make have `extra` set. `unparsed` is what
+--- parser.unparsed_lines gave for these lines, when the caller has it.
+local function check(session, bufnr, unparsed)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local unreadable
+  local ok, entries = pcall(function()
+    local ctx = M.clip_context(session, bufnr)
+    unreadable = ctx.unreadable
+    return proof_rules.save_problems(
+      lines,
+      { segments = ctx.segments, corrections = ctx.corrections, include_reported = true }
+    )
   end)
   if not ok then
     if not session.save_check_failed then
       session.save_check_failed = true
-      notify("hljod: the save check failed (" .. tostring(problems) .. "); saving is not affected", vim.log.levels.WARN)
+      notify("hljod: the save check failed (" .. tostring(entries) .. "); saving is not affected", vim.log.levels.WARN)
     end
-    return
+    return { { rule = "check_failed", detail = entries, extra = true } }
   end
+  local function add(entry)
+    entry.extra = true
+    entries[#entries + 1] = entry
+  end
+  local told = {}
+  for _, entry in ipairs(entries) do
+    told[entry.lnum or 0] = true
+  end
+  for _, entry in ipairs(unparsed or parser.unparsed_lines(lines, session.clip_labels)) do
+    if not told[entry.lnum] then
+      add({ lnum = entry.lnum, rule = "skipped_label" })
+    end
+  end
+  for _, entry in ipairs(proof_rules.unchecked()) do
+    add(entry)
+  end
+  if unreadable then
+    add({ rule = "corrections_unreadable", file = unreadable })
+  end
+  return entries
+end
+
+--- One message per problem of save_problems, with the line number and what to do; those that
+--- write_revised has already told are not repeated.
+local function tell_each(entries)
+  local problems = vim.tbl_filter(function(entry)
+    return not entry.extra and not entry.reported
+  end, entries)
   for index, problem in ipairs(problems) do
     if index > MAX_SAVE_WARNINGS then
       notify("hljod: " .. (#problems - MAX_SAVE_WARNINGS) .. " more problems in the file", vim.log.levels.WARN)
       break
     end
     local where = problem.lnum and ("line " .. problem.lnum) or "the file"
-    -- hljod reads a damaged label as text and refuses nothing.
-    local head = problem.rule == "damaged_label" and "hljod: " or "hljod: --proof refuses "
+    local refused = proof_rules.severity(problem.rule) == "ERROR"
+    local head = refused and "hljod: --proof refuses " or "hljod: "
     notify(head .. where .. ": " .. proof_rules.save_problem_text(problem), vim.log.levels.WARN)
   end
+end
+
+--- Check the saved buffer, once, and say what was found, as `save_warnings` has it: diagnostics and
+--- one short message, a message for each problem, or diagnostics and those messages. Never blocks
+--- the save. The rule set lives in proof_rules.save_problems.
+function M.warn_proof_problems(session, bufnr, unparsed)
+  if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  session.check_due = nil
+  local entries = check(session, bufnr, unparsed)
+  local mode = config.current.save_warnings
+  if mode == "messages" then
+    diagnostics.clear(bufnr)
+  else
+    diagnostics.show(bufnr, entries)
+  end
+  if mode == "diagnostics" then
+    local summary = diagnostics.summary(bufnr, entries)
+    if summary then
+      notify(summary, vim.log.levels.WARN)
+    end
+  else
+    tell_each(entries)
+  end
+end
+
+--- Check a buffer that has just been attached or read again, without a message, once Neovim has
+--- shown it. A save in between has already done it.
+function M.check_soon(session, bufnr)
+  if config.current.save_warnings == "messages" then
+    return
+  end
+  session.check_due = true
+  vim.schedule(function()
+    if session.check_due and session.bufnr == bufnr and vim.api.nvim_buf_is_loaded(bufnr) then
+      session.check_due = nil
+      diagnostics.show(bufnr, check(session, bufnr))
+    end
+  end)
 end
 
 --- BufWritePost handler: regenerate and reload the primary track in mpv.
@@ -206,8 +283,8 @@ function M.on_buf_write(session, bufnr)
   local player = require("hljod.player")
   local proc = session.process
   local bound = session.bufnr
-  local written = M.write_revised(session, bufnr)
-  M.warn_proof_problems(session, bufnr)
+  local written, unparsed = M.write_revised(session, bufnr)
+  M.warn_proof_problems(session, bufnr, unparsed)
   if not written then
     return
   end

@@ -1,7 +1,9 @@
 -- hljod.nvim: proofread a proofreading transcript while mpv plays the recording.
 local annotate = require("hljod.annotate")
 local config = require("hljod.config")
+local diagnostics = require("hljod.diagnostics")
 local keys = require("hljod.keys")
+local marks = require("hljod.marks")
 local player = require("hljod.player")
 local help = require("hljod.help")
 local status = require("hljod.status")
@@ -291,6 +293,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
   end
   keys.apply(bufnr, actions_for(bufnr))
   require("hljod.motions").attach(bufnr)
+  marks.attach(bufnr)
   annotate.on_attach(bufnr)
   local group = vim.api.nvim_create_augroup("HljodBuffer" .. bufnr, { clear = true })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, {
@@ -311,6 +314,26 @@ local function attach_buffer(bufnr, audio_override, explicit)
       end
     end,
   })
+  -- The problems that were found stay on their lines until the next save, also when lines come and go.
+  vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave" }, {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      diagnostics.follow_text(bufnr)
+    end,
+  })
+  -- `:edit` and a file changed outside Neovim: another text.
+  vim.api.nvim_create_autocmd("BufReadPost", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      local current = player.get_session_for_buffer(bufnr)
+      if current then
+        subs.check_soon(current, bufnr)
+      end
+    end,
+  })
+  subs.check_soon(session, bufnr)
   -- The clip's files can change while the buffer is not in use: look again when it is entered or
   -- Neovim gets focus, and rebuild only when the set of labels is not the same.
   vim.api.nvim_create_autocmd({ "BufEnter", "FocusGained" }, {

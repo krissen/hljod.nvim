@@ -36,12 +36,17 @@ M.defaults = {
   speed_max = 4.0,
   diff_overlay = true,
   notify = true,
+  save_warnings = "diagnostics",
   subs_original = true,
   keys_prefix = "<localleader>",
   keys = {},
   keys_modes = { "n" },
   snippet_engine = "builtin",
   motions = { words = true, sentences = true },
+  marks = {
+    u = { before = "↑", after = "↑", desc = "raised voice" },
+    n = { before = "↓", after = "↓", desc = "lowered voice" },
+  },
 }
 
 M.current = vim.deepcopy(M.defaults)
@@ -144,6 +149,10 @@ local function validate(config)
       end
     end
   end
+  local warnings = config.save_warnings
+  if warnings ~= "diagnostics" and warnings ~= "messages" and warnings ~= "both" then
+    fail('save_warnings must be "diagnostics", "messages" or "both"')
+  end
   if type(config.keys_prefix) ~= "string" or config.keys_prefix == "" then
     fail("keys_prefix must be a non-empty string")
   end
@@ -166,6 +175,30 @@ local function validate(config)
   end
   if type(config.proof_suffix) ~= "string" or config.proof_suffix == "" then
     fail("proof_suffix must be a non-empty string")
+  end
+  if type(config.marks) ~= "table" then
+    fail("marks must be a table of keys, each a table or false")
+  end
+  for key, mark in pairs(config.marks) do
+    if type(key) ~= "string" or vim.fn.strchars(key) ~= 1 then
+      fail("marks: the key " .. vim.inspect(key) .. " must be one character")
+    end
+    if mark ~= false then
+      if type(mark) ~= "table" then
+        fail("marks." .. key .. " must be a table { before, after, desc } or false")
+      end
+      for _, side in ipairs({ "before", "after" }) do
+        if type(mark[side]) ~= "string" or mark[side] == "" then
+          fail("marks." .. key .. "." .. side .. " must be a non-empty string")
+        end
+        if mark[side]:find("[\r\n]") then
+          fail("marks." .. key .. "." .. side .. " must be on one line")
+        end
+      end
+      if mark.desc ~= nil and type(mark.desc) ~= "string" then
+        fail("marks." .. key .. ".desc must be a string")
+      end
+    end
   end
 end
 

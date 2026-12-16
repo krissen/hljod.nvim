@@ -1,6 +1,7 @@
 -- Floating key help (:HljodHelp and <prefix>.).
 local config = require("hljod.config")
 local keys = require("hljod.keys")
+local marks = require("hljod.marks")
 
 local M = {}
 
@@ -51,6 +52,12 @@ function M.lines()
       lines[#lines + 1] = string.format("  %-18s %s", lhs, keys.describe(action))
     end
   end
+  local mark_lines = marks.help_lines()
+  if #mark_lines > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Marks around a word, with nvim-surround (normal mode; yss, visual S, ds and cs work too):"
+    vim.list_extend(lines, mark_lines)
+  end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "A SPEAKER_xx: line inside a segment marks a speaker change; a plain line continues the segment."
   lines[#lines + 1] =
@@ -60,6 +67,10 @@ function M.lines()
   lines[#lines + 1] = "In visual mode, play from line plays the selected lines' segments once and loop loops them."
   lines[#lines + 1] =
     "Bookmark, tag and comment take the cursor line's segment, the loop span or the selected lines (visual mode)."
+  if config.current.save_warnings ~= "messages" then
+    lines[#lines + 1] =
+      "Problems in the file are diagnostics, checked when it is opened and saved: ]d and [d go to the next and the previous, Ctrl-W d shows the whole text."
+  end
   lines[#lines + 1] = "Close with q or Esc. The compare key shows the machine original (mini.diff overlay)."
   return lines
 end

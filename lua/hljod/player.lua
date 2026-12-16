@@ -1,6 +1,7 @@
 -- mpv process lifecycle and playback commands, one session per audio file.
 local config = require("hljod.config")
 local coverage = require("hljod.coverage")
+local diagnostics = require("hljod.diagnostics")
 local diff = require("hljod.diff")
 local follow = require("hljod.follow")
 local ipc_module = require("hljod.ipc")
@@ -579,10 +580,12 @@ local function on_detach(session)
     end
     follow.clear_session(session)
     follow.clear_loop_range(session)
+    diagnostics.clear(bufnr)
     pcall(vim.api.nvim_del_augroup_by_name, "HljodBuffer" .. bufnr)
     if vim.api.nvim_buf_is_valid(bufnr) then
       pcall(require("hljod.keys").restore, bufnr)
       pcall(require("hljod.motions").detach, bufnr)
+      pcall(require("hljod.marks").detach, bufnr)
       if vim.b[bufnr].hljod_audio_key == session.key then
         vim.b[bufnr].hljod_audio_key = nil
         vim.b[bufnr].hljod_audio_override = nil
