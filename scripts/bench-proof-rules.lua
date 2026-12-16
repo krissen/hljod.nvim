@@ -16,6 +16,8 @@
 --             or twice, as speech does. Written for this bench, no real transcript.
 --   distinct  8000 words of seven random letters, drawn evenly: the worst case, a stress bound
 --             and not speech.
+--   yesno     the two words ja and nej, and ten  the ten words w1..w10: the word diff of a long
+--             row is the more work the more often a word occurs (hljod.nvim#40).
 --
 -- Scenarios: a clean file, every other line relabelled (every segment needs a key), every
 -- timestamp but the first removed (every segment merged), times that match no segment, a new
@@ -24,7 +26,11 @@
 -- runs: the alignment of the speaker runs with the machine's words is over its limit and the
 -- row is not judged). The last four keep a timestamp on every 2nd, 50th, 190th and 400th
 -- segment, with the labels kept: rows of two segments (the usual shape of a few removed
--- timestamps), many short rows, rows just under the limit and rows over it.
+-- timestamps), many short rows, rows just under the limit and rows over it. Then one row of 500
+-- segments with the labels kept among rows of two, first, in the middle and last (the long row
+-- must not silence the short ones: only the long row may be left out), and one row of 560
+-- segments with a tenth of the words changed (the word diff, which costs the more the fewer
+-- different words there are).
 local here = debug.getinfo(1, "S").source:sub(2)
 package.path = vim.fn.fnamemodify(here, ":p:h:h") .. "/lua/?.lua;" .. package.path
 local rules = require("hljod.proof_rules")
@@ -180,10 +186,28 @@ local function prose_words()
   end
 end
 
+local function few_words(list)
+  return function()
+    return list[math.random(#list)]
+  end
+end
+
 local VOCABULARIES = {
   { name = "bench", make = bench_words },
   { name = "prose", make = prose_words },
   { name = "distinct", make = distinct_words },
+  {
+    name = "yesno",
+    make = function()
+      return few_words({ "ja", "nej" })
+    end,
+  },
+  {
+    name = "ten",
+    make = function()
+      return few_words({ "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10" })
+    end,
+  },
 }
 
 local names = {
@@ -197,7 +221,15 @@ local names = {
   "rows of 50, labels kept",
   "rows of 190, labels kept",
   "rows of 400, labels kept",
+  "long row first, then rows of 2",
+  "long row in the middle",
+  "long row last",
+  "one row of 560, 10% changed",
 }
+
+-- The segments of the long row that the scenarios above put among rows of two.
+local LONG_ROW = 500
+local CHANGED_ROW = 560
 
 local function build(draw)
   local segs = {}
@@ -233,6 +265,44 @@ local function build(draw)
   every("rows of 50, labels kept", 50)
   every("rows of 190, labels kept", 190)
   every("rows of 400, labels kept", 400)
+  -- Rows of two segments (a timestamp on every other one) except one long row of LONG_ROW
+  -- segments, at the start, in the middle or at the end.
+  local function with_long_row(name, first)
+    local lines = scenarios[name]
+    for i = 1, count do
+      local inside = i >= first and i < first + LONG_ROW
+      local stamped = inside and i == first or (not inside and (i - 1) % 2 == 0)
+      lines[i] = stamped and line(i, true) or (segs[i].speaker .. ": " .. segs[i].text)
+    end
+  end
+  with_long_row("long row first, then rows of 2", 1)
+  with_long_row("long row in the middle", math.floor((count - LONG_ROW) / 4) * 2 + 1)
+  with_long_row("long row last", count - LONG_ROW + 1)
+  -- One row of CHANGED_ROW segments (the first stamped, the labels kept) in which a tenth of
+  -- the words of the file differ from the machine's, the rest of the file clean.
+  do
+    local lines = scenarios["one row of 560, 10% changed"]
+    for i = 1, count do
+      if i > 1 and i <= CHANGED_ROW then
+        local words = {}
+        for word in segs[i].text:gmatch("%S+") do
+          words[#words + 1] = word
+        end
+        for k, word in ipairs(words) do
+          if math.random() < 0.1 then
+            local other
+            repeat
+              other = draw()
+            until other ~= word
+            words[k] = other
+          end
+        end
+        lines[i] = segs[i].speaker .. ": " .. table.concat(words, " ")
+      else
+        lines[i] = line(i, true)
+      end
+    end
+  end
   for i = 1, count do
     scenarios.clean[i] = line(i, true)
     scenarios["relabel every other line"][i] = line(i, true, i % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
