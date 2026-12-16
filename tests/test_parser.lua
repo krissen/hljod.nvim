@@ -459,6 +459,30 @@ T["cue_text skips an empty first run instead of breaking the cue"] = function()
   MiniTest.expect.equality(text:find("[SPEAKER_01]: Ja.", 1, true) ~= nil, true)
 end
 
+T["a timestamped line with a label and nothing after the colon is an empty first run (krissen/hljod#26)"] = function()
+  -- hljod reads "[ts] SPEAKER_00:" as it reads "[ts] SPEAKER_00: ": the words of that segment go to
+  -- the speaker of the next line. Only a label the reader knows is a label: another word before a
+  -- colon at the end of the line is text.
+  local lines = { "[00:00.00] SPEAKER_00:", "SPEAKER_01: Hej där.", "[00:05.00] Obs:", "[00:07.00] Anna:" }
+  local segments = parser.parse_lines(lines)
+  MiniTest.expect.equality(segments[1].speaker, "SPEAKER_00")
+  MiniTest.expect.equality(segments[1].text, "")
+  MiniTest.expect.equality(segments[1].parts[2].speaker, "SPEAKER_01")
+  MiniTest.expect.equality(segments[2].speaker, "")
+  MiniTest.expect.equality(segments[2].text, "Obs:")
+  MiniTest.expect.equality(parser.parse_line(lines[1]).text_col0, #lines[1])
+  MiniTest.expect.equality(parser.unparsed_lines(lines), {})
+  -- A label found on a line with text, or given by the clip, is known too.
+  local known = parser.parse_lines({ "[00:00.00] Anna: hej", "[00:05.00] Anna:" })
+  MiniTest.expect.equality(known[2].speaker, "Anna")
+  MiniTest.expect.equality(known[2].text, "")
+  MiniTest.expect.equality(parser.parse_lines({ "[00:00.00] Anna:" }, { Anna = true })[1].speaker, "Anna")
+  -- The cue holds the next speaker's line only.
+  local srt = parser.to_srt({ lines[1], lines[2], "[00:05.00] SPEAKER_01: Nästa." }, 10)
+  MiniTest.expect.equality(srt:find("SPEAKER_00", 1, true), nil)
+  MiniTest.expect.equality(srt:find("[SPEAKER_01]: Hej där.", 1, true) ~= nil, true)
+end
+
 T["srt_to_proof_lines normalizes line endings and BOM"] = function()
   local lf = table.concat({
     "1",
