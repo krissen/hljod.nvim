@@ -2155,19 +2155,29 @@ local function sync_cursor_to_heard_line(session, bufnr)
   move_cursor_to_entry(bufnr, session, entry, true)
 end
 
+-- Buffers in which insert or replace mode is on (and select mode inside it: a snippet's field).
+-- bufnr -> true. Entering insert or replace mode while it is not set turns follow off.
+local editing = {}
+
 --- Set cursor following for a session and say so. The one path for the follow key and for
 --- insert mode turning follow off, so state, buffer choice and message cannot differ.
---- Turning it on while a mode that holds the cursor (follow.moves_in: insert, visual, the
---- command line ...) is on does not move the cursor: the first position event after the mode is
---- left does.
+--- Turning it on while a mode that holds the cursor is on (follow.moves_in: insert, visual, the
+--- command line ...) does not move the cursor: the first position event after the mode is left
+--- does.
 local function set_follow(session, bufnr, on)
   local target = session.bufnr or bufnr
   session.follow_cursor = on
   if target and vim.api.nvim_buf_is_valid(target) then
     vim.b[target].hljod_follow = on
   end
+  local mode = vim.fn.mode(1)
+  if not follow.editing(mode) then
+    -- The follow key pressed outside the editing modes ends the typing it came after, whatever
+    -- ModeChanged has been told: an insert that follows is a new one.
+    editing[target] = nil
+  end
   if on then
-    if target == vim.api.nvim_get_current_buf() and not follow.moves_in(vim.fn.mode(1)) then
+    if target == vim.api.nvim_get_current_buf() and not follow.moves_in(mode) then
       session.cursor_pending = true
     else
       sync_cursor_to_heard_line(session, bufnr)
@@ -2189,11 +2199,12 @@ end
 
 -- Typing must not be moved to another line: entering insert or replace mode in the proofreading
 -- buffer turns follow off, as the follow key does, and the follow key turns it on again. Select
--- mode is entered from insert mode (a snippet's field) or by the user on purpose, and never
--- turns follow off by itself. Only the current buffer counts: a prompt or another window changes
--- nothing. A snippet's jump passes through normal mode inside one command, so leaving is only
--- believed once the command is done (`editing`, bufnr -> true, is cleared then).
-local editing = {}
+-- mode alone (`gh`, a mouse selection) does not turn it off, but typing over the selection enters
+-- insert mode and does. Select mode in insert mode (a snippet's field) is part of the typing
+-- that began it. Only the current buffer counts: a prompt or another window changes nothing.
+-- Leaving insert or replace mode is believed at once. Leaving select mode is believed once the
+-- command is done: a snippet's jump passes through normal mode inside one command ("s>n",
+-- "n>i"), and that is not the end of the typing.
 local typing_group = vim.api.nvim_create_augroup("HljodFollowTyping", { clear = true })
 vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
   group = typing_group,
@@ -2209,19 +2220,25 @@ vim.api.nvim_create_autocmd("ModeChanged", {
     if not (session and session.bufnr == bufnr) then
       return
     end
-    local new = vim.v.event.new_mode
-    if follow.editing(new) then
-      if follow.typing(new) and not editing[bufnr] and session.follow_cursor then
+    local old, new = vim.v.event.old_mode, vim.v.event.new_mode
+    if follow.typing(new) then
+      -- A speaker line or a snippet in progress is typing that has begun: its keys leave insert
+      -- mode for a moment on the way to the field ("i>n", "n>v", "v>s").
+      local continuing = editing[bufnr] or require("hljod.speaker").active(bufnr) or vim.snippet.active()
+      if not continuing and session.follow_cursor then
         set_follow(session, bufnr, false)
       end
       editing[bufnr] = true
-    elseif editing[bufnr] then
-      vim.schedule(function()
-        if vim.api.nvim_get_current_buf() ~= bufnr or follow.editing(vim.fn.mode(1)) then
-          return
-        end
+    elseif not follow.editing(new) and editing[bufnr] then
+      if follow.typing(old) or old:match("^ni") then
         editing[bufnr] = nil
-      end)
+      else
+        vim.schedule(function()
+          if vim.api.nvim_get_current_buf() == bufnr and not follow.editing(vim.fn.mode(1)) then
+            editing[bufnr] = nil
+          end
+        end)
+      end
     end
   end,
 })

@@ -330,6 +330,86 @@ T["<C-o> in insert mode: follow stays off, and on when turned on there, without 
   eq(lines_of(child)[2], "[00:05.00] SPEAKER_01: XYTack så mycket.")
 end
 
+-- select mode reached from normal mode, and fast sequences
+
+T["select mode from normal mode (gh, gH), then typing, turns follow off"] = function()
+  for _, key in ipairs({ "gh", "gH" }) do
+    local child = open_following()
+    type_from(child, { 2, 23 }, key)
+    wait_mode(child, key == "gh" and "s" or "S")
+    -- Select mode alone does not turn follow off, and holds the cursor.
+    eq(follow_state(child), { true, true })
+    local before = events_since(child, 0)
+    events_since(child, before)
+    eq(cursor_of(child)[1], 2)
+    type_slowly(child, "Q")
+    eq(follow_state(child), { false, false }, { fail_reason = key })
+    type_slowly(child, "Z", "<Esc>")
+    wait_mode(child, "n")
+    local lines = lines_of(child)
+    -- (Typing over a selected line replaces the line and its line break.)
+    eq(lines[1], LINES[1])
+    eq(lines[2]:find("QZ", 1, true) ~= nil, true, { fail_reason = key .. " " .. lines[2] })
+    if key == "gh" then
+      eq(lines[#lines], LINES[3])
+    end
+    eq(follow_off_notes(child), 1)
+  end
+end
+
+T["escape, the follow key and i in one chunk of typeahead: the second i is entering insert mode"] = function()
+  local child = open_following()
+  type_from(child, { 2, 23 }, "i")
+  wait_mode(child, "i")
+  eq(follow_state(child), { false, false })
+  child.lua("_G.notes = {}")
+  -- One call: nothing is read between the keys, so no scheduled callback runs between them.
+  child.lua([[vim.api.nvim_input("<Esc>" .. vim.g.maplocalleader .. "fiXY<Esc>")]])
+  wait_mode(child, "n")
+  -- The key moved the cursor to the heard line (first or third), and the insert is there.
+  local lines = lines_of(child)
+  local typed = {}
+  for lnum, line in ipairs(lines) do
+    if line ~= LINES[lnum] then
+      typed[#typed + 1] = lnum
+    end
+  end
+  eq(#typed, 1)
+  eq(typed[1] == 1 or typed[1] == 3, true)
+  eq(lines[typed[1]]:find("XY", 1, true) ~= nil, true)
+  eq(follow_state(child), { false, false })
+  -- on by the key, off by the insert: two messages, in that order.
+  eq(child.lua_get("_G.notes"), { "Follow on", "Follow off" })
+end
+
+T["a macro of escape, the follow key and i keeps turning follow off"] = function()
+  local child = open_following()
+  type_from(child, { 2, 23 }, "qqiX")
+  child.type_keys("<Esc>q")
+  wait_mode(child, "n")
+  eq(follow_state(child), { false, false })
+  child.lua("_G.notes = {}")
+  type_slowly(child, ",f")
+  eq(follow_state(child), { true, true })
+  child.lua([[vim.api.nvim_input("@q")]])
+  wait_mode(child, "n")
+  eq(follow_state(child), { false, false })
+  eq(follow_off_notes(child), 1)
+end
+
+T["select mode in insert mode (a snippet field) does not turn off a follow turned on while typing"] = function()
+  local child = open_following()
+  type_from(child, { 2, 28 }, ",o")
+  wait_mode(child, "s")
+  eq(follow_state(child), { false, false })
+  child.lua("require('hljod.player').toggle_follow(0)")
+  eq(follow_state(child), { true, true })
+  pcall(child.type_keys, 10, "<Tab>", "Ja.")
+  eq(follow_state(child), { true, true })
+  type_slowly(child, "<Esc>")
+  wait_mode(child, "n")
+end
+
 -- modes in which follow holds the cursor
 
 T["follow holds the cursor in visual and operator-pending mode, and it goes on when the mode is left"] = function()
