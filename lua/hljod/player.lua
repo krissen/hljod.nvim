@@ -165,6 +165,12 @@ local function begin_writes(session, properties)
       -- Any other writer of position or pause ends a play-once boundary.
       session.play_until = nil
     end
+    if property == "position" then
+      -- The span a range play started from lasts until the position is
+      -- written again (a pause does not end it: the resume rewind stays
+      -- inside it).
+      session.play_span = nil
+    end
     session.property_generation[property] = (session.property_generation[property] or 0) + 1
     token[property] = session.property_generation[property]
   end
@@ -620,6 +626,7 @@ local function on_detach(session)
   session.loop_a = nil
   session.loop_b = nil
   session.play_until = nil
+  session.play_span = nil
   session.compare_on = false
   session.ref_base = nil
   session.speed_choice = nil
@@ -643,6 +650,7 @@ local function on_process_exit(session)
   session.loop_a = nil
   session.loop_b = nil
   session.play_until = nil
+  session.play_span = nil
   session.last_time_pos = nil
   set_duration(session, nil)
   session.sub_ids = nil
@@ -1455,7 +1463,8 @@ local RESUME_PENDING_MS = 2000
 ---   * paused at the end of the file: no rewind;
 ---   * creeping: when less than `rewind` seconds were played since the
 ---     previous resume point, go back to that point, not further;
----   * never before the start of a loop span, never before 0.
+---   * never before the start of a loop span or of a range played once
+---     (play_span), never before 0.
 local function resume_target(session, note, pos, rewind)
   if type(pos) ~= "number" or type(note.pos) ~= "number" then
     return nil
@@ -1479,6 +1488,9 @@ local function resume_target(session, note, pos, rewind)
   if session.loop_on and session.loop_a ~= nil then
     target = math.max(target, session.loop_a)
   end
+  if session.play_span ~= nil then
+    target = math.max(target, session.play_span.from)
+  end
   target = math.max(target, 0)
   if target >= pos then
     return nil
@@ -1496,7 +1508,10 @@ local function resume_rewound(session, note, rewind, cb)
     -- A position writer (seek key, play, loop) ran since the pause.
     note.moved = true
   end
+  local span = session.play_span
   local token = begin_writes(session, { "position", "pause" })
+  -- This action's own position write does not end the range.
+  session.play_span = span
   if not note.moved then
     -- This action's own position write is not a change by the user: a
     -- later press of the key, with this chain cut short, still rewinds.
@@ -2188,6 +2203,7 @@ local function run_play_range(bufnr, plan0, cb)
           return
         end
         session.play_until = { from = plan.start_t, to = end_t }
+        session.play_span = { from = plan.start_t, to = end_t }
         if cb then
           cb(nil)
         end

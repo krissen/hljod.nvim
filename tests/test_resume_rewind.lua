@@ -415,6 +415,49 @@ T["three presses, each landing in the pause property before the next"] = functio
   end)
 end
 
+T["a rewound resume stays inside a range played once"] = function()
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  local err = "__pending__"
+  -- Line 3 is the segment from 10 s to 15 s.
+  player.play_range(bufnr, 3, 3, function(e)
+    err = e
+  end)
+  helpers.wait_until(function()
+    return err ~= "__pending__"
+  end, "range play started")
+  MiniTest.expect.equality(err, nil)
+  helpers.wait_until(function()
+    return session.paused == false and session.last_time_pos >= 11
+  end, "playing in the range", 20000)
+  player.set_pause(session, true)
+  helpers.wait_until(paused_with_note, "paused in the range")
+  vim.wait(150)
+  local noted = session.pause_note.pos
+  MiniTest.expect.equality(noted < 15, true)
+  -- 5 s back from about 11 s would be before the range.
+  local pos = resume_and_read(toggle)
+  MiniTest.expect.equality(pos >= 9.9, true, { fail_reason = "before the range: " .. pos })
+  MiniTest.expect.equality(pos <= noted + 1, true)
+end
+
+T["a rewound resume from the end of a range played once stays inside it"] = function()
+  config.current.resume_rewind_seconds = 8
+  local err = "__pending__"
+  player.play_range(bufnr, 3, 3, function(e)
+    err = e
+  end)
+  helpers.wait_until(function()
+    return err ~= "__pending__"
+  end, "range play started")
+  -- The boundary pauses at the end of the span (15 s).
+  helpers.wait_until(function()
+    return session.paused == true and session.pause_note ~= nil and session.pause_note.pos >= 14.9
+  end, "paused at the end of the range", 30000)
+  local pos = resume_and_read(toggle)
+  -- 15 - 8 = 7 would be before the range (10 s).
+  MiniTest.expect.equality(pos >= 9.9 and pos <= 13, true, { fail_reason = "position " .. pos })
+end
+
 T["the setting is validated like its neighbours"] = function()
   for _, bad in ipairs({ -1, "5", true, {} }) do
     local ok, err = pcall(config.setup, { resume_rewind_seconds = bad })
