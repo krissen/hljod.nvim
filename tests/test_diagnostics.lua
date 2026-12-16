@@ -26,6 +26,7 @@ end
 local HEJ, OKEJ = "[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "[00:05.00] SPEAKER_00: Okej då."
 local HEARD = { seg(0, "Hej alla. Vad sa du?"), seg(5, "Okej då.") }
 local CLOSE = { seg(0, "Hej."), seg(5, "Ja visst."), seg(5.04, "Det stämmer.") }
+local SAME = { seg(0, "Hej."), seg(5, "Ja visst."), seg(5, "Det stämmer.") }
 local CLOSE_LINES =
   { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_00: Ja visst.", "[00:05.04] SPEAKER_00: Det stämmer." }
 local FIRST = { speaker = "SPEAKER_00", words = { 0, 2 }, old = "Hej alla.", text = "Hej alla." }
@@ -59,9 +60,15 @@ local CASES = {
     at = 1,
     text = "Åh, hm.",
   },
+  segments_start_together = {
+    lines = { CLOSE_LINES[1], "[00:05.00] SPEAKER_00: Ja visst. Det stämmer." },
+    heard = SAME,
+    at = 2,
+    text = "[00:05.00]",
+  },
   ambiguous_key = {
-    lines = { CLOSE_LINES[1], "[00:05.00] SPEAKER_00: Ja nej.", CLOSE_LINES[3] },
-    heard = CLOSE,
+    lines = { CLOSE_LINES[1], "[00:05.00] SPEAKER_00: Ja nej.", "[00:05.00] SPEAKER_00: Det stämmer." },
+    heard = SAME,
     at = 2,
     text = "[00:05.00]",
   },
