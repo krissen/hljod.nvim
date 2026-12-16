@@ -166,7 +166,7 @@ function M.refresh_labels(session, bufnr)
   return ctx, changed
 end
 
---- Warn about edits that transcript2pandoc.py --proof refuses (never blocks the
+--- Warn about edits that transcript2pandoc.py --proof refuses, and damaged labels (never blocks the
 --- save). One message per problem, with the line number and what to do; the rule
 --- set lives in proof_rules.save_problems. Lines that unparsed_lines already warns
 --- about are not repeated.
@@ -186,14 +186,13 @@ function M.warn_proof_problems(session, bufnr)
   end
   for index, problem in ipairs(problems) do
     if index > MAX_SAVE_WARNINGS then
-      notify(
-        "hljod: " .. (#problems - MAX_SAVE_WARNINGS) .. " more problems that --proof would refuse",
-        vim.log.levels.WARN
-      )
+      notify("hljod: " .. (#problems - MAX_SAVE_WARNINGS) .. " more problems in the file", vim.log.levels.WARN)
       break
     end
     local where = problem.lnum and ("line " .. problem.lnum) or "the file"
-    notify("hljod: --proof refuses " .. where .. ": " .. proof_rules.save_problem_text(problem), vim.log.levels.WARN)
+    -- hljod reads a damaged label as text and refuses nothing.
+    local head = problem.rule == "damaged_label" and "hljod: " or "hljod: --proof refuses "
+    notify(head .. where .. ": " .. proof_rules.save_problem_text(problem), vim.log.levels.WARN)
   end
 end
 

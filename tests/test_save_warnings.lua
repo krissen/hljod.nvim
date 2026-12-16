@@ -2215,4 +2215,172 @@ T["a line may begin with a comment that begins with a digit, and not with a dama
   end
 end
 
+-- A speaker label that has been damaged (#63). hljod reads the line as text and so does the reader;
+-- the save only warns. Every form at every place is in scripts/crosscheck-proof.py
+-- (damaged_label_cases), as a known difference from hljod.
+
+local BRA = { segments = { machine_seg(0, "Det var bra."), machine_seg(5, "Ja.") } }
+local BRA_FIRST, BRA_LAST = "[00:00.00] SPEAKER_00: Det var bra.", "[00:05.00] SPEAKER_00: Ja."
+
+T["a line that begins with a damaged speaker label is warned about, and read as before"] = function()
+  for _, label in ipairs({
+    "SPEAKER_:",
+    "SPEAKER:",
+    "SPEAKER_1 :",
+    "SPEAKER 01:",
+    "SPEAKER-01:",
+    "SPEAKER_O1:",
+    "SPEAKR_01:",
+    "speaker_01:",
+    "SPEAKER_01",
+    "SPEAKER_01;",
+    "SPEAKER\194\16001:",
+  }) do
+    local lines = { BRA_FIRST, label .. " Ja, precis.", BRA_LAST }
+    expect.equality(all_problems(lines, BRA), { "damaged_label@2" })
+    expect.equality(found(lines, {}), { "damaged_label@2" })
+    local part = require("hljod.parser").parse_lines(lines)[1].parts[2]
+    expect.equality({ part.speaker, part.text }, { "SPEAKER_00", label .. " Ja, precis." })
+    expect.equality(all_problems({ BRA_FIRST, label, BRA_LAST }, BRA), { "damaged_label@2" })
+  end
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00:Det var bra.", BRA_LAST }, BRA), { "damaged_label@1" })
+end
+
+T["what may be speech, a comment or a name is no damaged label"] = function()
+  for _, text in ipairs({
+    "Speaker: Anna",
+    "Speaker 1: Ja",
+    "speaker 01: ja",
+    "SPEAKER Ja",
+    "SPEAKERS: ja",
+    "Obs: ja",
+    "Eva_B: ja",
+    "90_tal: ja",
+    "[SPEAKER_01: ja] Mm",
+    "Sen sa SPEAKER_01 ja",
+  }) do
+    expect.equality(all_problems({ BRA_FIRST, text, BRA_LAST }, BRA), {})
+  end
+  -- An explicit empty label says that what follows is text.
+  expect.equality(all_problems({ "[00:00.00] : SPEAKER_: Det var bra.", BRA_LAST }, BRA), {})
+  -- A name of the corrections file, the transcript or (to the reader) a timestamped line.
+  local lines = { BRA_FIRST, "Person_1: Ja, precis.", BRA_LAST }
+  expect.equality(all_problems(lines, BRA), { "damaged_label@2" })
+  expect.equality(all_problems(lines, BRA, { speakers = { Person_1 = "Eva" } }), {})
+  local named = { segments = { machine_seg(0, "Det var bra."), machine_seg(5, "Ja.", "Person_1") } }
+  expect.equality(all_problems({ BRA_FIRST, lines[2], BRA_LAST }, named), {})
+  expect.equality(found({ BRA_FIRST, lines[2], "[00:05.00] Person_1: Ja." }, {}), {})
+end
+
+T["a damaged label that the machine wrote is not warned about where it stands untouched"] = function()
+  local said = { segments = { machine_seg(0, "SPEAKER_01: ja"), machine_seg(5, "Ja.") } }
+  local line = "[00:00.00] SPEAKER_00: SPEAKER_01: ja"
+  expect.equality(all_problems({ line, BRA_LAST }, said), {})
+  expect.equality(all_problems({ line, "SPEAKER_01:Nej", BRA_LAST }, said), { "damaged_label@2" })
+end
+
+-- The exemption is for the line of the segment that wrote the label, not for the label wherever it
+-- stands (hljod.nvim#63). A line finds its machine segment as the conversion does (the matching
+-- of the file to the transcript, with the offset of a clip file); the row it stands in has the
+-- segment it matched and those merged into it, and any of them may begin with the label. A line
+-- that matched no segment (the file does not match, or the row is right above a line that did
+-- not) is judged against every segment of the transcript, so an untouched file never gets a
+-- warning. The cases are {same segment, another segment, a clip file with an offset, an older file
+-- that merges two segments} x {the label as the machine wrote it, another damaged label}.
+local function damaged_only(lines, data)
+  local out = {}
+  for _, entry in ipairs(all_problems(lines, data)) do
+    if entry:match("^damaged_label@") then
+      out[#out + 1] = entry
+    end
+  end
+  return out
+end
+
+T["a damaged label of the machine is no damage on the line of its own segment only"] = function()
+  local said = { segments = { machine_seg(0, "SPEAKER_01 ja"), machine_seg(5, "Ja.") } }
+  local clip = { segments = { machine_seg(10, "SPEAKER_01 ja"), machine_seg(15, "Ja.") } }
+  local merged = {
+    segments = { machine_seg(0, "SPEAKER_01 ja"), machine_seg(5, "SPEAKER_01 nej"), machine_seg(10, "Ja.") },
+  }
+  local cases = {
+    { "same segment, as the machine wrote it", said, { "[00:00.00] SPEAKER_00: SPEAKER_01 ja", BRA_LAST }, {} },
+    {
+      "same segment, another damaged label",
+      said,
+      { "[00:00.00] SPEAKER_00: SPEAKER_O1 ja", BRA_LAST },
+      { "damaged_label@1" },
+    },
+    {
+      "another segment, as the machine wrote it",
+      said,
+      { "[00:00.00] SPEAKER_00: SPEAKER_01 ja", "[00:05.00] SPEAKER_01 Nej" },
+      { "damaged_label@2" },
+    },
+    {
+      "another segment, another damaged label",
+      said,
+      { "[00:00.00] SPEAKER_00: SPEAKER_01 ja", "[00:05.00] SPEAKER_O1 Nej" },
+      { "damaged_label@2" },
+    },
+    { "clip file, as the machine wrote it", clip, { "[00:00.00] SPEAKER_00: SPEAKER_01 ja", BRA_LAST }, {} },
+    {
+      "clip file, as the machine wrote it, on another line",
+      clip,
+      { "[00:00.00] SPEAKER_00: SPEAKER_01 ja", "[00:05.00] SPEAKER_01 Nej" },
+      { "damaged_label@2" },
+    },
+    {
+      "clip file, another damaged label",
+      clip,
+      { "[00:00.00] SPEAKER_00: SPEAKER_O1 ja", BRA_LAST },
+      { "damaged_label@1" },
+    },
+    {
+      "merged row, as the machine wrote it",
+      merged,
+      { "[00:00.00] SPEAKER_00: SPEAKER_01 ja SPEAKER_01 nej", "[00:10.00] SPEAKER_00: Ja." },
+      {},
+    },
+    {
+      "merged row, as the machine wrote it, on another line",
+      merged,
+      { "[00:00.00] SPEAKER_00: SPEAKER_01 ja SPEAKER_01 nej", "[00:10.00] SPEAKER_01 Ja." },
+      { "damaged_label@2" },
+    },
+    {
+      "merged row, another damaged label",
+      merged,
+      { "[00:00.00] SPEAKER_00: SPEAKER_O1 ja SPEAKER_01 nej", "[00:10.00] SPEAKER_00: Ja." },
+      { "damaged_label@1" },
+    },
+  }
+  for _, case in ipairs(cases) do
+    expect.equality(damaged_only(case[3], case[2]), case[4], { fail_reason = case[1] })
+  end
+end
+
+T["a file that does not match its transcript never gets a warning for the machine's own label"] = function()
+  local said = { segments = { machine_seg(0, "SPEAKER_01 ja"), machine_seg(5, "Ja.") } }
+  -- The second line's time matches no segment: nothing is known of its row.
+  local lines = { "[00:00.00] SPEAKER_00: SPEAKER_01 ja", "[00:07.00] SPEAKER_00: Ja." }
+  expect.equality(damaged_only(lines, said), {})
+  -- The row right above a line that matched nothing is not matched either.
+  local three = { segments = { machine_seg(0, "SPEAKER_01 ja"), machine_seg(5, "Ja."), machine_seg(10, "Nej.") } }
+  local above = { "[00:00.00] SPEAKER_00: SPEAKER_01 ja", "[00:05.00] SPEAKER_00: Ja.", "[00:11.00] SPEAKER_00: Nej." }
+  expect.equality(damaged_only(above, three), {})
+end
+
+T["a damaged label stops none of the other checks"] = function()
+  expect.equality(
+    all_problems({ BRA_FIRST, "SPEAKER_: Mm." }, BRA),
+    { "merged_segment_without_words@1", "damaged_label@2" }
+  )
+  expect.equality(all_problems({ BRA_FIRST, "SPEAKER_: **Mm**", BRA_LAST }, BRA), { "strong_emphasis@2" })
+  expect.equality(
+    all_problems({ BRA_FIRST, "SPEAKER_: Mm.", BRA_LAST }, BRA, { segments = { ["00:09"] = { note = "n" } } }),
+    { "corrections_orphan_note", "damaged_label@2" }
+  )
+end
+
 return T
