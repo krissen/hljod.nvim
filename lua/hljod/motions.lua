@@ -1,0 +1,635 @@
+-- Word and sentence keys that skip the timestamp and the speaker label (krissen/hljod.nvim#55).
+-- The text of a line, and where its sentences begin, is asked of the parser (parser.text_reader,
+-- parser.sentences); this file knows nothing about the format of a line. What a word is comes
+-- from Neovim (`charclass()`, which follows 'iskeyword'), so it is what Vim's own keys say.
+--
+-- One function per key, mapped buffer-locally in normal, visual and operator-pending mode, that
+-- moves the cursor itself. In operator-pending mode it also decides how far the range goes:
+-- never past the end of the line the operator starts on, and never back past the first character
+-- of its text, so no operator takes a timestamp or a label with it. The cursor in the timestamp or
+-- the label gets Vim's own key.
+local config = require("hljod.config")
+local parser = require("hljod.parser")
+
+local M = {}
+
+local GROUP = "hljod motions"
+
+-- ---------------------------------------------------------------------------
+-- What the buffer says, read once per change
+-- ---------------------------------------------------------------------------
+
+local views = {}
+
+local function labels_of(bufnr)
+  local ok, session = pcall(function()
+    return require("hljod.player").get_session_for_buffer(bufnr)
+  end)
+  return ok and session and session.clip_labels or nil
+end
+
+--- The reading of buffer `bufnr`: its lines, the text reader and what is worked out from them,
+--- all of it kept until the buffer changes (or its labels, or 'iskeyword', which words depend on).
+local function view_of(bufnr)
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local labels = labels_of(bufnr)
+  local iskeyword = vim.bo[bufnr].iskeyword
+  local view = views[bufnr]
+  if view and view.tick == tick and view.labels == labels and view.iskeyword == iskeyword then
+    return view
+  end
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  view = {
+    tick = tick,
+    labels = labels,
+    iskeyword = iskeyword,
+    lines = lines,
+    reader = parser.text_reader(lines, labels),
+    classes = {},
+    words = {},
+    sentences = {},
+  }
+  views[bufnr] = view
+  return view
+end
+
+--- The byte column of the character that holds byte `col` of `line` (0-based).
+local function char_start(line, col)
+  col = math.min(col, #line - 1)
+  while col > 0 do
+    local byte = line:byte(col + 1)
+    if byte < 0x80 or byte >= 0xC0 then
+      break
+    end
+    col = col - 1
+  end
+  return math.max(col, 0)
+end
+
+--- The stops of the words in the text of line `lnum`: { starts, ends } (0-based byte columns of
+--- the first and last character of each word). A word is a run of characters of one class
+--- (`charclass()`); for WORDs (`big`) it is a run of anything that is not blank.
+local function stops_of(view, lnum, big)
+  local cache = big and view.big or view.words
+  if big and not view.big then
+    view.big = {}
+    cache = view.big
+  end
+  local hit = cache[lnum]
+  if hit then
+    return hit
+  end
+  local first, stop = view.reader.span(lnum)
+  local starts, ends = {}, {}
+  local previous, last, offset = 0, 0, first
+  for char in view.lines[lnum]:sub(first + 1, stop):gmatch("[^\128-\191][\128-\191]*") do
+    local class = view.classes[char]
+    if not class then
+      class = vim.fn.charclass(char)
+      view.classes[char] = class
+    end
+    if big and class ~= 0 then
+      class = 1
+    end
+    if class ~= previous then
+      if previous ~= 0 then
+        ends[#ends + 1] = last
+      end
+      if class ~= 0 then
+        starts[#starts + 1] = offset
+      end
+    end
+    last, previous, offset = offset, class, offset + #char
+  end
+  if previous ~= 0 then
+    ends[#ends + 1] = last
+  end
+  hit = { starts = starts, ends = ends }
+  cache[lnum] = hit
+  return hit
+end
+
+local function sentences_of(view, lnum)
+  local hit = view.sentences[lnum]
+  if not hit then
+    local first, stop = view.reader.span(lnum)
+    hit = parser.sentences(view.lines[lnum], first, stop)
+    view.sentences[lnum] = hit
+  end
+  return hit
+end
+
+-- ---------------------------------------------------------------------------
+-- Finding the next stop
+-- ---------------------------------------------------------------------------
+
+--- The stop after (`col`, 0-based) in line `row` or the lines below: { row, col }, or nil. `list_of`
+--- gives the columns of a line (ascending); an empty line is a stop when `empty_stops`.
+local function forward(view, row, col, list_of, empty_stops, here)
+  for _, c in ipairs(list_of(row)) do
+    if c > col or (here and c == col) then
+      return row, c
+    end
+  end
+  for r = row + 1, #view.lines do
+    if view.lines[r] == "" then
+      if empty_stops then
+        return r, 0
+      end
+    else
+      local list = list_of(r)
+      if list[1] then
+        return r, list[1]
+      end
+    end
+  end
+  return nil
+end
+
+--- The stop before `col` in line `row` or the lines above, as `forward`.
+local function backward(view, row, col, list_of, empty_stops)
+  local list = list_of(row)
+  for index = #list, 1, -1 do
+    if list[index] < col then
+      return row, list[index]
+    end
+  end
+  for r = row - 1, 1, -1 do
+    if view.lines[r] == "" then
+      if empty_stops then
+        return r, 0
+      end
+    else
+      list = list_of(r)
+      if list[1] then
+        return r, list[#list]
+      end
+    end
+  end
+  return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Planning the move, and doing it
+-- ---------------------------------------------------------------------------
+--
+-- Every key first makes a plan from what is typed and what the buffer says, and then the plan is
+-- carried out. In operator-pending mode a mapping is an expression that returns a call, and the
+-- call makes the plan and carries it out (Vim keeps the call for `.`, so a repeat plans again); a
+-- plan that says "Vim's own key" feeds the key to the front of the typeahead. In the other modes
+-- one callback does both.
+--
+-- A plan is { kind = "native" } (Vim's own key), { kind = "cancel" } (a failing key: it cancels the
+-- operator and ends a macro), or { kind = "go", row, col, inclusive, jump, count, key } (put the
+-- cursor there; in operator-pending mode the range ends with the character there when `inclusive`).
+
+--- The cursor is where Vim's own keys apply: in the timestamp or the label of a line that has text,
+--- or in a file that has no timestamp at all.
+local function is_native(view, row, col)
+  if not view.reader.stamped then
+    return true
+  end
+  local first, stop = view.reader.span(row)
+  -- a line with no text (only a label) has nothing to be before: the keys go on to the next text
+  return col < first and stop > first
+end
+
+--- Fail as a motion that cannot move does: it ends a macro (outside a macro nothing is said).
+local function end_macro()
+  if vim.fn.reg_executing() ~= "" then
+    error("", 0)
+  end
+end
+
+--- The end of the range of an operator that would leave the line (or has nowhere to go): the last
+--- character of the line.
+local function line_end(view, row)
+  return row, char_start(view.lines[row], #view.lines[row] - 1)
+end
+
+local WORD_KEYS = {
+  w = { kind = "starts", back = false, big = false, inclusive = false, empty = true },
+  W = { kind = "starts", back = false, big = true, inclusive = false, empty = true },
+  e = { kind = "ends", back = false, big = false, inclusive = true, empty = false },
+  E = { kind = "ends", back = false, big = true, inclusive = true, empty = false },
+  b = { kind = "starts", back = true, big = false, inclusive = false, empty = true },
+  B = { kind = "starts", back = true, big = true, inclusive = false, empty = true },
+  ge = { kind = "ends", back = true, big = false, inclusive = true, empty = true },
+  gE = { kind = "ends", back = true, big = true, inclusive = true, empty = true },
+}
+
+--- The stops, count times, from the cursor. A count stops where the buffer does: at the last
+--- character of the last line going forward, at the first character of the text of the first line
+--- going back. Returns row, col, whether any step left the line the cursor started on (or hit the
+--- end of the buffer), and whether a step was taken at all.
+local function walk(view, spec, list_of, row, col, count, here)
+  local start_row = row
+  local left, moved = false, false
+  for step = 1, count do
+    local r, c
+    if spec.back then
+      r, c = backward(view, row, col, list_of, spec.empty)
+    else
+      r, c = forward(view, row, col, list_of, spec.empty, here and step == 1)
+    end
+    if not r then
+      if spec.back then
+        local first = view.reader.span(1)
+        if row > 1 or col > first then
+          r, c = 1, first
+        end
+      else
+        left = true
+        r, c = line_end(view, #view.lines)
+        if r == row and c <= col then
+          r = nil
+        end
+      end
+    end
+    if not r then
+      break
+    end
+    moved = true
+    row, col = r, c
+    left = left or row ~= start_row
+  end
+  return row, col, left, moved
+end
+
+--- What an operator does with the walk: it never goes past the end of the line it starts on, and
+--- never back past the first character of its text; from there backwards it takes nothing. Returns
+--- a plan.
+local function operator_plan(view, spec, mode, origin, first, row, col, left, moved, inclusive)
+  if spec.back then
+    if origin[2] <= first then
+      return { kind = "cancel" }
+    end
+    if row ~= origin[1] then
+      row, col = origin[1], first
+    end
+  elseif left or not moved then
+    row, col = line_end(view, origin[1])
+    inclusive = true
+    if col < origin[2] then
+      return { kind = "cancel" }
+    end
+  end
+  -- A motion forced with v (mode nov) is made inclusive by Vim whatever it is, so one that is
+  -- inclusive by nature stops a character short to come out exclusive, as Vim's `dve` does. A
+  -- backward one cannot be made exclusive this way and stays inclusive.
+  if mode:sub(3, 3) == "v" and inclusive and not spec.back then
+    local line = view.lines[row]
+    local before = col > 0 and char_start(line, col - 1) or col
+    if row == origin[1] and col <= origin[2] then
+      return { kind = "cancel" }
+    end
+    col, inclusive = before, false
+  end
+  return { kind = "go", row = row, col = col, inclusive = inclusive }
+end
+
+--- The plan of a word key: `w b e ge W B E gE`.
+local function plan_word(key)
+  local count, mode = vim.v.count1, vim.api.nvim_get_mode().mode
+  local operator = mode:sub(1, 2) == "no"
+  local view = view_of(vim.api.nvim_get_current_buf())
+  local origin = vim.api.nvim_win_get_cursor(0)
+  local row, col = origin[1], origin[2]
+  if is_native(view, row, col) or (operator and view.lines[row] == "") then
+    -- an empty line is Vim's own too: `dw` there takes the line, and there is no prefix to take
+    return { kind = "native", key = key, count = count }
+  end
+  local first = view.reader.span(row)
+  local spec = WORD_KEYS[key]
+  local kind, inclusive, here = spec.kind, spec.inclusive, false
+  if operator and vim.v.operator == "c" and (key == "w" or key == "W") then
+    -- :help cw: on a word, change up to its end, not the blanks after it.
+    local line = view.lines[row]
+    if line:sub(col + 1, col + 1) ~= "" and vim.fn.charclass(line:sub(char_start(line, col) + 1, col + 1)) ~= 0 then
+      kind, inclusive, here = "ends", true, true
+      spec = vim.tbl_extend("force", spec, { kind = "ends", empty = false })
+    end
+  end
+  local function list_of(lnum)
+    return stops_of(view, lnum, spec.big)[kind]
+  end
+  local r, c, left, moved = walk(view, spec, list_of, row, col, count, here)
+  if operator then
+    return operator_plan(view, spec, mode, { row, col }, first, r, c, left, moved, inclusive)
+  end
+  if not moved then
+    return { kind = "cancel" }
+  end
+  return { kind = "go", row = r, col = c, inclusive = false }
+end
+
+--- The plan of `)` and `(`. The beginning of the text of a line is the beginning of a sentence, so
+--- a count walks from text to text over the line ends; an empty line is a stop, as in Vim. They are
+--- jump motions, as in Vim: the previous context mark is set when the cursor moves.
+local function plan_sentence(key)
+  local count, mode = vim.v.count1, vim.api.nvim_get_mode().mode
+  local operator = mode:sub(1, 2) == "no"
+  local view = view_of(vim.api.nvim_get_current_buf())
+  local origin = vim.api.nvim_win_get_cursor(0)
+  local row, col = origin[1], origin[2]
+  if is_native(view, row, col) or (operator and view.lines[row] == "") then
+    return { kind = "native", key = key, count = count }
+  end
+  local first = view.reader.span(row)
+  local spec = { back = key == "(", empty = true }
+  local function list_of(lnum)
+    local starts = {}
+    for index, sentence in ipairs(sentences_of(view, lnum)) do
+      starts[index] = sentence.start
+    end
+    return starts
+  end
+  local r, c, left, moved = walk(view, spec, list_of, row, col, count, false)
+  if operator then
+    return operator_plan(view, spec, mode, { row, col }, first, r, c, left, moved, false)
+  end
+  if not moved then
+    return { kind = "cancel" }
+  end
+  return { kind = "go", row = r, col = c, inclusive = false, jump = true }
+end
+
+--- The pieces of line `lnum` from the first sentence to the last: sentences and the spaces
+--- between them, as { first, last, sentence } (0-based byte columns of the first and last
+--- character), the spaces before the first sentence included when there are any.
+local function pieces_of(view, lnum)
+  local line = view.lines[lnum]
+  local out = {}
+  local first = view.reader.span(lnum)
+  local sentences = sentences_of(view, lnum)
+  local at = first
+  for _, sentence in ipairs(sentences) do
+    if sentence.start > at then
+      out[#out + 1] = { first = at, last = sentence.start - 1, sentence = false }
+    end
+    out[#out + 1] = { first = sentence.start, last = char_start(line, sentence.stop - 1), sentence = true }
+    at = sentence.stop
+  end
+  local _, stop = view.reader.span(lnum)
+  if #sentences > 0 and #line > stop then
+    out[#out + 1] = { first = stop, last = char_start(line, #line - 1), sentence = false }
+  end
+  return out
+end
+
+--- The first and last piece of the range that starts at piece `from` and takes `count` sentences:
+--- with `around` each sentence takes the spaces after it, and a sentence that has none after it
+--- (the last of the line) takes the spaces before it. Without `around` the spaces between
+--- sentences count as pieces too.
+local function range_of(pieces, from, count, around)
+  if not around then
+    return from, math.min(from + count - 1, #pieces)
+  end
+  local blank_start = not pieces[from].sentence
+  local to = from
+  local index, want = from, count
+  while index <= #pieces and want > 0 do
+    to = index
+    if pieces[index].sentence then
+      want = want - 1
+      local after = pieces[index + 1]
+      if after and not after.sentence and (want > 0 or not blank_start) then
+        to = index + 1
+        index = index + 1
+      elseif not after and from == index and pieces[index - 1] and not pieces[index - 1].sentence then
+        from = index - 1
+      end
+    end
+    index = index + 1
+  end
+  return from, to
+end
+
+--- The plan of `is` and `as`, within the text of one line. `is` is the sentence, or the spaces
+--- between two when the cursor is on them; `as` the sentence and the spaces after it (the spaces
+--- before it when it is the last and has none after, as in Vim), or the spaces and the sentence
+--- after them. A count takes that many sentences, the spaces between included for `is`. In visual
+--- mode with a selection they grow it by the next piece. { kind = "select", row, from, to } or
+--- { kind = "grow", row, to }.
+local function plan_object(around)
+  local count, mode = vim.v.count1, vim.api.nvim_get_mode().mode
+  local view = view_of(vim.api.nvim_get_current_buf())
+  local origin = vim.api.nvim_win_get_cursor(0)
+  local row, col = origin[1], origin[2]
+  if is_native(view, row, col) then
+    return { kind = "native", key = (around and "a" or "i") .. "s", count = count }
+  end
+  local pieces = pieces_of(view, row)
+  local at = nil
+  for index, piece in ipairs(pieces) do
+    if col >= piece.first and col <= piece.last then
+      at = index
+    end
+  end
+  if not at then
+    return { kind = "cancel" }
+  end
+  local anchor = mode:find("^[vV\22]") and vim.fn.getpos("v") or nil
+  if anchor and (anchor[2] ~= row or anchor[3] - 1 ~= col) then
+    if at >= #pieces then
+      return { kind = "cancel" }
+    end
+    local _, to = range_of(pieces, at + 1, count, around)
+    return { kind = "grow", row = row, to = pieces[to].last }
+  end
+  local from, to = range_of(pieces, at, count, around)
+  return { kind = "select", row = row, from = pieces[from].first, to = pieces[to].last }
+end
+
+--- Carry out a plan of kind go, grow or select.
+local function carry_out(plan)
+  local mode = vim.api.nvim_get_mode().mode
+  if plan.kind == "select" then
+    if mode:find("^[vV\22]") then
+      vim.cmd("normal! \27")
+    end
+    vim.api.nvim_win_set_cursor(0, { plan.row, plan.from })
+    vim.cmd("normal! v")
+    vim.api.nvim_win_set_cursor(0, { plan.row, plan.to })
+    return
+  end
+  if plan.kind == "grow" then
+    vim.api.nvim_win_set_cursor(0, { plan.row, plan.to })
+    return
+  end
+  if mode:sub(1, 2) == "no" then
+    local force = mode:sub(3, 3)
+    if plan.inclusive and force ~= "v" and force ~= "V" and force ~= "\22" then
+      vim.cmd("normal! v")
+    end
+  elseif plan.jump then
+    vim.cmd("normal! m'")
+  end
+  vim.api.nvim_win_set_cursor(0, { plan.row, plan.col })
+  if mode == "n" and vim.o.foldopen:find("hor", 1, true) then
+    vim.cmd("normal! zv")
+  end
+end
+
+--- Do what a key's plan says, in operator-pending mode or not: Vim's own key (fed to the front of
+--- the typeahead there), a cancel, or the move.
+local function apply(plan)
+  local operator = vim.api.nvim_get_mode().mode:sub(1, 2) == "no"
+  if plan.kind == "native" then
+    if operator then
+      vim.api.nvim_feedkeys((plan.count > 1 and tostring(plan.count) or "") .. plan.key, "ni", false)
+    else
+      local before = vim.api.nvim_win_get_cursor(0)
+      vim.cmd("normal! " .. plan.count .. plan.key)
+      if vim.deep_equal(before, vim.api.nvim_win_get_cursor(0)) then
+        end_macro() -- `:normal` does not say that the key failed
+      end
+    end
+  elseif plan.kind == "cancel" then
+    if operator then
+      vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "ni", false)
+    end
+    end_macro()
+  else
+    carry_out(plan)
+  end
+end
+
+local PLANNERS = {}
+
+--- What the call that operator-pending mode maps to runs: the plan is made when Vim runs it, not
+--- before, so that `.` (which Vim repeats by running the same call) plans again.
+function M.run(index)
+  apply(PLANNERS[index]())
+end
+
+-- ---------------------------------------------------------------------------
+-- Keys
+-- ---------------------------------------------------------------------------
+
+--- What the keys are: { lhs, modes, group ("words" or "sentences"), plug, callback, expression }.
+local KEYS = {}
+
+local function add(lhs, modes, group, planner, desc)
+  local plug = "<Plug>(hljod-" .. desc:gsub("[^%w]+", "-") .. ")"
+  local index = #KEYS + 1
+  PLANNERS[index] = planner
+  local function callback()
+    apply(planner())
+  end
+  local function expression()
+    -- Vim's own key and a cancel are returned as keys: a call would let the operator run on an
+    -- empty range first (`>` would indent the line).
+    local plan = planner()
+    if plan.kind == "native" then
+      return plan.key
+    elseif plan.kind == "cancel" then
+      end_macro()
+      return vim.keycode("<Esc>")
+    end
+    return ("<Cmd>lua require('hljod.motions').run(%d)<CR>"):format(index)
+  end
+  KEYS[index] =
+    { lhs = lhs, modes = modes, group = group, desc = desc, plug = plug, callback = callback, expression = expression }
+end
+
+for _, key in ipairs({ "w", "b", "e", "ge", "W", "B", "E", "gE" }) do
+  add(key, { "n", "x", "o" }, "words", function()
+    return plan_word(key)
+  end, "word " .. key)
+end
+add(")", { "n", "x", "o" }, "sentences", function()
+  return plan_sentence(")")
+end, "sentence next")
+add("(", { "n", "x", "o" }, "sentences", function()
+  return plan_sentence("(")
+end, "sentence previous")
+add("is", { "x", "o" }, "sentences", function()
+  return plan_object(false)
+end, "inner sentence")
+add("as", { "x", "o" }, "sentences", function()
+  return plan_object(true)
+end, "a sentence")
+
+local mapped = {}
+
+--- Whether the user has a mapping of their own on `lhs` in `mode` for buffer `bufnr`, a global one
+--- or one of the buffer's (ours are marked with the description and do not count).
+local function taken(bufnr, mode, lhs)
+  local found = vim.api.nvim_buf_call(bufnr, function()
+    return vim.fn.maparg(lhs, mode, false, true)
+  end)
+  if type(found) ~= "table" or next(found) == nil then
+    return false
+  end
+  return not (type(found.desc) == "string" and found.desc:find(GROUP, 1, true) == 1)
+end
+
+--- Map `lhs` in `mode` to the key's callback, or in operator-pending mode to its expression.
+local function map(mode, lhs, entry, opts)
+  opts.desc = GROUP .. ": " .. entry.desc
+  if mode == "o" then
+    opts.expr = true
+    vim.keymap.set(mode, lhs, entry.expression, opts)
+  else
+    vim.keymap.set(mode, lhs, entry.callback, opts)
+  end
+end
+
+--- <Plug> names for every key, so that other keys can be given to them: `<Plug>(hljod-word-w)`,
+--- `<Plug>(hljod-sentence-next)`, `<Plug>(hljod-inner-sentence)`, `<Plug>(hljod-a-sentence)` and so
+--- on. They work in every buffer; in one that is not a proofreading buffer they are Vim's keys.
+function M.define_plugs()
+  for _, entry in ipairs(KEYS) do
+    for _, mode in ipairs(entry.modes) do
+      if mode == "o" then
+        vim.keymap.set(mode, entry.plug, function()
+          return vim.b.hljod_motions and entry.expression() or entry.lhs
+        end, { expr = true, desc = GROUP .. ": " .. entry.desc })
+      else
+        vim.keymap.set(mode, entry.plug, function()
+          if vim.b.hljod_motions then
+            return entry.callback()
+          end
+          return vim.cmd("normal! " .. vim.v.count1 .. entry.lhs)
+        end, { desc = GROUP .. ": " .. entry.desc })
+      end
+    end
+  end
+end
+
+--- Map the keys in proofreading buffer `bufnr`: the words and the sentences each when the setting
+--- says so, and a key the user has a mapping on, global or the buffer's own, is left alone.
+function M.attach(bufnr)
+  bufnr = bufnr == 0 and vim.api.nvim_get_current_buf() or bufnr
+  M.detach(bufnr)
+  local settings = config.current.motions or {}
+  vim.b[bufnr].hljod_motions = true
+  mapped[bufnr] = {}
+  for _, entry in ipairs(KEYS) do
+    if settings[entry.group] ~= false then
+      for _, mode in ipairs(entry.modes) do
+        if not taken(bufnr, mode, entry.lhs) then
+          map(mode, entry.lhs, entry, { buffer = bufnr, silent = true })
+          mapped[bufnr][#mapped[bufnr] + 1] = { mode = mode, lhs = entry.lhs }
+        end
+      end
+    end
+  end
+end
+
+function M.detach(bufnr)
+  bufnr = bufnr == 0 and vim.api.nvim_get_current_buf() or bufnr
+  for _, item in ipairs(mapped[bufnr] or {}) do
+    pcall(vim.keymap.del, item.mode, item.lhs, { buffer = bufnr })
+  end
+  mapped[bufnr] = nil
+  views[bufnr] = nil
+  if vim.api.nvim_buf_is_valid(bufnr) then
+    vim.b[bufnr].hljod_motions = nil
+  end
+end
+
+M.keys = KEYS
+
+return M

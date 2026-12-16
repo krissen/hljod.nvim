@@ -290,6 +290,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
     return M.start(buf)
   end
   keys.apply(bufnr, actions_for(bufnr))
+  require("hljod.motions").attach(bufnr)
   annotate.on_attach(bufnr)
   local group = vim.api.nvim_create_augroup("HljodBuffer" .. bufnr, { clear = true })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, {
@@ -650,6 +651,7 @@ function M.setup(user_config)
     })
   end
   create_commands()
+  require("hljod.motions").define_plugs()
 end
 
 return M

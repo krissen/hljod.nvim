@@ -582,6 +582,7 @@ local function on_detach(session)
     pcall(vim.api.nvim_del_augroup_by_name, "HljodBuffer" .. bufnr)
     if vim.api.nvim_buf_is_valid(bufnr) then
       pcall(require("hljod.keys").restore, bufnr)
+      pcall(require("hljod.motions").detach, bufnr)
       if vim.b[bufnr].hljod_audio_key == session.key then
         vim.b[bufnr].hljod_audio_key = nil
         vim.b[bufnr].hljod_audio_override = nil
