@@ -112,8 +112,6 @@ local T = MiniTest.new_set({
       bufnr = nil
     end,
     post_once = function()
-      -- No attach autocommands left for the files that run after this one.
-      hljod.setup({ window = false, waveform_editor = false, files = {} })
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
