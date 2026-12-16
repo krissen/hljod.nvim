@@ -195,6 +195,7 @@ local function forms(key, count_list)
     end
     out[#out + 1] = "c" .. count .. key .. "<Esc>"
     out[#out + 1] = "dv" .. count .. key
+    out[#out + 1] = ">" .. count .. key
   end
   return out
 end
