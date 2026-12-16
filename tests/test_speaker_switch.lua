@@ -223,6 +223,11 @@ local BELOW_SETS = {
   { name = "a line labelled with the same speaker below", lines = { "$: Svar." } },
   { name = "a blank line and a plain one", lines = { "", "Och mer." } },
   { name = "the next segment without a label", lines = { "[00:15.00] Och sen." } },
+  -- The explicit empty label (`[00:15.00] : text`, which json_to_proof_lines writes) on the other lines.
+  { name = "a timestamped line with an empty label below", lines = { "[00:15.00] : Och sen." } },
+  { name = "an empty label and a plain line below", lines = { "[00:15.00] : Och sen.", "Och mer." } },
+  { name = "an empty untimed label and a plain line below", lines = { "SPEAKER_01:", "Och mer." } },
+  { name = "an empty untimed label of the same speaker and a plain line", lines = { "$:", "Och mer." } },
   { name = "a broken timestamp below", lines = { "[00:05,00] Ja." }, broken = true },
   { name = "a broken timestamp with a label below", lines = { "[00:0x.00] SPEAKER_01: Ja." }, broken = true },
   { name = "a broken timestamp and a plain line", lines = { "[00:05,00] Ja.", "Och mer." }, broken = true },

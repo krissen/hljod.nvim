@@ -473,6 +473,19 @@ local function keep_others(base_lines, finished, lnum, ctx)
     base_entry[entry.lnum] = entry
   end
   local writes, tried = {}, {}
+  -- A line that is only an empty label (`Eva:`, which the reader skips and warns about) is read as
+  -- a label while its name is known; once the name is gone it is text of the speaker above, and the
+  -- warning with it. Such a line has no speaker to keep, but it must stay what it is.
+  local function empty_labels(source)
+    local out = {}
+    for _, entry in ipairs(parser.unparsed_lines(source, labels)) do
+      if entry.category == "empty" then
+        out[entry.lnum] = parser.empty_label(source[entry.lnum])
+      end
+    end
+    return out
+  end
+  local empty_before = empty_labels(base_lines)
   while true do
     local guessed, lost, written_now = {}, {}, false
     for _, entry in ipairs(M.sequence(finished, segments, labels)) do
@@ -519,6 +532,14 @@ local function keep_others(base_lines, finished, lnum, ctx)
       end
     end
     if not written_now then
+      local empty_after = empty_labels(finished)
+      for index = 1, #base_lines do
+        if empty_before[index] and index ~= lnum and not empty_after[index] then
+          base_entry[index] = { speaker = empty_before[index], source = "label" }
+          lost[#lost + 1] = index
+        end
+      end
+      table.sort(lost)
       return writes, guessed, lost, base_entry
     end
   end
