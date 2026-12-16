@@ -288,16 +288,7 @@ function M.machine_segments(data)
       if type(speaker) ~= "string" or speaker == "" then
         speaker = (speaker ~= nil and speaker ~= vim.NIL and speaker ~= false) and tostring(speaker) or "UNKNOWN"
       end
-      -- hljod: normalize_words. Only the word tokens matter here.
-      local words = {}
-      for _, entry in ipairs(type(seg.words) == "table" and seg.words or {}) do
-        local word = type(entry) == "table" and type(entry.word) == "string" and py_strip(entry.word) or ""
-        if word ~= "" then
-          words[#words + 1] = word
-        end
-      end
       segments[#segments + 1] = {
-        words = words,
         time = seconds_to_timestamp(start) or seconds_to_timestamp(finish) or "",
         speaker = speaker,
         text = py_strip(seg.text == nil and "" or (seg.text == vim.NIL and "None" or tostring(seg.text))),
