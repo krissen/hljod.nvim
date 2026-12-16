@@ -328,8 +328,37 @@ end
 -- Parsed decimal keys (rounded to 0.1 s), by key; cleared per save_problems call.
 local key_cache = {}
 
---- hljod: _segment_start_matches. True if `key` names the segment's start.
-local function start_matches(seg, key)
+--- hljod: _segment_start_matches. A key names a segment's start: a key with a decimal point
+--- (MM:SS.s) names the segments whose start is that to 0.1 s, any other (MM:SS) those with that
+--- time column. See segments_named.
+-- The segments a key names, as the list of those for which start_matches is true, in the order
+-- of the list they are looked up in. One index for each list and save (by the time column and by
+-- the start to 0.1 s), so that the keys of the corrections file and the rows of the file do not
+-- each go through every segment: that would be a pass for each key, the square of the segments.
+local name_index = {}
+
+local function segments_named(all, key)
+  local index = name_index[all]
+  if not index then
+    index = { time = {}, start1 = {} }
+    for _, seg in ipairs(all) do
+      local at = index.time[seg.time]
+      if not at then
+        at = {}
+        index.time[seg.time] = at
+      end
+      at[#at + 1] = seg
+      if seg.start ~= nil and seg.start1 ~= nil then
+        at = index.start1[seg.start1]
+        if not at then
+          at = {}
+          index.start1[seg.start1] = at
+        end
+        at[#at + 1] = seg
+      end
+    end
+    name_index[all] = index
+  end
   if key:find(".", 1, true) then
     local wanted = key_cache[key]
     if wanted == nil then
@@ -337,9 +366,9 @@ local function start_matches(seg, key)
       wanted = seconds and round1(seconds) or false
       key_cache[key] = wanted
     end
-    return seg.start ~= nil and wanted ~= false and seg.start1 == wanted
+    return wanted ~= false and index.start1[wanted] or {}
   end
-  return seg.time == key
+  return index.time[key] or {}
 end
 
 --- The speaker labels the conversion accepts besides SPEAKER_00-style ones, as a set: the
@@ -620,12 +649,12 @@ end
 local DIFF_STEP = 1
 
 --- difflib.SequenceMatcher(autojunk=False).get_matching_blocks() for two word
---- lists: { { a_index, b_index, size } } with 0-based indices. With `counted` the steps are
---- charged to the work of the save (see work_limit) once for each word of `a`, and the diff
---- ends with OVER_LIMIT when they are spent: a word that is common in `b` makes the diff
+--- lists: { { a_index, b_index, size } } with 0-based indices. The steps are charged to the work
+--- of the save (see work_limit) once for each word of `a`, and the diff ends with OVER_LIMIT when
+--- they are spent, wherever it is asked for (the rows, and the places of the notes): a word that is common in `b` makes the diff
 --- look at every place it stands in each time a stretch is searched again, which is more than
 --- the one pass of cells that the table of the row is charged.
-local function matching_blocks(a, b, counted)
+local function matching_blocks(a, b)
   local b2j = {}
   for j, word in ipairs(b) do
     local list = b2j[word]
@@ -658,11 +687,9 @@ local function matching_blocks(a, b, counted)
           end
         end
       end
-      if counted then
-        work_left = work_left - steps * DIFF_STEP
-        if work_left < 0 then
-          error(OVER_LIMIT, 0)
-        end
+      work_left = work_left - steps * DIFF_STEP
+      if work_left < 0 then
+        error(OVER_LIMIT, 0)
       end
       j2len = newj2len
     end
@@ -693,7 +720,7 @@ local function deleted_members(row)
     return {}
   end
   local old_words = py_split(row.base)
-  local blocks = matching_blocks(old_words, py_split(row.new_text), true)
+  local blocks = matching_blocks(old_words, py_split(row.new_text))
   local missing = {}
   local start = 0
   for index, member in ipairs(row.group) do
@@ -1038,14 +1065,8 @@ end
 local function key_is_ambiguous(seg, all)
   local candidates = { seg.time, decimal_key(seg) }
   for _, key in ipairs(candidates) do
-    local count, only = 0, nil
-    for _, other in ipairs(all) do
-      if start_matches(other, key) then
-        count = count + 1
-        only = other
-      end
-    end
-    if count == 1 and only == seg then
+    local named = segments_named(all, key)
+    if #named == 1 and named[1] == seg then
       return false
     end
   end
@@ -1306,6 +1327,7 @@ local function cut_positions(words, other, cuts)
     bare_other[index] = bare_word(word)
   end
   local pieces = diff_pieces(bare, bare_other)
+  spend(#words + #other + #cuts * #pieces)
   local positions = {}
   for index, cut in ipairs(cuts) do
     local position = #other
@@ -1325,6 +1347,7 @@ end
 --- are enough: one without any would be read as a reply the machine missed.
 local function run_places(words, machine, span, cuts)
   local first, finish = span[1], span[2]
+  spend(finish - first + #cuts + #words)
   local slice = {}
   for index = first + 1, finish do
     slice[#slice + 1] = machine[index]
@@ -1424,6 +1447,7 @@ local function old_layout(rules, inserts, machine_text, where)
     local corrected = machine_text
     for _, rule in ipairs(rules) do
       for _, change in ipairs(rule.replace) do
+        spend(math.floor(#corrected / 8) + 1)
         local out, from = {}, 1
         while change.old ~= "" do
           local at = corrected:find(change.old, from, true)
@@ -1439,6 +1463,7 @@ local function old_layout(rules, inserts, machine_text, where)
       end
     end
     tokens = py_split(corrected)
+    spend(#tokens)
     local sentences = group_sentences(tokens)
     local ends, total = {}, 0
     for index, sentence in ipairs(sentences) do
@@ -1450,6 +1475,7 @@ local function old_layout(rules, inserts, machine_text, where)
         if entry.note then
           local wanted = py_split(entry.text)
           local found = {}
+          spend(#tokens + #sentences)
           for index, sentence in ipairs(sentences) do
             if table.concat(sentence, " ") == table.concat(wanted, " ") and #sentence == #wanted then
               found[#found + 1] = ends[index]
@@ -1512,6 +1538,7 @@ local function place_notes(tokens, items, rows, word_offset)
       end
     end
   end
+  spend(#words + #tokens)
   local unchanged = #tokens == #words
   if unchanged then
     for index, word in ipairs(tokens) do
@@ -1528,6 +1555,7 @@ local function place_notes(tokens, items, rows, word_offset)
   end
   local led = cut_positions(tokens, words, cuts)
 
+  local machine_of = {}
   local function places(item, target)
     local wanted = {}
     for index = item.at[1] + 1, item.at[2] do
@@ -1538,7 +1566,12 @@ local function place_notes(tokens, items, rows, word_offset)
     for _, unit in ipairs(units) do
       local row, said = unit.row, unit.said
       local row_start = word_offset[row.seg]
-      local machine = py_split(row.base)
+      local machine = machine_of[row]
+      if not machine then
+        machine = py_split(row.base)
+        machine_of[row] = machine
+      end
+      spend(#said - #wanted + 2)
       for a = 0, #said - #wanted do
         local b = a + #wanted
         local place = { unit.start + a, unit.start + b }
@@ -1612,6 +1645,7 @@ local function place_notes(tokens, items, rows, word_offset)
     -- Of equal replies at one place, some are gone: nobody can tell which.
     local equal = 0
     if missed then
+      spend(#items)
       for _, other in ipairs(items) do
         if other.span[1] == item.span[1] and other.span[2] == item.span[2] then
           local same = {}
@@ -1676,14 +1710,9 @@ local function merge_groups(speech, rules)
   local merged = {}
   for key, rule in pairs(rules) do
     if rule.merge then
-      local only, count = nil, 0
-      for _, seg in ipairs(speech) do
-        if start_matches(seg, key) then
-          only, count = seg, count + 1
-        end
-      end
-      if count == 1 then
-        merged[only] = true
+      local named = segments_named(speech, key)
+      if #named == 1 then
+        merged[named[1]] = true
       end
     end
   end
@@ -1731,8 +1760,7 @@ end
 --- no place. `rules` are the existing file's normalised rules by key. Segments that belong
 --- together in the existing file or in the new one are handled in one go, so two notes never take
 --- the same place.
-local function carry_placed_notes(corrections, rules, speech, rows, word_offset)
-  local old_groups = merge_groups(speech, rules)
+local function carry_placed_notes(corrections, rules, speech, rows, word_offset, old_groups)
   local row_of = {}
   for _, row in ipairs(rows) do
     for _, member in ipairs(row.group) do
@@ -1752,42 +1780,51 @@ local function carry_placed_notes(corrections, rules, speech, rows, word_offset)
   local keys = sorted_keys(rules)
   local inserts = existing_inserts(corrections)
   local dropped = {}
-  local homeless = {}
-  for _, entry in ipairs(inserts) do
-    if entry.note then
-      homeless[#homeless + 1] = entry
+  -- Which keys and which untimed replies name each segment: found once from the index of the
+  -- keys, not by going through every key and reply for every segment.
+  local keys_of, inserts_of = {}, {}
+  for _, key in ipairs(keys) do
+    for _, seg in ipairs(segments_named(speech, key)) do
+      keys_of[seg] = keys_of[seg] or {}
+      table.insert(keys_of[seg], key)
     end
   end
+  for index, entry in ipairs(inserts) do
+    for _, seg in ipairs(segments_named(speech, entry.after)) do
+      inserts_of[seg] = inserts_of[seg] or {}
+      table.insert(inserts_of[seg], index)
+    end
+  end
+  local claimed = {}
   for _, section in ipairs(sections) do
     local tokens, items = {}, {}
     for _, seg in ipairs(section) do
       local group = old_groups[seg]
       if group[1] == seg then
-        local function names(key)
-          for _, member in ipairs(group) do
-            if start_matches(member, key) then
-              return true
+        local own, named = {}, {}
+        local named_keys, own_index, seen_key, seen_insert = {}, {}, {}, {}
+        for _, member in ipairs(group) do
+          for _, key in ipairs(keys_of[member] or {}) do
+            if not seen_key[key] then
+              seen_key[key] = true
+              named_keys[#named_keys + 1] = key
             end
           end
-          return false
-        end
-        local own = {}
-        for _, entry in ipairs(inserts) do
-          if names(entry.after) then
-            own[#own + 1] = entry
-            for index, other in ipairs(homeless) do
-              if other == entry then
-                table.remove(homeless, index)
-                break
-              end
+          for _, index in ipairs(inserts_of[member] or {}) do
+            if not seen_insert[index] then
+              seen_insert[index] = true
+              own_index[#own_index + 1] = index
             end
           end
         end
-        local named = {}
-        for _, key in ipairs(keys) do
-          if names(key) then
-            named[#named + 1] = rules[key]
-          end
+        table.sort(named_keys)
+        table.sort(own_index)
+        for _, key in ipairs(named_keys) do
+          named[#named + 1] = rules[key]
+        end
+        for _, index in ipairs(own_index) do
+          own[#own + 1] = inserts[index]
+          claimed[inserts[index]] = true
         end
         local words, found, lost = old_layout(named, own, joined_text(group), seg.time)
         for _, entry in ipairs(lost) do
@@ -1822,8 +1859,10 @@ local function carry_placed_notes(corrections, rules, speech, rows, word_offset)
       end
     end
   end
-  for _, entry in ipairs(homeless) do
-    dropped[#dropped + 1] = { kind = "reply", where = entry.after, text = entry.text, note = entry.note }
+  for _, entry in ipairs(inserts) do
+    if entry.note and not claimed[entry] then
+      dropped[#dropped + 1] = { kind = "reply", where = entry.after, text = entry.text, note = entry.note }
+    end
   end
   return dropped
 end
@@ -1864,9 +1903,13 @@ end
 
 --- What a matched line needs before it is judged: the machine segments it covers, the speaker runs
 --- of the file (cut into the runs that have machine words and the replies after them, _align_runs),
---- the text, and `size`, the units of the alignment table (the machine's words times the words of
---- the file's row, one a cell). A row with one run and one segment needs no table: its size is 0.
---- Counts nothing against the limit, so that every row can be sized before the first is judged.
+--- the text, and two sizes in units. `cells` is the alignment table (the machine's words times the
+--- words of the file's row, one a cell), which is built only for a row with more than one run;
+--- it is charged when the row starts. `size` is what the rows are put in order by: the cells of
+--- the table, and for a row of one run that has merged segments the same product, which is the
+--- one pass of the word diff (the diff is charged by its steps as it goes, not up front); a row
+--- of one segment and one run needs neither and is 0. Counts nothing against the limit, so that
+--- every row can be sized before the first is judged.
 local function plan_row(proof, seg, merged)
   local speaker = proof.parts[1].speaker ~= "" and proof.parts[1].speaker or seg.speaker
   local group = { seg }
@@ -1882,6 +1925,7 @@ local function plan_row(proof, seg, merged)
   end
   local size = (#all_runs > 1 or #group > 1) and base_words * row_words or 0
   return {
+    cells = #all_runs > 1 and size or 0,
     proof = proof,
     seg = seg,
     group = group,
@@ -1896,16 +1940,20 @@ end
 --- machine's, then, for merged segments, the word diff that says which of them keep none of their
 --- words. Returns the row and the time columns of the merged segments that keep none, or nil when
 --- the row is too much work to judge in time (see work_limit): nothing of it is kept then.
---- The table is charged when the row starts, so it is not charged again by the alignment; the word
---- diff is charged by its steps (matching_blocks), since what it does depends on the words.
+--- The table is charged by its cells when the row starts, and only when it is built (more than one
+--- run), so a row of one run that has merged segments pays for its diff steps and nothing else;
+--- the diff is charged by its steps (matching_blocks), since what it does depends on the words.
 local function prepare_row(plan)
   local proof, seg, group = plan.proof, plan.seg, plan.group
   local base, all_runs, base_words = plan.base, plan.all_runs, plan.base_words
   local ranges, heard = {}, #all_runs
-  if plan.size > 0 and plan.size > work_left then
+  if plan.size > 0 and work_left < 0 then
     return nil
   end
-  work_left = work_left - plan.size
+  if plan.cells > work_left then
+    return nil
+  end
+  work_left = work_left - plan.cells
   if base_words > 0 then
     local ok, aligned = pcall(align_ranges, base, all_runs)
     if not ok then
@@ -1978,13 +2026,14 @@ function M.save_problems(lines, ctx)
   for key in pairs(key_cache) do
     key_cache[key] = nil
   end
+  name_index = {}
   for _, cache in ipairs({ bare_cache, char_info_cache, change_cost_cache }) do
     for key in pairs(cache) do
       cache[key] = nil
     end
   end
   work_left = M.work_limit
-  M.last_run = { rows = 0, skipped = 0, work = 0 }
+  M.last_run = { rows = 0, skipped = 0, work = 0, notes_left_out = false }
   local machine = ctx.segments
   local corrections = type(ctx.corrections) == "table" and ctx.corrections or nil
   local found = {}
@@ -2062,33 +2111,25 @@ function M.save_problems(lines, ctx)
       local rule = segment_rules[key]
       local count, speech = 0, 0
       local no_start = false
-      for _, seg in ipairs(machine) do
-        if start_matches(seg, key) then
-          count = count + 1
-          if seg.start ~= nil then
-            speech = speech + 1
-          else
-            no_start = true
-          end
+      local named_by_key = segments_named(machine, key)
+      for _, seg in ipairs(named_by_key) do
+        count = count + 1
+        if seg.start ~= nil then
+          speech = speech + 1
+        else
+          no_start = true
         end
       end
       if count > 1 then
         -- hljod only says "ange MM:SS.s"; that helps only when the decimal keys differ.
         local decimal_keys, distinct = {}, true
-        for _, seg in ipairs(machine) do
-          if start_matches(seg, key) then
-            local decimal = seg.start ~= nil and decimal_key(seg) or nil
-            local named = 0
-            for _, other in ipairs(machine) do
-              if decimal and start_matches(other, decimal) then
-                named = named + 1
-              end
-            end
-            if named == 1 then
-              decimal_keys[#decimal_keys + 1] = decimal
-            else
-              distinct = false
-            end
+        for _, seg in ipairs(named_by_key) do
+          local decimal = seg.start ~= nil and decimal_key(seg) or nil
+          local named = decimal and #segments_named(machine, decimal) or 0
+          if named == 1 then
+            decimal_keys[#decimal_keys + 1] = decimal
+          else
+            distinct = false
           end
         end
         found[#found + 1] = {
@@ -2174,29 +2215,53 @@ function M.save_problems(lines, ctx)
       for _, key in ipairs(keys) do
         rules[key] = normal_rule(segment_rules[key])
       end
-      local groups = merge_groups(speech, rules)
-      local stale = {}
-      for _, key in ipairs(keys) do
-        local rule = rules[key]
-        local member
+      -- The counted work goes on here too (the diffs and scans that place the notes), and when
+      -- it is spent the stage says nothing, as when a row is left out: what it had put on the
+      -- rows is taken off again, so that no half of it is read as a warning.
+      local ok, stale, carried = pcall(function()
+        local groups = merge_groups(speech, rules)
+        local stale_keys = {}
+        local in_rows = {}
         for _, row in ipairs(rows) do
           for _, other in ipairs(row.group) do
-            if not member and start_matches(other, key) then
+            in_rows[other] = true
+          end
+        end
+        for _, key in ipairs(keys) do
+          local rule = rules[key]
+          local member
+          for _, other in ipairs(segments_named(pending, key)) do
+            if in_rows[other] then
               member = other
+              break
+            end
+          end
+          if member and #rule.parts > 0 and groups[member] then
+            local words = py_split(joined_text(groups[member]))
+            spend(#words + #rule.parts)
+            if #stale_parts(rule.parts, words) > 0 then
+              stale_keys[#stale_keys + 1] = key
             end
           end
         end
-        if member and #rule.parts > 0 and groups[member] then
-          local words = py_split(joined_text(groups[member]))
-          if #stale_parts(rule.parts, words) > 0 then
-            stale[#stale + 1] = key
-          end
+        if #stale_keys > 0 then
+          return stale_keys, {}
         end
-      end
-      if #stale > 0 then
+        return stale_keys, carry_placed_notes(corrections, rules, speech, rows, word_offset, groups)
+      end)
+      if not ok then
+        if stale ~= OVER_LIMIT then
+          error(stale, 0)
+        end
+        for _, row in ipairs(rows) do
+          row.noted, row.reply_notes = {}, {}
+        end
+        judged_all = false
+        M.last_run.notes_left_out = true
+      elseif #stale > 0 then
         found[#found + 1] = { rule = "corrections_stale_parts", keys = stale }
       else
-        dropped = carry_placed_notes(corrections, rules, speech, rows, word_offset)
+        dropped = carried
       end
     end
 
