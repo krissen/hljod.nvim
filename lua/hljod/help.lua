@@ -87,9 +87,6 @@ local TEXT = {
   speaker_interject = "reply of the other speaker at the cursor word",
   speaker_split = "split the line here, the rest is the other speaker's",
   speaker_switch = "change the speaker of this line",
-  annotate_edit = "edit the annotation on this line",
-  annotate_delete = "delete the annotation on this line",
-  annotate_display = "annotation signs on/off",
 }
 
 local function text_of(action)
