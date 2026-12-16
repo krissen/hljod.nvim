@@ -1,6 +1,7 @@
 -- Floating key help (:HljodHelp and <prefix>.).
 local config = require("hljod.config")
 local keys = require("hljod.keys")
+local marks = require("hljod.marks")
 
 local M = {}
 
@@ -50,6 +51,12 @@ function M.lines()
     if type(lhs) == "string" then
       lines[#lines + 1] = string.format("  %-18s %s", lhs, keys.describe(action))
     end
+  end
+  local mark_lines = marks.help_lines()
+  if #mark_lines > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Marks around a word, with nvim-surround (normal mode; yss, visual S, ds and cs work too):"
+    vim.list_extend(lines, mark_lines)
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "A SPEAKER_xx: line inside a segment marks a speaker change; a plain line continues the segment."

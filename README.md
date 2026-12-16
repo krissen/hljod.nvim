@@ -163,6 +163,16 @@ A label that is left on the new line and that the reader does not know (a name t
 
 `snippet_engine` chooses the engine: `"builtin"` (the default) is Neovim's `vim.snippet`, `"luasnip"` is LuaSnip. LuaSnip is never loaded unless chosen; chosen but not installed, it gives one notice and the built-in engine is used. `<Tab>` is Neovim's own snippet jump with the built-in engine. A completion plugin that maps `<Tab>` keeps working: blink.cmp with `snippets = { preset = "luasnip" }` and `<Tab>` as `{ "snippet_forward", "fallback" }` jumps with both engines.
 
+## Marks around a word
+
+Raised and lowered voice are marked with arrows around a word, `↑så↑` and `↓så↓`, and the save check reads them as the word itself. Arrows are hard to type on a Swedish keyboard, so in a proofreading buffer they are surrounds of [nvim-surround](https://github.com/kylechui/nvim-surround): `ysiwu` puts `↑` around the word under the cursor and `ysiwn` puts `↓`, `yssu` takes the whole line, `S` in visual mode takes the selection, `dsu` takes the arrows away and `csun` changes `↑` to `↓`, all with dot repeat and as one undo step, also around å, ä and ö.
+
+Without nvim-surround nothing is registered, and hljod has no operator of its own for the marks. Only proofreading buffers get them, and a surround of your own on `u` or `n`, in your setup or for the buffer, is kept: the marks of hljod never replace it. nvim-surround may be loaded after the file is opened (a plugin manager that loads it on its keys): the buffer is then set up when it has loaded, without hljod loading it and without a timer; with lazy.nvim that is after its configuration has run, with a manager that sources the plugin file first, one tick later so that a `setup()` that follows is in the buffer too. A `setup()` that is called much later than that is not seen by a buffer that was set up before it (nvim-surround copies the global options into the buffer when `buffer_setup` is called); open the file again.
+
+The marks are the setting `marks`, a table of one-character keys, each `{ before = "↑", after = "↑", desc = "raised voice" }` or `false`. Only `u` and `n` are there by default; add a key, change a pair (the parts you leave out keep their value) or set a key to `false` to leave it out. The key help (`<localleader>.`) lists them.
+
+The keys do not look at where the cursor is: `ysiwu` in the timestamp or the speaker label puts the arrows into it, as `ysiw` would put anything. The save check finds most of it (an arrow in the label is an unknown or a damaged label, an arrow around the timestamp is a timestamp in the middle of the line), but not the digits of a timestamp, as a line that has lost its timestamp and keeps its words is accepted, as hljod accepts it.
+
 ## Keys
 
 A common prefix, `<localleader>` by default, followed by a short suffix. `<localleader>` is the default because it is Vim's prefix for buffer-local mappings and therefore stays free from global `<leader>` mappings (for example gitsigns `<leader>h...`). The chords work in normal mode (press Esc first); play from line, loop on/off and the three annotation capture keys also work in visual mode, where they act on the selected lines. The prefix is configurable via `keys_prefix` (for example `§` on a Swedish keyboard).
@@ -236,6 +246,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
 | `keys_prefix` | `"<localleader>"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
+| `marks` | `u` = `↑`, `n` = `↓` | the marks around a word as surrounds of nvim-surround: a table of keys, each `{ before, after, desc }` or `false` (see [Marks around a word](#marks-around-a-word)) |
 | `snippet_engine` | `"builtin"` | engine for the speaker-line snippets: `"builtin"` (Neovim's `vim.snippet`) or `"luasnip"` (see [Speaker lines](#speaker-lines)) |
 | `keys_modes` | `{ "n" }` | modes the keys apply in (play from line and loop are always also mapped in visual mode) |
 | `mpv_args_extra` | `{}` | extra arguments passed to mpv |
