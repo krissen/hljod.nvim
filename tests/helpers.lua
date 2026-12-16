@@ -194,23 +194,35 @@ function M.seek_confirmed(player, session, time, what)
     vim.wait(1000, function()
       return called
     end, 25)
-    local got = false
+    -- mpv answers time-pos with the old position until the seek has finished, and a seek sent
+    -- again meanwhile restarts it: under load, re-sending every few milliseconds meant no seek
+    -- ever finished. The position is therefore read again, without a new seek, for up to two
+    -- seconds before the seek is sent anew.
     local pos_err, pos = nil, nil
-    local ok_get = pcall(player.get_property, session, "time-pos", function(e, d)
-      got = true
-      pos_err, pos = e, d
-    end)
-    if ok_get then
-      vim.wait(1000, function()
-        return got
-      end, 25)
-    end
-    if got and pos_err == nil then
-      last_pos = pos
-      if M.near(pos, time, 0.05) then
-        session.last_time_pos = pos
-        return true
+    local deadline = vim.uv.hrtime() + 2e9
+    while true do
+      local got = false
+      pos_err, pos = nil, nil
+      local ok_get = pcall(player.get_property, session, "time-pos", function(e, d)
+        got = true
+        pos_err, pos = e, d
+      end)
+      if ok_get then
+        vim.wait(1000, function()
+          return got
+        end, 25)
       end
+      if got and pos_err == nil then
+        last_pos = pos
+        if M.near(pos, time, 0.05) then
+          session.last_time_pos = pos
+          return true
+        end
+      end
+      if not (ok_get and got) or pos_err ~= nil or vim.uv.hrtime() > deadline then
+        break
+      end
+      vim.wait(50)
     end
     last_err = seek_err or pos_err or last_err
   end
