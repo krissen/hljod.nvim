@@ -1207,11 +1207,12 @@ function M.interject(bufnr)
   return cut_and_run(bufnr, M.plan_interject)
 end
 
--- The run of presses on one line: bufnr -> { lnum, lines, known, snapshot }. `lines` are the
--- lines before the first press, `known` the speakers chosen from, `snapshot` the lines the last
--- press left. Another press on the same line while the buffer is still exactly the snapshot
--- belongs to the run, and is judged against its lines; any other edit (an undo too) ends it. A
--- write is no edit, and neither is an autosave, since they leave the text as it is.
+-- The run of presses on one line: bufnr -> { lnum, lines, known, states }. `lines` are the
+-- lines before the first press, `known` the speakers chosen from, `states` every text the run
+-- has left the buffer in (the lines before the first press, and after each press, the last 32).
+-- Another press on the same line while the buffer is exactly one of them belongs to the run,
+-- and is judged against its lines, so an undo or a redo inside the run does not end it; any other
+-- edit does. A write is no edit, and neither is an autosave, since they leave the text as it is.
 local switched = {}
 
 --- Change the speaker of the cursor line to the next one the reader knows, the label only. It
@@ -1224,7 +1225,19 @@ function M.switch(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local lnum = vim.api.nvim_win_get_cursor(0)[1]
   local series = switched[bufnr]
-  if not (series and series.lnum == lnum and vim.deep_equal(series.snapshot, lines)) then
+  -- A run goes on from any state it has been in: the lines before the first press, and those after
+  -- each press, so an undo or a redo inside the run does not start a new one (and a guess would
+  -- be taken for a fact).
+  local matches = false
+  if series and series.lnum == lnum then
+    for _, state in ipairs(series.states) do
+      if vim.deep_equal(state, lines) then
+        matches = true
+        break
+      end
+    end
+  end
+  if not matches then
     series = nil
   end
   local plan = M.plan_switch(lines, lnum, context(bufnr), series)
@@ -1243,7 +1256,12 @@ function M.switch(bufnr)
     plan.to,
     { plan.label .. (plan.from == plan.to and ": " or "") }
   )
-  switched[bufnr] = { lnum = plan.lnum, lines = plan.base_lines, known = plan.known, snapshot = plan.finished }
+  local states = series and series.states or { plan.base_lines }
+  if #states >= 32 then
+    table.remove(states, 2)
+  end
+  states[#states + 1] = plan.finished
+  switched[bufnr] = { lnum = plan.lnum, lines = plan.base_lines, known = plan.known, states = states }
   for _, index in ipairs(stretch_starts(plan.guessed)) do
     notify(
       string.format(

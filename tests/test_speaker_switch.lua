@@ -459,6 +459,51 @@ T["UNKNOWN is never taken"] = function()
   eq(lines_of(child)[2], "[00:10.00] SPEAKER_00: Ja.")
 end
 
+-- An undo or a redo inside a run does not end it: a guess stays a guess, wherever in a run of three
+-- presses the undo and the redo land.
+
+T["undo and redo at each place in a run of three: a guess is never written"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_02: Hej.",
+    "[00:05.00] SPEAKER_00: Tack.",
+    "[00:10.00] Ja.",
+    "och mer.",
+    "[00:20.00] SPEAKER_01: Nej.",
+  }
+  -- The speaker of line 3 after press 1, 2, 3 and 4 from the lines before the first one.
+  local chain = { "SPEAKER_01", "SPEAKER_02", "SPEAKER_00", "SPEAKER_01" }
+  for undone = 0, 3 do
+    for redone = 0, undone do
+      local child = open_child(make_clip(lines))
+      put_cursor(child, 3, 0)
+      for _ = 1, 3 do
+        child.type_keys(",p")
+      end
+      for _ = 1, undone do
+        child.type_keys("u")
+      end
+      for _ = 1, redone do
+        child.type_keys("<C-r>")
+      end
+      local state = 3 - undone + redone
+      local where = string.format("%d undone, %d redone", undone, redone)
+      eq(lines_of(child)[4], "och mer.", { fail_reason = where .. " before the press" })
+      put_cursor(child, 3, 0)
+      child.lua("_G.notes = {}")
+      child.type_keys(",p")
+      local now = lines_of(child)
+      eq(now[4], "och mer.", { fail_reason = where .. ": line 4 was written: " .. now[4] })
+      eq(now[3]:match("SPEAKER_%d+"), chain[state + 1], { fail_reason = where })
+      local got = table.concat(notes(child), "\n")
+      eq(
+        contains(got, "line 4 has no speaker label"),
+        chain[state + 1] ~= "SPEAKER_00",
+        { fail_reason = where .. ": " .. got }
+      )
+    end
+  end
+end
+
 -- UNKNOWN is the transcript's name for a voice it could not place: the plain line below it is the
 -- same unplaced voice, so it follows the new speaker, with a notice naming it, and the switch is
 -- not refused. When UNKNOWN has another timestamped line the plain line gets its own label.
