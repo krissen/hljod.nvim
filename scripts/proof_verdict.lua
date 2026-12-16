@@ -9,11 +9,9 @@
 -- With "reading" after the path the output is how the reader takes the lines instead
 -- (parser.parse_lines with the clip's labels, what the winbar, the revised subtitle, the follow
 -- code and the speaker keys go by): name -> list of { line number, speaker, text }.
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(here, ":p:h:h")
-package.path = root .. "/lua/?.lua;" .. package.path
-local parser = require("hljod.parser")
-local proof_rules = require("hljod.proof_rules")
+local harness = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/harness.lua")
+local parser = harness.load("parser")
+local proof_rules = harness.load("proof_rules")
 
 local function read_json(path)
   if not path then
@@ -39,6 +37,13 @@ if type(manifest) ~= "table" then
   vim.api.nvim_err_writeln("cannot read manifest " .. manifest_path)
   os.exit(2)
 end
+local reading = arg[2] == "reading"
+if reading then
+  -- A checkout without it has a reader that does not know the clip's labels.
+  harness.required("proof_rules", "known_labels")
+else
+  harness.required("proof_rules", "save_problems")
+end
 local out = {}
 for _, case in ipairs(manifest) do
   local lines = {}
@@ -57,7 +62,7 @@ for _, case in ipairs(manifest) do
     corrections = read_json(case.corrections),
     include_reported = true,
   }
-  if arg[2] == "reading" then
+  if reading then
     local parts = {}
     for _, segment in ipairs(parser.parse_lines(lines, proof_rules.known_labels(ctx.segments, ctx.corrections))) do
       for _, part in ipairs(segment.parts) do

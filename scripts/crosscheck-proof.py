@@ -38,8 +38,9 @@ Usage:
       through _align_runs and _deleted_members and proof_rules.row_reading
   --fuzz N --baseline DIR2 also compares with the hljod.nvim checkout in DIR2 and lists
       every file without marks (--without pauses or brackets: without those) that the two judge differently
-  --checkout DIR2 judges the hljod.nvim checkout in DIR2 instead of this one, with the built-in
-      cases or --fuzz of this script (what does a new case find in an older version?)
+  --checkout DIR2 judges the Lua of the hljod.nvim checkout in DIR2 instead of this one, in every
+      mode, with the cases and the harness scripts of this one (what does a new case find in an
+      older version?). What DIR2 is too old to be asked is printed as SKIPPED and not compared
 
 DIR is a hljod checkout, krissen/hljod@50379e9 or later (it holds transcript2pandoc.py;
 reading it is enough, nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
@@ -51,6 +52,7 @@ import argparse
 import collections
 import itertools
 import json
+import os
 import random
 import re
 import subprocess
@@ -193,33 +195,51 @@ def agreement(hljod, plugin):
     return why
 
 
-def nvim_verdicts(manifest, root, *what):
-    """hljod.nvim's save problems per case name, via nvim --headless; `root` is the checkout. With
-    "reading" as `what`: the parts the reader makes of the lines (see proof_verdict.lua)."""
+def run_lua(script, checkout, *args, timeout=120):
+    """(stdout, what the checkout lacks) of this checkout's `script`, run with the Lua modules of
+    `checkout` (see scripts/harness.lua). stdout is None when that Lua is too old for the script."""
+    run = subprocess.run(
+        ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / script), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env={**os.environ, "HLJOD_CHECKOUT": str(Path(checkout).resolve())},
+    )
+    lacks = re.findall(r"^lacks: (\S+)", run.stderr, re.M)
+    if run.returncode == 3 and lacks:
+        return None, lacks
+    if run.returncode != 0:
+        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+    return run.stdout, lacks
+
+
+def skipped(what, checkout, lacks):
+    print(f"SKIPPED      {what}: {checkout} has no {', '.join(lacks)}")
+
+
+def nvim_verdicts(manifest, checkout):
+    """The save problems per case name, of the hljod.nvim in `checkout`."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "manifest.json"
         path.write_text(json.dumps(manifest))
-        script = Path(root) / "scripts" / "proof_verdict.lua"
-        run = subprocess.run(
-            [
-                "nvim",
-                "--headless",
-                "--noplugin",
-                "-u",
-                "NONE",
-                "-l",
-                str(script),
-                str(path),
-                *what,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    return json.loads(run.stdout)
+        out, lacks = run_lua("proof_verdict.lua", checkout, path)
+    if out is None:
+        sys.exit(f"nothing to compare: {checkout} has no {', '.join(lacks)}")
+    return json.loads(out)
+
+
+def nvim_readings(manifest, checkout):
+    """The parts the reader in `checkout` makes of the lines, per case name (see proof_verdict.lua),
+    or None, which is said, when it is too old to be asked."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        out, lacks = run_lua("proof_verdict.lua", checkout, path, "reading")
+    if out is None:
+        skipped("how the lines are read", checkout, lacks)
+        return None
+    return json.loads(out)
 
 
 def misread(t2p, json_path, proof_text, corrections, parts):
@@ -249,16 +269,8 @@ def plugin_proof_lines(datas):
             manifest.append({"name": str(number), "json": str(path)})
         path = Path(tmp) / "manifest.json"
         path.write_text(json.dumps(manifest))
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "proof_lines.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    out = json.loads(run.stdout)
+        # Always this checkout's: what --checkout judges must not depend on what it writes.
+        out = json.loads(run_lua("proof_lines.lua", ROOT, path)[0])
     return [out[str(number)] for number in range(len(datas))]
 
 
@@ -2958,7 +2970,7 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without=
             entry["corrections"] = str(corrections_path)
         manifest.append(entry)
     verdicts = nvim_verdicts(manifest, checkout)
-    readings = nvim_verdicts(manifest, checkout, "reading")
+    readings = nvim_readings(manifest, checkout)
     if baseline:
         report_baseline(t2p, cases, verdicts, nvim_verdicts(manifest, baseline), without)
     stats = {"accepted": 0, "refused": 0, "unchecked": 0, "disagree": 0}
@@ -2971,7 +2983,7 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without=
             hljod, message, inserts = [("crash", None)], repr(exc), 0
         plugin = verdicts[name]
         why = ["hljod crashed"] if hljod == [("crash", None)] else agreement(hljod, plugin)
-        if not why and (reading := misread(t2p, paths[name], texts[name], corrections, readings[name])):
+        if not why and readings and (reading := misread(t2p, paths[name], texts[name], corrections, readings[name])):
             why = [f"hljod reads the part {reading[0]}, hljod.nvim {reading[1]}"]
         if any(re.match(r"\[\d", line) and t2p._starts_with_comment(line) for line in lines):
             reached["files with a line that begins with a comment and a digit"] += 1
@@ -3030,7 +3042,7 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without=
     return stats["disagree"] == 0
 
 
-def check_chars():
+def check_chars(checkout):
     """Compare _bare_words of hljod with proof_rules.bare_words for every code point."""
     words = []
     for code in range(0x20, 0x110000):
@@ -3042,25 +3054,11 @@ def check_chars():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "words.txt"
         path.write_text("\n".join(words) + "\n", encoding="utf-8")
-        run = subprocess.run(
-            [
-                "nvim",
-                "--headless",
-                "--noplugin",
-                "-u",
-                "NONE",
-                "-l",
-                str(ROOT / "scripts" / "bare_words.lua"),
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    lua = [json.loads(line) for line in run.stdout.split("\n") if line]
+        out, lacks = run_lua("bare_words.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the words", checkout, lacks)
+        return True
+    lua = [json.loads(line) for line in out.split("\n") if line]
     # hljod's _bare_words, per word.
     def bare(word):
         return [re.sub(r"[^\w]+", "", w).casefold() or w for w in word.split()]
@@ -3115,6 +3113,14 @@ def hljod_row(t2p, group, runs, new_text):
     return {"ranges": [list(span) for span in ranges], "missing": gone}
 
 
+# What read_marks.lua leaves out when the checkout it runs has no such function.
+MARK_FIELDS = {
+    "parser.without_comment_colons": ["masked"],
+    "parser.damaged_timestamp": ["damaged"],
+    "proof_rules.row_reading": ["ranges", "missing"],
+}
+
+
 def check_marks(t2p, count, seed, checkout):
     """Compare hljod's read_marks and _unmarked_word with proof_rules', on `count` random texts of
     MARK_PIECES, half of them read against a machine text that shares pieces with them, and every
@@ -3147,17 +3153,15 @@ def check_marks(t2p, count, seed, checkout):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "cases.json"
         path.write_text(json.dumps(cases + rows), encoding="utf-8")
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(Path(checkout) / "scripts" / "read_marks.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+        out, lacks = run_lua("read_marks.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the marks", checkout, lacks)
+        return True
+    if lacks:
+        skipped("a part of the comparison", checkout, lacks)
+    absent = {field for name in lacks for field in MARK_FIELDS[name]}
     wrong, marked = [], 0
-    lines = [line for line in run.stdout.split("\n") if line]
+    lines = [line for line in out.split("\n") if line]
     for (text, keep), line in zip(cases, lines[:texts], strict=True):
         words, marks = t2p.read_marks(text, keep or "")
         marked += bool(marks)
@@ -3170,13 +3174,15 @@ def check_marks(t2p, count, seed, checkout):
         }
         # An empty Lua table is an object in JSON.
         got = {field: [] if value == {} else value for field, value in json.loads(line).items()}
-        want = {field: want[field] for field in got}  # (an older checkout gives fewer)
+        want = {field: value for field, value in want.items() if field not in absent}
         if want != got:
             wrong.append((text, keep, want, got))
     print(f"{len(cases)} texts ({marked} with marks), {len(wrong)} differ")
     for text, keep, want, got in wrong[:10]:
         print(f"  {text!r} (machine {keep!r})\n    hljod {want}\n    nvim  {got}")
     wrong_rows, gone, missed = [], 0, 0
+    if absent & {"ranges", "missing"}:
+        return not wrong
     for case, line in zip(rows, lines[texts:], strict=True):
         want = hljod_row(t2p, *case["row"])
         got = {field: value or [] for field, value in json.loads(line).items()}
@@ -3190,7 +3196,7 @@ def check_marks(t2p, count, seed, checkout):
     return not wrong and not wrong_rows
 
 
-def check_costs(t2p):
+def check_costs(t2p, checkout):
     """Compare hljod's _word_change_cost with proof_rules.word_change_cost (with the bounds that
     leave out most comparisons) and without them, on random pairs of words: short words of a
     small alphabet (alike by chance), words with a changed letter, an added or a dropped one,
@@ -3226,16 +3232,11 @@ def check_costs(t2p):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "pairs.txt"
         path.write_text("\n".join(f"{o}\t{n}" for o, n in pairs) + "\n", encoding="utf-8")
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "word_costs.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    got = [tuple(int(n) for n in line.split()) for line in run.stdout.split("\n") if line]
+        out, lacks = run_lua("word_costs.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the costs", checkout, lacks)
+        return True
+    got = [tuple(int(n) for n in line.split()) for line in out.split("\n") if line]
     wrong = []
     ranges = collections.Counter()
     for (old, new), (bounded, unbounded) in zip(pairs, got, strict=True):
@@ -3297,7 +3298,7 @@ def main():
         "--checkout",
         metavar="DIR",
         default=ROOT,
-        help="the hljod.nvim checkout to judge (default: this one): shows what the cases of this script, or --fuzz, find in an older version",
+        help="the hljod.nvim checkout to judge (default: this one): shows what this script finds in an older version",
     )
     parser.add_argument(
         "--fuzz-source",
@@ -3320,11 +3321,11 @@ def main():
         sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (it has no _starts_with_comment)")
 
     if args.chars:
-        sys.exit(0 if check_chars() else 1)
+        sys.exit(0 if check_chars(args.checkout) else 1)
     if args.marks:
         sys.exit(0 if check_marks(t2p, args.marks, args.seed, args.checkout) else 1)
     if args.costs:
-        sys.exit(0 if check_costs(t2p) else 1)
+        sys.exit(0 if check_costs(t2p, args.checkout) else 1)
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         if args.fuzz:
@@ -3371,11 +3372,11 @@ def main():
                 entry["corrections"] = str(corrections_path)
             manifest.append(entry)
         verdicts = nvim_verdicts(manifest, args.checkout)
-        readings = nvim_verdicts(manifest, args.checkout, "reading")
+        readings = nvim_readings(manifest, args.checkout)
         ok = True
         for name, text, json_path, corrections, expected in cases:
             hljod, message, inserts = hljod_verdict(t2p, json_path, text, corrections)
-            reading = misread(t2p, json_path, text, corrections, readings[name])
+            reading = readings and misread(t2p, json_path, text, corrections, readings[name])
             ok = report_case(name, expected, hljod, verdicts[name], message, inserts, reading) and ok
         if not args.proof:
             ok = report_speaker_lines(t2p) and ok
