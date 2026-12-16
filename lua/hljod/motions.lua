@@ -208,6 +208,38 @@ local function line_end(view, row)
   return row, char_start(view.lines[row], #view.lines[row] - 1)
 end
 
+--- The byte length of the character at byte column `col` of `line` (0 past the end).
+local function char_len(line, col)
+  local byte = line:byte(col + 1)
+  if not byte then
+    return 0
+  elseif byte >= 0xF0 then
+    return 4
+  elseif byte >= 0xE0 then
+    return 3
+  elseif byte >= 0xC0 then
+    return 2
+  end
+  return 1
+end
+
+--- Whether the end of a Visual area leaves out the character under the cursor ('selection').
+local function exclusive()
+  return vim.o.selection == "exclusive"
+end
+
+--- Whether the cursor may stand on the NUL after the last character of a line, where Vim's forward
+--- motions leave it when they run out of text (adjust_cursor): in Visual mode (unless 'selection' is
+--- "old"), with 'virtualedit' "onemore" or "all", and in Visual block mode with "block".
+local function nul_allowed(mode)
+  local ve = vim.api.nvim_get_option_value("virtualedit", { win = 0 })
+  local visual = mode:find("^[vV\22]") ~= nil
+  return (visual and vim.o.selection ~= "old")
+    or ve:find("onemore", 1, true) ~= nil
+    or ve:find("all", 1, true) ~= nil
+    or (mode:sub(1, 1) == "\22" and ve:find("block", 1, true) ~= nil)
+end
+
 local WORD_KEYS = {
   w = { kind = "starts", back = false, big = false, inclusive = false, empty = true },
   W = { kind = "starts", back = false, big = true, inclusive = false, empty = true },
@@ -222,10 +254,12 @@ local WORD_KEYS = {
 --- The stops, count times, from the cursor. A count stops where the buffer does: at the last
 --- character of the last line going forward, at the first character of the text of the first line
 --- going back. Returns row, col, whether any step left the line the cursor started on (or hit the
---- end of the buffer), and whether a step was taken at all.
+--- end of the buffer), whether a step was taken at all, and the number of the first step that ran
+--- out of text going forward, if any (where Vim leaves the cursor on the NUL after the last
+--- character, see `nul_allowed`).
 local function walk(view, spec, list_of, row, col, count, here)
   local start_row = row
-  local left, moved = false, false
+  local left, moved, ran = false, false, nil
   for step = 1, count do
     local r, c
     if spec.back then
@@ -241,6 +275,7 @@ local function walk(view, spec, list_of, row, col, count, here)
         end
       else
         left = true
+        ran = ran or step
         r, c = line_end(view, #view.lines)
         if r == row and c <= col then
           r = nil
@@ -254,13 +289,31 @@ local function walk(view, spec, list_of, row, col, count, here)
     row, col = r, c
     left = left or row ~= start_row
   end
-  return row, col, left, moved
+  return row, col, left, moved, ran
+end
+
+--- The plan of a key that is not under an operator: go to the stop, or fail. A forward walk that ran
+--- out of text goes on to the NUL after the last character where Vim's cursor would stand there; when
+--- it did not move at all that is still a failing key (it ends a macro) that has moved the cursor.
+local function plan_move(view, mode, r, c, moved, ran, extra)
+  if ran and nul_allowed(mode) then
+    local last = #view.lines
+    local nul = #view.lines[last]
+    local here = vim.api.nvim_win_get_cursor(0)
+    if not (here[1] == last and here[2] >= nul) then
+      return vim.tbl_extend("force", { kind = "go", row = last, col = nul, inclusive = false, fail = not moved }, extra)
+    end
+  end
+  if not moved then
+    return { kind = "cancel" }
+  end
+  return vim.tbl_extend("force", { kind = "go", row = r, col = c, inclusive = false }, extra)
 end
 
 --- What an operator does with the walk: it never goes past the end of the line it starts on, and
 --- never back past the first character of its text; from there backwards it takes nothing. Returns
 --- a plan.
-local function operator_plan(view, spec, mode, origin, first, row, col, left, moved, inclusive)
+local function operator_plan(view, spec, mode, origin, first, row, col, left, moved, inclusive, ran)
   if spec.back then
     if origin[2] <= first then
       return { kind = "cancel" }
@@ -279,6 +332,11 @@ local function operator_plan(view, spec, mode, origin, first, row, col, left, mo
   -- inclusive by nature stops a character short to come out exclusive, as Vim's `dve` does. A
   -- backward one cannot be made exclusive this way and stays inclusive.
   if mode:sub(3, 3) == "v" and inclusive and not spec.back then
+    if ran and origin[1] == #view.lines and nul_allowed(mode) then
+      -- 'virtualedit' lets the motion end on the NUL after the last character, and the forced
+      -- motion takes that position too: the whole rest of the line, also from its last character
+      return { kind = "go", row = row, col = col, inclusive = false }
+    end
     local line = view.lines[row]
     local before = col > 0 and char_start(line, col - 1) or col
     if row == origin[1] and col <= origin[2] then
@@ -307,8 +365,13 @@ local function plan_word(key)
     return { kind = "cancel" }
   end
   local spec = WORD_KEYS[key]
+  if operator and not spec.back and col > 0 and col >= #view.lines[row] then
+    -- on the NUL after the last character ('virtualedit'): nothing lies ahead on the line
+    return { kind = "go", row = row, col = col, inclusive = false }
+  end
   local kind, inclusive, here = spec.kind, spec.inclusive, false
-  if operator and vim.v.operator == "c" and (key == "w" or key == "W") then
+  -- ('cpoptions' without "_": `cw` is `dw`, blanks after the word included)
+  if operator and vim.v.operator == "c" and (key == "w" or key == "W") and vim.o.cpoptions:find("_", 1, true) then
     -- :help cw: on a word, change up to its end, not the blanks after it.
     local line = view.lines[row]
     -- Vim asks whether the character is a space or a tab (a no-break space is not), and a
@@ -322,14 +385,12 @@ local function plan_word(key)
   local function list_of(lnum)
     return stops_of(view, lnum, spec.big)[kind]
   end
-  local r, c, left, moved = walk(view, spec, list_of, row, col, count, here)
+  local r, c, left, moved, ran = walk(view, spec, list_of, row, col, count, here)
   if operator then
-    return operator_plan(view, spec, mode, { row, col }, first, r, c, left, moved, inclusive)
+    return operator_plan(view, spec, mode, { row, col }, first, r, c, left, moved, inclusive, ran)
   end
-  if not moved then
-    return { kind = "cancel" }
-  end
-  return { kind = "go", row = r, col = c, inclusive = false }
+  -- in Visual mode with 'selection' exclusive, `e` and `E` go one character further (:help 'selection')
+  return plan_move(view, mode, r, c, moved, ran, { adjust = key == "e" or key == "E" })
 end
 
 --- The plan of `)` and `(`. The beginning of the text of a line is the beginning of a sentence, so
@@ -349,6 +410,9 @@ local function plan_sentence(key)
     return { kind = "cancel" } -- see plan_word
   end
   local spec = { back = key == "(", empty = true }
+  if operator and not spec.back and col > 0 and col >= #view.lines[row] then
+    return { kind = "go", row = row, col = col, inclusive = false } -- see plan_word
+  end
   local function list_of(lnum)
     local starts = {}
     for index, sentence in ipairs(sentences_of(view, lnum)) do
@@ -356,14 +420,25 @@ local function plan_sentence(key)
     end
     return starts
   end
-  local r, c, left, moved = walk(view, spec, list_of, row, col, count, false)
+  local r, c, left, moved, ran = walk(view, spec, list_of, row, col, count, false)
   if operator then
-    return operator_plan(view, spec, mode, { row, col }, first, r, c, left, moved, false)
+    return operator_plan(
+      view,
+      spec,
+      mode,
+      { row, col },
+      first,
+      r,
+      c,
+      left,
+      moved,
+      false,
+      ran ~= nil and ran >= count - 1
+    )
   end
-  if not moved then
-    return { kind = "cancel" }
-  end
-  return { kind = "go", row = r, col = c, inclusive = false, jump = true }
+  -- The NUL after the last sentence is a stop of `)` in Vim, and a count that ends there or one
+  -- step after it lands on it; a count that goes further fails and leaves the cursor where it was.
+  return plan_move(view, mode, r, c, moved, ran ~= nil and ran >= count - 1, { jump = true })
 end
 
 --- The pieces of line `lnum` from the first sentence to the last: sentences and the spaces
@@ -431,26 +506,52 @@ local function plan_object(around)
   if is_native(view, row, col) then
     return { kind = "native", key = (around and "a" or "i") .. "s", count = count }
   end
+  -- A cursor on the NUL after the last character ('virtualedit') is on the last character here. Vim's
+  -- own results there depend on the mode and on what comes before the line.
+  if col > 0 and col >= #view.lines[row] then
+    col = char_start(view.lines[row], #view.lines[row] - 1)
+  end
   local pieces = pieces_of(view, row)
+  local anchor = mode:find("^[vV\22]") and vim.fn.getpos("v") or nil
+  local growing = anchor and (anchor[2] ~= row or anchor[3] - 1 ~= col)
+  -- With 'selection' exclusive the character under the cursor is not in a Visual area that ends there,
+  -- so the area ends with the one before it.
+  local probe = col
+  local before_cursor = growing and exclusive() and (anchor[2] < row or anchor[3] - 1 < col) and col > 0
+  if before_cursor and around then
+    probe = char_start(view.lines[row], col - 1)
+  end
   local at = nil
   for index, piece in ipairs(pieces) do
-    if col >= piece.first and col <= piece.last then
+    if probe >= piece.first and probe <= piece.last then
       at = index
     end
   end
   if not at then
     return { kind = "cancel" }
   end
-  local anchor = mode:find("^[vV\22]") and vim.fn.getpos("v") or nil
-  if anchor and (anchor[2] ~= row or anchor[3] - 1 ~= col) then
-    if at >= #pieces then
+  if growing then
+    local from = at + 1
+    if before_cursor and not around and col < pieces[at].last then
+      -- Vim, with 'selection' exclusive, takes `is` from the character under the cursor as if the
+      -- area ended on it: what is left of the piece it stands in is the first thing taken
+      from = at
+    end
+    if from > #pieces then
       return { kind = "cancel" }
     end
-    local _, to = range_of(pieces, at + 1, count, around)
+    local _, to = range_of(pieces, from, count, around)
     return { kind = "grow", row = row, to = pieces[to].last }
   end
   local from, to = range_of(pieces, at, count, around)
   return { kind = "select", row = row, from = pieces[from].first, to = pieces[to].last }
+end
+
+--- The column just after the character at (`row`, `col`): where the end of a Visual area stands
+--- when 'selection' is exclusive and the character is the last one in it.
+local function past(row, col)
+  local line = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1] or ""
+  return col + char_len(line, col)
 end
 
 --- Carry out a plan of kind go, grow or select.
@@ -462,24 +563,53 @@ local function carry_out(plan)
     end
     vim.api.nvim_win_set_cursor(0, { plan.row, plan.from })
     vim.cmd("normal! v")
-    vim.api.nvim_win_set_cursor(0, { plan.row, plan.to })
+    vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, plan.to) or plan.to })
     return
   end
   if plan.kind == "grow" then
-    vim.api.nvim_win_set_cursor(0, { plan.row, plan.to })
+    vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, plan.to) or plan.to })
     return
   end
+  local anchor = nil
   if mode:sub(1, 2) == "no" then
     local force = mode:sub(3, 3)
     if plan.inclusive and force ~= "v" and force ~= "V" and force ~= "\22" then
+      local origin = vim.api.nvim_win_get_cursor(0)
       vim.cmd("normal! v")
+      if exclusive() then
+        -- the character under the end of the area is not in it, so the end goes one character
+        -- further: the cursor when the key moves forward, the place the key was typed when it
+        -- moves back
+        if plan.row > origin[1] or (plan.row == origin[1] and plan.col >= origin[2]) then
+          vim.api.nvim_win_set_cursor(0, { plan.row, past(plan.row, plan.col) })
+          return
+        end
+        vim.cmd("normal! o")
+        vim.api.nvim_win_set_cursor(0, { origin[1], past(origin[1], origin[2]) })
+        vim.cmd("normal! o")
+      end
     end
   elseif plan.jump then
     vim.cmd("normal! m'")
+  elseif mode:find("^[vV\22]") then
+    anchor = vim.fn.getpos("v")
   end
   vim.api.nvim_win_set_cursor(0, { plan.row, plan.col })
+  if
+    plan.adjust
+    and anchor
+    and exclusive()
+    and (anchor[2] < plan.row or (anchor[2] == plan.row and anchor[3] - 1 < plan.col))
+  then
+    -- :help 'selection': with exclusive `e` in Visual mode goes one character further, as the end of
+    -- the area is not in it
+    vim.api.nvim_win_set_cursor(0, { plan.row, past(plan.row, plan.col) })
+  end
   if mode == "n" and vim.o.foldopen:find("hor", 1, true) then
     vim.cmd("normal! zv")
+  end
+  if plan.fail then
+    end_macro() -- the key could not move on, but Vim has moved the cursor
   end
 end
 

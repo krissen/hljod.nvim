@@ -12,15 +12,31 @@ local eq = MiniTest.expect.equality
 local motions = require("hljod.motions")
 local parser = require("hljod.parser")
 
+-- The value of 'selection' the cases run with: the matrices below run once for each of the three,
+-- and Vim is the oracle with the same value in both buffers.
+local SELECTION = "inclusive"
+local SELECTIONS = { "inclusive", "exclusive", "old" }
+
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
+      SELECTION = "inclusive"
       vim.cmd("silent! %bwipeout!")
       vim.fn.setreg('"', "")
       vim.fn.setreg("q", "")
     end,
   },
 })
+
+--- Register `fn` once for each value of 'selection'.
+local function selected(title, fn)
+  for _, selection in ipairs(SELECTIONS) do
+    T[title .. ", selection=" .. selection] = function()
+      SELECTION = selection
+      fn()
+    end
+  end
+end
 
 local function typed(keys)
   return vim.api.nvim_replace_termcodes(keys, true, false, true)
@@ -29,6 +45,7 @@ end
 --- A scratch buffer with `lines`; the keys are attached to it when `attach`.
 local function open(lines, attach)
   vim.o.swapfile = false
+  vim.o.selection = SELECTION
   vim.cmd("enew!")
   vim.bo.bufhidden = "wipe"
   vim.bo.iskeyword = "@,48-57,_,192-255"
@@ -134,8 +151,11 @@ local function sample(list)
     return list
   end
   local out = {}
+  -- the other values of 'selection' are checked on a coarser sample: the first, the last and every
+  -- eighth place of a line (the ends of a line and of a word are where they differ)
+  local step = SELECTION == "inclusive" and 4 or 8
   for index, item in ipairs(list) do
-    if index == 1 or index == #list or index % 4 == 0 then
+    if index == 1 or index == #list or index % step == 0 then
       out[#out + 1] = item
     end
   end
@@ -150,7 +170,7 @@ local COUNTS = FULL and { "", "2", "3", "9" } or { "", "3" }
 -- ---------------------------------------------------------------------------
 
 for _, mode_keys in ipairs({ { "n", "" }, { "visual", "v" } }) do
-  T["projection: the word keys go where Vim's go in the texts, " .. mode_keys[1]] = function()
+  selected("projection: the word keys go where Vim's go in the texts, " .. mode_keys[1], function()
     local failures = {}
     local firsts = {}
     for index, row in ipairs(ROWS) do
@@ -184,7 +204,7 @@ for _, mode_keys in ipairs({ { "n", "" }, { "visual", "v" } }) do
       end
     end
     check(failures, "projection of motions")
-  end
+  end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -196,60 +216,64 @@ local OPERATORS = { { "d", "" }, { "y", "" }, { "c", "<Esc>" } }
 for _, force in ipairs({ "", "v" }) do
   -- A forced motion that comes out empty (`cvw` on the last character of a word) cancels the operator
   -- here and starts an insert in Vim, so there the cursor is not compared.
-  T["projection: operators do to the text of their line what Vim's do to a line of its own" .. (force ~= "" and ", forced with v" or "")] = function()
-    local failures = {}
-    for _, operator in ipairs(OPERATORS) do
-      for _, key in ipairs(WORD_KEYS) do
-        for _, count in ipairs(FULL and { "", "2", "5", "12" } or { "", "5" }) do
-          for index, row in ipairs(ROWS) do
-            -- Known limit: a backward motion that is inclusive by nature (ge, gE) cannot be made
-            -- exclusive by a v typed after the operator, which includes the character it started on.
-            if row[2] ~= "" and not (force == "v" and (key == "ge" or key == "gE")) then
-              for _, col in ipairs(sample(char_cols(row[2]))) do
-                local keys = operator[1] .. force .. count .. key .. operator[2]
-                open({ row[2] }, false)
-                local native = press(1, col, keys)
-                open(prefixed(ROWS), true)
-                local ours = press(index, #row[1] + col, keys)
-                local want = prefixed(ROWS)
-                want[index] = row[1] .. native.lines[1]
-                local what = string.format("%s from row %d col %d", keys, index, col)
-                -- oracle 2: whatever the operator did, the reader still finds the timestamp and
-                -- the label of every line where they were
-                local reader = parser.text_reader(ours.lines)
-                local moved_prefix = false
-                for lnum, line in ipairs(ours.lines) do
-                  local prefix = PREFIXED[lnum]:sub(1, #ROWS[lnum][1])
-                  if line:sub(1, #prefix) ~= prefix or (ROWS[lnum][2] ~= "" and reader.span(lnum) < #prefix) then
-                    moved_prefix = true
+  selected(
+    "projection: operators do to the text of their line what Vim's do to a line of its own"
+      .. (force ~= "" and ", forced with v" or ""),
+    function()
+      local failures = {}
+      for _, operator in ipairs(OPERATORS) do
+        for _, key in ipairs(WORD_KEYS) do
+          for _, count in ipairs(FULL and { "", "2", "5", "12" } or { "", "5" }) do
+            for index, row in ipairs(ROWS) do
+              -- Known limit: a backward motion that is inclusive by nature (ge, gE) cannot be made
+              -- exclusive by a v typed after the operator, which includes the character it started on.
+              if row[2] ~= "" and not (force == "v" and (key == "ge" or key == "gE")) then
+                for _, col in ipairs(sample(char_cols(row[2]))) do
+                  local keys = operator[1] .. force .. count .. key .. operator[2]
+                  open({ row[2] }, false)
+                  local native = press(1, col, keys)
+                  open(prefixed(ROWS), true)
+                  local ours = press(index, #row[1] + col, keys)
+                  local want = prefixed(ROWS)
+                  want[index] = row[1] .. native.lines[1]
+                  local what = string.format("%s from row %d col %d", keys, index, col)
+                  -- oracle 2: whatever the operator did, the reader still finds the timestamp and
+                  -- the label of every line where they were
+                  local reader = parser.text_reader(ours.lines)
+                  local moved_prefix = false
+                  for lnum, line in ipairs(ours.lines) do
+                    local prefix = PREFIXED[lnum]:sub(1, #ROWS[lnum][1])
+                    if line:sub(1, #prefix) ~= prefix or (ROWS[lnum][2] ~= "" and reader.span(lnum) < #prefix) then
+                      moved_prefix = true
+                    end
                   end
-                end
-                if moved_prefix then
-                  failures[#failures + 1] = what .. ": a timestamp or a label changed"
-                elseif not vim.deep_equal(ours.lines, want) then
-                  failures[#failures + 1] = what
-                    .. ": "
-                    .. vim.inspect(ours.lines[index])
-                    .. " want "
-                    .. vim.inspect(want[index])
-                elseif ours.register ~= native.register then
-                  failures[#failures + 1] = what
-                    .. ": register "
-                    .. vim.inspect(ours.register)
-                    .. " want "
-                    .. vim.inspect(native.register)
-                elseif force == "" and (ours.row ~= index or math.max(ours.col - #row[1], 0) ~= native.col) then
-                  failures[#failures + 1] =
-                    string.format("%s: cursor (%d,%d) want %d", what, ours.row, ours.col - #row[1], native.col)
+                  if moved_prefix then
+                    failures[#failures + 1] = what .. ": a timestamp or a label changed"
+                  elseif not vim.deep_equal(ours.lines, want) then
+                    failures[#failures + 1] = what
+                      .. ": "
+                      .. vim.inspect(ours.lines[index])
+                      .. " want "
+                      .. vim.inspect(want[index])
+                  elseif ours.register ~= native.register then
+                    failures[#failures + 1] = what
+                      .. ": register "
+                      .. vim.inspect(ours.register)
+                      .. " want "
+                      .. vim.inspect(native.register)
+                  elseif force == "" and (ours.row ~= index or math.max(ours.col - #row[1], 0) ~= native.col) then
+                    failures[#failures + 1] =
+                      string.format("%s: cursor (%d,%d) want %d", what, ours.row, ours.col - #row[1], native.col)
+                  end
                 end
               end
             end
           end
         end
       end
+      check(failures, "projection of operators")
     end
-    check(failures, "projection of operators")
-  end
+  )
 end
 
 -- ---------------------------------------------------------------------------
