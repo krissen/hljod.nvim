@@ -122,8 +122,28 @@ local function check(failures, label)
   end
 end
 
+-- The full matrix takes minutes, so by default a fixed sample runs (HLJOD_MOTIONS_FULL=1 runs
+-- everything). The sample has every kind of line x key x mode, and every rule of the issue: of the
+-- cursor places of a line the first, the last and every fourth, which cover the start of a word,
+-- the middle, the end, a blank and a multibyte character in every row; counts are one and, going
+-- over a line end, a few. It leaves out the other cursor places and the counts 2 and 9 (or 12).
+local FULL = vim.env.HLJOD_MOTIONS_FULL ~= nil and vim.env.HLJOD_MOTIONS_FULL ~= ""
+
+local function sample(list)
+  if FULL then
+    return list
+  end
+  local out = {}
+  for index, item in ipairs(list) do
+    if index == 1 or index == #list or index % 4 == 0 then
+      out[#out + 1] = item
+    end
+  end
+  return out
+end
+
 local WORD_KEYS = { "w", "b", "e", "ge", "W", "B", "E", "gE" }
-local COUNTS = { "", "2", "3", "9" }
+local COUNTS = FULL and { "", "2", "3", "9" } or { "", "3" }
 
 -- ---------------------------------------------------------------------------
 -- Oracle 1, projection: motions
@@ -139,7 +159,7 @@ for _, mode_keys in ipairs({ { "n", "" }, { "visual", "v" } }) do
     for _, key in ipairs(WORD_KEYS) do
       for _, count in ipairs(COUNTS) do
         for index, row in ipairs(ROWS) do
-          for _, col in ipairs(char_cols(row[2])) do
+          for _, col in ipairs(sample(char_cols(row[2]))) do
             open(texts(ROWS), false)
             local native = press(index, col, mode_keys[2] .. count .. key)
             open(prefixed(ROWS), true)
@@ -180,12 +200,12 @@ for _, force in ipairs({ "", "v" }) do
     local failures = {}
     for _, operator in ipairs(OPERATORS) do
       for _, key in ipairs(WORD_KEYS) do
-        for _, count in ipairs({ "", "2", "5", "12" }) do
+        for _, count in ipairs(FULL and { "", "2", "5", "12" } or { "", "5" }) do
           for index, row in ipairs(ROWS) do
             -- Known limit: a backward motion that is inclusive by nature (ge, gE) cannot be made
             -- exclusive by a v typed after the operator, which includes the character it started on.
             if row[2] ~= "" and not (force == "v" and (key == "ge" or key == "gE")) then
-              for _, col in ipairs(char_cols(row[2])) do
+              for _, col in ipairs(sample(char_cols(row[2]))) do
                 local keys = operator[1] .. force .. count .. key .. operator[2]
                 open({ row[2] }, false)
                 local native = press(1, col, keys)
@@ -249,9 +269,9 @@ T["no timestamps: every word key, with every operator and count, is Vim's own"] 
   local failures = {}
   for _, prefix in ipairs({ "", "d", "y", "c", "v" }) do
     for _, key in ipairs(WORD_KEYS) do
-      for _, count in ipairs({ "", "2", "5" }) do
+      for _, count in ipairs(FULL and { "", "2", "5" } or { "", "5" }) do
         for index, line in ipairs(lines) do
-          for _, col in ipairs(char_cols(line)) do
+          for _, col in ipairs(sample(char_cols(line))) do
             local keys = prefix .. count .. key .. (prefix == "c" and "<Esc>" or "")
             open(lines, false)
             local native = press(index, col, keys)
