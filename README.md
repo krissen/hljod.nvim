@@ -73,7 +73,11 @@ Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `
 
 ### Save warnings
 
-Saving the proofreading file warns about edits that `transcript2pandoc.py --proof` (hljod) refuses when it turns the file into `corrections.json`, so you learn it at the edit and not when the document is built. The warning never blocks the save and does not change the revised subtitle. There is one message per problem, with the line number and what to do.
+Saving the proofreading file warns about edits that `transcript2pandoc.py --proof` (hljod) refuses when it turns the file into `corrections.json`, so you learn it at the edit and not when the document is built. The warning never blocks the save and does not change the revised subtitle.
+
+The problems are Neovim diagnostics: a sign on the line, with what is wrong underlined. `]d` and `[d` go to the next and the previous one, `<C-w>d` shows what to write instead, `:lua vim.diagnostic.setloclist()` lists them all, and status lines and plugins such as trouble.nvim find them (source `hljod`, the rule's name as code). An error is what `--proof` refuses, a warning is what it accepts but reads in another way than was meant, and an info is a line that could not be checked. What is about the whole file, or about `corrections.json`, stands on the first line. The check runs when the file is opened and at each save, not while you type, so a problem you have put right goes away at the next save; until then it keeps to its line when lines come and go above it.
+
+A save that finds something gives one short message, `hljod: 3 problems, the first on line 12; ]d goes to the next`, also when diagnostics are turned off in Neovim; a save that finds nothing says nothing. `save_warnings = "messages"` gives a message per problem instead (eight at most, and the number of the rest), and `"both"` gives the diagnostics and those messages. Your own `vim.diagnostic.config()` applies, for instance `virtual_text = true` to have the text on the line; hljod.nvim only places its sign before the loop, annotation and diff signs where the sign column has room for one, unless you have set a sign priority yourself.
 
 What is warned about, as hljod's conversion refuses it:
 
@@ -97,9 +101,9 @@ A file that `transcript2pandoc.py --write-proof` wrote, with the pauses between 
 
 Everything found is listed in one run, as `--proof` does it. What `--proof` does not judge is not judged here: a row with a line that cannot be read, the row right above a timestamp that matched nothing, and everything but the unreadable lines when the file starts with one. What needs the whole file (the `parts` and notes carried over from `corrections.json`, the names in `speakers`) is checked only when nothing else was found. The work of a save is counted, not timed: a row of machine segments joined by removed timestamps (with the speaker labels kept) costs about the number of machine words times the words of the file's row, and the words that are alike are looked for once per pair. When the count of a save passes its limit (about a second of work), the row being judged is left out, and so are later rows that need more than what is left; a row that is left out is not judged, so a problem in it is not warned about. The same file always gives the same warnings.
 
-Malformed timestamps, lines before the first timestamp and empty speaker labels are warned about by the older warning and not repeated.
+Malformed timestamps, lines before the first timestamp and empty speaker labels are reported too, and so is a label without text that the revised subtitle leaves out although `--proof` accepts it.
 
-The checks that need the machine transcript use `<clip>_raw.json` or `<clip>.json` next to the file, the one `--proof` reads. Without it only the rules that the file decides on its own run (a timestamp, a speaker label or `**` inside a line); a speaker change is not judged, since the line may be a new reply. The `corrections.json` is read when exactly one of `<clip>_corrections.json` and `corrections.json` sits next to the clip; a missing file skips the rules that need it, and an unreadable one warns once. An edit that `--proof` cannot pin down because the same words recur in one speaker's part of a segment is not checked; `docs/design.md` lists them. `scripts/crosscheck-proof.py` runs the same files through hljod's own conversion (krissen/hljod@50379e9 or later) and compares the verdicts.
+The checks that need the machine transcript use `<clip>_raw.json` or `<clip>.json` next to the file, the one `--proof` reads. Without it only the rules that the file decides on its own run (a timestamp, a speaker label or `**` inside a line); a speaker change is not judged, since the line may be a new reply. The `corrections.json` is read when exactly one of `<clip>_corrections.json` and `corrections.json` sits next to the clip; a missing file skips the rules that need it, and an unreadable one gives a message once and a warning on the first line until it can be read. An edit that `--proof` cannot pin down because the same words recur in one speaker's part of a segment is not checked; `docs/design.md` lists them. `scripts/crosscheck-proof.py` runs the same files through hljod's own conversion (krissen/hljod@50379e9 or later) and compares the verdicts.
 
 ## Coverage
 
@@ -228,6 +232,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `speed_min` / `speed_max` | `0.1` / `4.0` | speed clamp |
 | `diff_overlay` | `true` | allow the mini.diff compare overlay; `false` disables it entirely (needs mini.diff set up) |
 | `notify` | `true` | short action notifications (speed, loop, seek, follow, compare); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true, compare = true }`) to disable selectively |
+| `save_warnings` | `"diagnostics"` | how the save check tells what it found: `"diagnostics"` (and one short message), `"messages"` (one per problem) or `"both"` |
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
 | `keys_prefix` | `"<localleader>"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
