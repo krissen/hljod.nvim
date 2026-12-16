@@ -1,7 +1,9 @@
--- Speaker lines in a proofreading buffer: a new reply below the cursor line (`speaker_reply`) and a
--- split of the cursor line, the rest going to the other speaker (`speaker_split`). Both put the
--- label in as a snippet whose first field is the speaker, so typing over it changes the speaker
--- and the next jump goes to the text. The decisions are in docs/design.md ("Speaker lines").
+-- Speaker lines in a proofreading buffer: a new reply below the cursor line (`speaker_reply`), an
+-- interjection at the cursor word (`speaker_interject`: the line is cut, a reply of the other
+-- speaker comes between, and the rest keeps its speaker), a split of the cursor line, the rest
+-- going to the other speaker (`speaker_split`). All three put the label in as a snippet whose
+-- first field is the speaker, so typing over it changes the speaker and the next jump goes to the
+-- text. The decisions are in docs/design.md ("Speaker lines").
 --
 -- The first half of this file is pure (lines in, plan out); the second half does the editing.
 local config = require("hljod.config")
@@ -155,16 +157,31 @@ function M.suggest(before, after, others)
   end
 end
 
+local function escape_snippet(label)
+  return (label:gsub("[%$}\\]", "\\%0"))
+end
+
 --- The snippet that writes a label and ends right after the colon and its space ($0): the
 --- number of a SPEAKER_nn label is the first field, so typing over it changes the speaker; the
 --- whole label is the field for any other speaker. `$`, `}` and `\` are escaped, as the snippet
 --- syntax asks. The text a split moves stays in the buffer and is not part of the snippet.
-function M.snippet_body(label)
+--- With `third` (an interjection) the snippet is two lines: the reply's label with a stop for the
+--- reply text ($2), and a line of its own for the text that was moved, which has the label
+--- `third` when it is a string and none when it is false (the last stop is then at the start of
+--- the line, for the reader to write the label there). The third line's label is plain text, not a
+--- field, so changing the number of the first does not touch it.
+function M.snippet_body(label, third)
   local digits = parser.speaker_digits(label)
+  local head
   if digits then
-    return "SPEAKER_${1:" .. digits .. "}: $0"
+    head = "SPEAKER_${1:" .. digits .. "}: "
+  else
+    head = "${1:" .. escape_snippet(label) .. "}: "
   end
-  return "${1:" .. label:gsub("[%$}\\]", "\\%0") .. "}: $0"
+  if third == nil then
+    return head .. "$0"
+  end
+  return head .. "$2\n" .. (third and (escape_snippet(third) .. ": ") or "") .. "$0"
 end
 
 --- The line below `lnum` that a new line put right after it would give another speaker, found
@@ -236,14 +253,14 @@ function M.plan_reply(lines, lnum, ctx)
   }
 end
 
---- The plan for a split of line `lnum` at byte column `col0` (0-based, the cursor):
---- { kind = "split", lnum, cut, first, label, below }, where the line keeps its bytes up to `cut` and
---- the text from byte `first` (both 0-based, `cut` <= `first`, what lies between is spaces and
---- is dropped) goes to a new line below. A split is between words: the word under the cursor
---- moves with everything after it, and on a space it is the next word. Without such a split the
---- plan is { reason = ... }: the cursor is in the timestamp or the label, on the first word of
---- the text (there would be nothing to keep), or nothing follows it.
-function M.plan_split(lines, lnum, col0, ctx)
+--- Where a split of line `lnum` at byte column `col0` (0-based, the cursor) is made:
+--- { cut, first }, where the line keeps its bytes up to `cut` and the text from byte `first` (both
+--- 0-based, `cut` <= `first`, what lies between is spaces and is dropped) moves to a new line
+--- below. A split is between words: the word under the cursor moves with everything after it, and
+--- on a space it is the next word. Without such a split it is { reason = ... }: the cursor is in
+--- the timestamp or the label, on the first word of the text (there would be nothing to keep), or
+--- nothing follows it.
+local function split_point(lines, lnum, col0, ctx)
   local line = lines[lnum]
   local part = nil
   for _, segment in ipairs(parser.parse_lines(lines, labels_of(ctx))) do
@@ -273,14 +290,75 @@ function M.plan_split(lines, lnum, col0, ctx)
   if target == 1 then
     return { reason = "the cursor is on the first word of the text; there is nothing before it to keep" }
   end
+  return { cut = words[target - 1][2], first = words[target][1] - 1 }
+end
+
+--- The plan for a split of line `lnum` at byte column `col0` (0-based, the cursor):
+--- { kind = "split", lnum, cut, first, label, below }, see split_point for the cut. Without a split
+--- the plan is { reason = ... }.
+function M.plan_split(lines, lnum, col0, ctx)
+  local point = split_point(lines, lnum, col0, ctx)
+  if point.reason then
+    return point
+  end
   local before, after = M.around(M.sequence(lines, ctx and ctx.segments, labels_of(ctx)), lnum)
   return {
     kind = "split",
     lnum = lnum,
-    cut = words[target - 1][2],
-    first = words[target][1] - 1,
+    cut = point.cut,
+    first = point.first,
     label = M.suggest(before, after, M.known_elsewhere(ctx)),
     below = M.below_of(lines, lnum, ctx),
+  }
+end
+
+--- The label the text of an interjection that follows the reply is written with: the speaker of
+--- the cursor line, when that is a fact (a label in its segment, or the transcript's speaker for
+--- it, see sequence) and the reader recognises the label on the moved line. Nil otherwise, as for
+--- a line below (below_of): a speaker that is only a guess is never written.
+local function own_label(lines, lnum, point, ctx)
+  local labels = labels_of(ctx)
+  local speaker, source = "", "carried"
+  for _, entry in ipairs(M.sequence(lines, ctx and ctx.segments, labels)) do
+    if entry.lnum == lnum then
+      speaker, source = entry.speaker, entry.source
+    end
+  end
+  if speaker == "" or source == "carried" then
+    return nil
+  end
+  local line = lines[lnum]
+  local simulated = vim.list_slice(lines)
+  simulated[lnum] = line:sub(1, point.cut)
+  table.insert(simulated, lnum + 1, speaker .. ": " .. line:sub(point.first + 1))
+  if parser.starts_a_speaker_line(simulated, lnum + 1, labels) then
+    return speaker
+  end
+  return nil
+end
+
+--- The plan for an interjection at the cursor word of line `lnum`: the line is cut as a split does
+--- (see split_point), a line for the other speaker comes between, and the text that moved keeps
+--- the speaker of the cursor line: { kind = "interject", lnum, cut, first, label, own, below }.
+--- `label` is the speaker of the reply (suggest) and `own` the label of the moved text, false when
+--- there is none to write (the cursor line's speaker is a guess); the moved text then follows the
+--- reply's speaker like the text of a split, so `below` is as for a split. With `own` the moved
+--- text carries on the cursor line's speaker, so the lines below keep theirs and `below` is nil.
+function M.plan_interject(lines, lnum, col0, ctx)
+  local point = split_point(lines, lnum, col0, ctx)
+  if point.reason then
+    return point
+  end
+  local before, after = M.around(M.sequence(lines, ctx and ctx.segments, labels_of(ctx)), lnum)
+  local own = own_label(lines, lnum, point, ctx)
+  return {
+    kind = "interject",
+    lnum = lnum,
+    cut = point.cut,
+    first = point.first,
+    label = M.suggest(before, after, M.known_elsewhere(ctx)),
+    own = own or false,
+    below = not own and M.below_of(lines, lnum, ctx) or nil,
   }
 end
 
@@ -606,10 +684,11 @@ local function engine()
   return "builtin", nil
 end
 
---- Put the label in at the cursor (column 0 of the new line) and select its field.
-local function expand(label)
+--- Put the label in at the cursor (column 0 of the new line) and select its field. `third` is for
+--- an interjection (see snippet_body).
+local function expand(label, third)
   local kind, luasnip = engine()
-  local body = M.snippet_body(label)
+  local body = M.snippet_body(label, third)
   if kind == "luasnip" then
     luasnip.lsp_expand(body)
     return
@@ -621,9 +700,13 @@ local function expand(label)
 end
 
 --- Plain text instead of a snippet, for when insert mode could not be entered.
-local function put_plain(label, bufnr, row)
-  local text = label .. ": "
-  vim.api.nvim_buf_set_text(bufnr, row - 1, 0, row - 1, 0, { text })
+local function put_plain(plan, bufnr, row)
+  local text = plan.label .. ": "
+  local put = { text }
+  if plan.kind == "interject" then
+    put[2] = plan.own and (plan.own .. ": ") or ""
+  end
+  vim.api.nvim_buf_set_text(bufnr, row - 1, 0, row - 1, 0, put)
   vim.api.nvim_win_set_cursor(0, { row, #text })
 end
 
@@ -647,21 +730,36 @@ local function perform(bufnr, plan)
     row = plan.lnum + 1
   end
   vim.api.nvim_win_set_cursor(0, { row, 0 })
+  -- The lines the plan puts in before the line below: one, two for an interjection.
+  local added = plan.kind == "interject" and 2 or 1
   if below and not below.label then
     notify(
       string.format(
         "line %d has no speaker label and none is known for it, so it now follows the new speaker;"
           .. " write its label if it should not",
-        below.lnum + 1
+        below.lnum + added
+      )
+    )
+  end
+  if plan.kind == "interject" and not plan.own then
+    notify(
+      string.format(
+        "line %d, the text after the reply, has no speaker label and none is known for it, so it follows the"
+          .. " reply's speaker; write its label at the last stop (Tab) if it should not",
+        plan.lnum + 2
       )
     )
   end
   if not editing_mode() then
-    put_plain(plan.label, bufnr, row)
+    put_plain(plan, bufnr, row)
     return
   end
   arm(bufnr)
-  expand(plan.label)
+  local third = nil
+  if plan.kind == "interject" then
+    third = plan.own
+  end
+  expand(plan.label, third)
   local digits = parser.speaker_digits(plan.label)
   mark_written(bufnr, row, digits and #digits or 2)
 end
@@ -735,21 +833,32 @@ function M.new_reply(bufnr)
   return plan
 end
 
---- Split the cursor line between words; the rest goes to a new line for the other speaker.
-function M.split(bufnr)
+--- The plan of a key that cuts the cursor line, made from the buffer and the cursor, and run.
+local function cut_and_run(bufnr, plan_of)
   refuse_in_macro()
   if not writable(bufnr) then
     return nil
   end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local cursor = vim.api.nvim_win_get_cursor(0)
-  local plan = M.plan_split(lines, cursor[1], cursor[2], context(bufnr))
+  local plan = plan_of(lines, cursor[1], cursor[2], context(bufnr))
   if plan.reason then
     notify(plan.reason)
     return nil
   end
   run(bufnr, plan)
   return plan
+end
+
+--- Split the cursor line between words; the rest goes to a new line for the other speaker.
+function M.split(bufnr)
+  return cut_and_run(bufnr, M.plan_split)
+end
+
+--- Put a reply of the other speaker in at the cursor word: the line is cut there, an empty line
+--- for the other speaker comes between, and the rest keeps its speaker, label written out.
+function M.interject(bufnr)
+  return cut_and_run(bufnr, M.plan_interject)
 end
 
 return M

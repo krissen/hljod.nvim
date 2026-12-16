@@ -102,7 +102,7 @@ end
 
 local JAG = LINES[1]:find("Jag", 1, true) - 1
 
-T["i: the word under the cursor and what follows go to the other speaker"] = function()
+T["I: the word under the cursor and what follows go to the other speaker"] = function()
   local child = open_child(make_clip(LINES))
   put_cursor(child, 1, JAG + 1)
   child.type_keys(",I")
@@ -120,7 +120,7 @@ T["i: the word under the cursor and what follows go to the other speaker"] = fun
   eq(lines_of(child)[2], "SPEAKER_01: Mm. Jag heter Anna.")
 end
 
-T["i: inside a word and on a space give the same split"] = function()
+T["I: inside a word and on a space give the same split"] = function()
   for _, col in ipairs({ JAG, JAG + 1, JAG + 2, JAG - 1 }) do
     local child = open_child(make_clip(LINES))
     put_cursor(child, 1, col)
@@ -132,7 +132,7 @@ T["i: inside a word and on a space give the same split"] = function()
   end
 end
 
-T["i: one u restores the line and the buffer"] = function()
+T["I: one u restores the line and the buffer"] = function()
   local sequences = {
     { "<Esc>" },
     { "5", "<Tab>", "Mm. ", "<Esc>" },
@@ -153,7 +153,7 @@ T["i: one u restores the line and the buffer"] = function()
   end
 end
 
-T["i: refused where there is nothing to split, with a notice and no change"] = function()
+T["I: refused where there is nothing to split, with a notice and no change"] = function()
   local cases = {
     { "1G0", "timestamp or the label" },
     { "1G", "first word" },
@@ -184,7 +184,7 @@ T["i: refused where there is nothing to split, with a notice and no change"] = f
   end
 end
 
-T["i: a split of a line without a label, and of a continuation line"] = function()
+T["I: a split of a line without a label, and of a continuation line"] = function()
   local lines = {
     "[00:00.00] Hej och välkommen.",
     "SPEAKER_01: Ja visst, det går bra.",

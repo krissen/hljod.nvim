@@ -78,7 +78,7 @@ local function start(child, action)
     child.keys(",o")
   else
     put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej och välkommen. ")
-    child.keys(",I")
+    child.keys("," .. action)
   end
   wait_mode(child, "s")
   child.keys("1")
@@ -88,6 +88,15 @@ end
 local function finished(action, typed)
   if action == "o" then
     return { TWO[1], "SPEAKER_01: " .. typed, TWO[2], TWO[3] }
+  end
+  if action == "i" then
+    return {
+      "[00:00.00] SPEAKER_00: Hej och välkommen.",
+      "SPEAKER_01: " .. typed,
+      "SPEAKER_00: Jag heter Anna.",
+      TWO[2],
+      TWO[3],
+    }
   end
   return {
     "[00:00.00] SPEAKER_00: Hej och välkommen.",
@@ -102,7 +111,7 @@ local function disk_lines(stem)
 end
 
 for _, engine in ipairs({ "builtin", "luasnip" }) do
-  for _, action in ipairs({ "o", "i" }) do
+  for _, action in ipairs({ "o", "I", "i" }) do
     for _, how in ipairs({ "<C-o>:w", "an autosave" }) do
       T[string.format("save: %s, %s, %s", how, action, engine)] = function()
         local stem = make_clip(TWO)
@@ -121,7 +130,7 @@ for _, engine in ipairs({ "builtin", "luasnip" }) do
         eq(lines_of(child)[2]:match("^[^:]+"), "SPEAKER_01")
         -- Typing goes on at the right place and insert mode is left without a second change.
         local before_leave = vim.deepcopy(lines_of(child))
-        local typed = action == "o" and "Mm." or ""
+        local typed = action ~= "I" and "Mm." or ""
         if typed ~= "" then
           child.keys(typed)
         end
@@ -130,11 +139,11 @@ for _, engine in ipairs({ "builtin", "luasnip" }) do
         -- The save of a reply that has no text yet says so (an empty speaker label); nothing else is
         -- said, and nothing twice.
         local notes = child.lua_get("_G.notes")
-        eq(#notes, action == "o" and 1 or 0, { fail_reason = vim.inspect(notes) })
-        if action == "o" then
+        eq(#notes, action ~= "I" and 1 or 0, { fail_reason = vim.inspect(notes) })
+        if action ~= "I" then
           eq(notes[1]:find("empty speaker label", 1, true) ~= nil, true)
         end
-        eq(#before_leave, 4)
+        eq(#before_leave, action == "i" and 5 or 4)
         -- One u restores the buffer: the undo steps are the whole key, however many saves came.
         child.keys("u")
         eq(lines_of(child), TWO)
@@ -188,7 +197,7 @@ local FLOWS = {
 }
 
 for _, engine in ipairs({ "builtin", "luasnip" }) do
-  for _, action in ipairs({ "o", "i" }) do
+  for _, action in ipairs({ "o", "I", "i" }) do
     for _, where in ipairs({ "cursor in the number", "after Tab" }) do
       for _, flow in ipairs(FLOWS) do
         T[string.format("flows: %s, %s, %s, %s", flow.name, where, action, engine)] = function()
@@ -210,7 +219,7 @@ for _, engine in ipairs({ "builtin", "luasnip" }) do
           local want = settled and "SPEAKER_01" or "SPEAKER_1"
           eq(disk_lines(stem)[2]:match("^[^:]+"), want, { fail_reason = "the file" })
           -- A split's text is in the srt under its label; an empty reply has no text there at all.
-          if action == "i" then
+          if action == "I" then
             eq(srt_of(srt):find("[" .. want .. "]: Jag heter Anna.", 1, true) ~= nil, true, { fail_reason = "the srt" })
           else
             eq(srt_of(srt):find("[SPEAKER_1]", 1, true), nil, { fail_reason = "the srt" })

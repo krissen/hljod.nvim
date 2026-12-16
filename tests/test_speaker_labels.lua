@@ -94,7 +94,7 @@ local T = MiniTest.new_set({
 })
 
 for _, source in ipairs(SOURCES) do
-  for _, action in ipairs({ "o", "i" }) do
+  for _, action in ipairs({ "o", "I", "i" }) do
     for _, how in ipairs({ "suggested", "typed over" }) do
       T[string.format("%s: %s, label %s", source.name, action, how)] = function()
         local stem = make_clip(source.lines, { machine = source.machine, corrections = source.corrections })
@@ -103,7 +103,7 @@ for _, source in ipairs(SOURCES) do
           child.type_keys(",o")
         else
           put_cursor(child, 1, JAG)
-          child.type_keys(",I")
+          child.type_keys(action == "i" and ",i" or ",I")
         end
         wait_mode(child, "s")
         local label = source.suggested
@@ -115,7 +115,7 @@ for _, source in ipairs(SOURCES) do
         end
         child.type_keys("<Tab>")
         local reply = "Mm."
-        if action == "o" then
+        if action ~= "I" then
           child.type_keys(reply)
         else
           reply = "Jag heter Anna."
@@ -124,13 +124,24 @@ for _, source in ipairs(SOURCES) do
         eq(lines_of(child)[2], label .. ": " .. reply)
         -- The segment table: the reply is the label's, the first line stays the first speaker's.
         local parts = first_parts(child)
-        eq(parts[#parts], { label, reply })
+        if action == "i" then
+          -- An interjection leaves the moved text with the speaker it had.
+          eq(parts[#parts], { "SPEAKER_00", "Jag heter Anna." })
+          eq(parts[2], { label, reply })
+          eq(lines_of(child)[3], "SPEAKER_00: Jag heter Anna.")
+        else
+          eq(parts[#parts], { label, reply })
+        end
         eq(parts[1][1], "SPEAKER_00")
         -- The revised srt: the same speaker.
         eq(revised_srt(child):find("[" .. label .. "]: " .. reply, 1, true) ~= nil, true)
         -- The save check reads it as hljod does: nothing to refuse (for the corrections file this
         -- also settles the name it listed that no line had).
-        eq(save_problems(child), source.problems or {})
+        -- An interjection puts one line more before the line the problem is on.
+        local problems = vim.tbl_map(function(problem)
+          return action == "i" and problem:gsub("@3$", "@4") or problem
+        end, source.problems or {})
+        eq(save_problems(child), problems)
       end
     end
   end
