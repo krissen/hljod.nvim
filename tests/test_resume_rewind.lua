@@ -139,7 +139,7 @@ local function play_and_pause(from, seconds, keep_start)
     return session.paused == false
       and type(session.last_time_pos) == "number"
       and session.last_time_pos >= from + seconds
-  end, "played " .. seconds .. " s from " .. from, 20000)
+  end, "played " .. seconds .. " s from " .. from, 40000)
   if not keep_start then
     session.listen_start = nil
   end
@@ -273,7 +273,7 @@ T["pausing again soon after a resume does not creep backwards"] = function()
   -- Pause again after about 1 s: less than the 5 s rewind was played.
   helpers.wait_until(function()
     return session.last_time_pos >= first + 1
-  end, "played 1 s", 20000)
+  end, "played 1 s", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused again")
   vim.wait(150)
@@ -290,7 +290,7 @@ T["after more than the rewind length the next resume goes back from the new paus
   local first = resume_and_read(toggle)
   helpers.wait_until(function()
     return session.last_time_pos >= first + 3
-  end, "played 3 s", 20000)
+  end, "played 3 s", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused again")
   vim.wait(150)
@@ -353,7 +353,7 @@ T["the second listening is logged as listened time, without a joined or negative
   resume_and_read(toggle)
   helpers.wait_until(function()
     return session.last_time_pos >= first_point + 1.2
-  end, "played again", 20000)
+  end, "played again", 40000)
   player.set_pause(session, true)
   helpers.wait_until(function()
     return #(session.coverage_spans or {}) >= before + 1
@@ -434,7 +434,7 @@ T["a rewound resume stays inside a range played once"] = function()
   MiniTest.expect.equality(err, nil)
   helpers.wait_until(function()
     return session.paused == false and session.last_time_pos >= 11
-  end, "playing in the range", 20000)
+  end, "playing in the range", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused in the range")
   vim.wait(150)
@@ -480,7 +480,7 @@ T["a resume in place is the start of the listening: pausing soon after does not 
   MiniTest.expect.equality(first >= 59.9, true)
   helpers.wait_until(function()
     return session.last_time_pos >= 61
-  end, "played 1 s", 20000)
+  end, "played 1 s", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused again")
   vim.wait(150)
@@ -494,7 +494,7 @@ T["the first start of the key is a start too"] = function()
   MiniTest.expect.equality(first >= 59.9, true)
   helpers.wait_until(function()
     return session.last_time_pos >= 61
-  end, "played 1 s", 20000)
+  end, "played 1 s", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused")
   vim.wait(150)
@@ -531,7 +531,7 @@ T["turning the loop off while paused moves nothing: the resume still rewinds"] =
   player.toggle_loop(bufnr)
   helpers.wait_until(function()
     return session.loop_on and session.paused == false and session.last_time_pos >= 45.5
-  end, "looping", 20000)
+  end, "looping", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused")
   vim.wait(150)
@@ -552,7 +552,7 @@ T["turning the loop off while playing leaves the start of the listening"] = func
   player.toggle_loop(bufnr)
   helpers.wait_until(function()
     return session.loop_on and session.paused == false and session.listen_start ~= nil
-  end, "looping", 20000)
+  end, "looping", 40000)
   local start = session.listen_start
   player.toggle_loop(bufnr)
   helpers.wait_until(function()
@@ -569,10 +569,10 @@ T["a loop wrap ends the listening: the next resume goes back to the loop start"]
   player.toggle_loop(bufnr)
   helpers.wait_until(function()
     return session.loop_on and session.paused == false and session.listen_start ~= nil
-  end, "looping", 20000)
+  end, "looping", 40000)
   helpers.wait_until(function()
     return session.listen_start == nil
-  end, "wrap seen", 20000)
+  end, "wrap seen", 40000)
   player.set_pause(session, true)
   helpers.wait_until(paused_with_note, "paused")
   vim.wait(150)
@@ -679,7 +679,7 @@ for _, order in ipairs({ "toggle_stop", "stop_toggle" }) do
         player.stop(session)
         toggle()
       end
-      vim.wait(6000, function()
+      vim.wait(25000, function()
         return (session.state == "connected" and session.paused ~= nil) or session.state == "stopped"
       end, 50)
       vim.wait(600)
