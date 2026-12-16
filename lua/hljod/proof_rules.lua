@@ -642,11 +642,10 @@ local function spend(units)
 end
 
 -- The units one step of the word diff costs: an entry of b2j looked at, or a word of the machine's
--- text taken up. Measured with the limit lifted (nvim 0.13, Apple M2), a step took 15 ns with two
--- words in the vocabulary (nearly every entry skipped), 27 to 30 ns with ten, and a cell of the
--- alignment table, pairs included, 16 to 22 ns: the same unit for both is right to within a
--- factor of 1.5 where the diff is a large part of the work.
-local DIFF_STEP = 1
+-- text taken up. Measured with the limit lifted (nvim 0.13, Apple M2), a step took 5 to 8 ns with
+-- two, ten and a hundred different words and 3000 to 16000 words in the row, and a cell of the
+-- alignment table, pairs included, 16 to 22 ns: a step is about a third of a unit.
+local DIFF_STEP = 0.35
 
 --- difflib.SequenceMatcher(autojunk=False).get_matching_blocks() for two word
 --- lists: { { a_index, b_index, size } } with 0-based indices. The steps are charged to the work
@@ -664,11 +663,24 @@ local function matching_blocks(a, b)
     end
     list[#list + 1] = j - 1
   end
+  -- difflib's j2len, the length of the match that ends at each place of `b`, as two arrays over
+  -- the places (place j at index j + 1, 0 for none) that are used in turn and cleared place by
+  -- place, with the places that were set kept in a list: a table made anew for each word of `a`
+  -- costs more the denser it is, which made a step cost five times as much with ten different
+  -- words as with two.
+  local previous, current, previous_set, current_set = {}, {}, {}, {}
+  for index = 0, #b do
+    previous[index], current[index] = 0, 0
+  end
   local function longest(alo, ahi, blo, bhi)
     local besti, bestj, bestsize = alo, blo, 0
-    local j2len = {}
+    local before, now, before_set, now_set = previous, current, previous_set, current_set
+    local before_n, now_n = 0, 0
     for i = alo, ahi - 1 do
-      local newj2len = {}
+      for index = 1, now_n do
+        now[now_set[index]] = 0
+      end
+      now_n = 0
       local list = b2j[a[i + 1]]
       local steps = 1
       if list then
@@ -679,8 +691,10 @@ local function matching_blocks(a, b)
             if j >= bhi then
               break
             end
-            local k = (j2len[j - 1] or 0) + 1
-            newj2len[j] = k
+            local k = before[j] + 1
+            now[j + 1] = k
+            now_n = now_n + 1
+            now_set[now_n] = j + 1
             if k > bestsize then
               besti, bestj, bestsize = i - k + 1, j - k + 1, k
             end
@@ -691,7 +705,15 @@ local function matching_blocks(a, b)
       if work_left < 0 then
         error(OVER_LIMIT, 0)
       end
-      j2len = newj2len
+      before, now = now, before
+      before_set, now_set = now_set, before_set
+      before_n, now_n = now_n, before_n
+    end
+    for index = 1, before_n do
+      before[before_set[index]] = 0
+    end
+    for index = 1, now_n do
+      now[now_set[index]] = 0
     end
     return besti, bestj, bestsize
   end
