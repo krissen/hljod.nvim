@@ -1880,6 +1880,28 @@ T["a space around a number of a decimal key in corrections.json does not count"]
   )
 end
 
+T["a Unicode space inside a text counts as it does in hljod, in the file and in the machine's text"] = function()
+  -- The verdicts are hljod's (the space matrix of scripts/crosscheck-proof.py has more of them).
+  -- In the file every space ends up as an ASCII one, so the pause is a pause.
+  for _, space in ipairs({ " ", "\226\128\131", "\194\160", "\227\128\128", "\31" }) do
+    local pause = "(2" .. space .. "s)"
+    expect.equality(between("Ja.", { KYRKA .. " Ja " .. pause, HEM }), {})
+    expect.equality(between("Ja.", { KYRKA, "Ja " .. pause, HEM }), {})
+    expect.equality(between("Ja.", { KYRKA, "SPEAKER_01: Ja " .. pause, HEM }), {})
+    expect.equality(between("Ja.", { KYRKA .. " *" .. space .. "Ja.*", HEM }), { "merged_segment_without_words@1" })
+    expect.equality(between("Ja.", { KYRKA .. space .. "Ja." .. space, HEM }), {})
+    -- A replacement finds its text in the machine's only with the same space.
+    local data = { segments = { machine_seg(0, "Hej. Ja " .. pause .. " Vi ses.") } }
+    local lines = { "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Jo.", "SPEAKER_00: Vi ses." }
+    local function replaced(old)
+      local rule = { replace = { { old, "Jo." } }, split = { { text = "Jo.", note = "n" } } }
+      return all_problems(lines, data, { segments = { ["00:00"] = rule } })
+    end
+    expect.equality(replaced("Ja " .. pause), {})
+    expect.equality(replaced("Ja (2 s)"), space == " " and {} or { "corrections_orphan_part_note" })
+  end
+end
+
 T["a removed timestamp is known by a word with marks"] = function()
   for _, word in ipairs({ "Ja.", "*Ja.*", "*Ja*.", "↑Ja.↑", "(Ja.)", "Ja..", "Ja= och", "[skrattar] *Ja*... (2s)" }) do
     expect.equality(between("Ja.", { KYRKA .. " " .. word, HEM }), {})

@@ -25,29 +25,15 @@ local M = {}
 -- possibly rounded twice on its way through an srt).
 local PROOF_TIME_TOLERANCE = 0.0101
 
--- Python's str.split() and str.strip() treat these as whitespace besides ASCII.
-local function py_spaces(text)
-  return (
-    text
-      :gsub("\194[\133\160]", " ")
-      :gsub("\225\154\128", " ")
-      :gsub("\226\128[\128-\138\168\169\175]", " ")
-      :gsub("\226\129\159", " ")
-      :gsub("\227\128\128", " ")
-      :gsub("[\28-\31]", " ")
-  )
-end
-
+--- Python's str.split(). Where the spaces are is read from parser.flat_spaces, which is for
+--- matching only: a text that is stored or compared keeps its own characters (parser.strip for
+--- its ends), since a mark or a replacement with another space in it is another text to hljod.
 local function py_split(text)
   local words = {}
-  for word in py_spaces(text):gmatch("%S+") do
+  for word in parser.flat_spaces(text):gmatch("%S+") do
     words[#words + 1] = word
   end
   return words
-end
-
-local function py_strip(text)
-  return (py_spaces(text):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
 --- Python's round(): halves go to the even integer.
@@ -270,7 +256,7 @@ local function char_kind(char)
       kind = "other" -- a stray byte
     elseif char == "_" then
       kind = "_"
-    elseif py_spaces(char):find("^%s") then
+    elseif parser.flat_spaces(char):find("^%s") then
       kind = "space"
     else
       local cp = utf8_codepoint(char)
@@ -765,8 +751,7 @@ local function parse_proof(lines, known, strict)
     if text:find("%[%d+:%d+%.%d+%]") then
       return { lnum = lnum, rule = "inline_timestamp", category = "inline" }
     end
-    local normalized = py_spaces(text)
-    for pos, token in normalized:gmatch("()(%S+)") do
+    for pos, token in parser.flat_spaces(text):gmatch("()(%S+)") do
       local label = token:match("^([^:]+):$")
       if pos > 1 and label and is_label(label) then
         return { lnum = lnum, rule = "inline_label", category = "inline", label = label }
@@ -830,7 +815,7 @@ local function parse_proof(lines, known, strict)
           segments[#segments + 1] = {
             lnum = lnum,
             start = start,
-            parts = { { lnum = lnum, speaker = speaker, text = py_strip(text) } },
+            parts = { { lnum = lnum, speaker = speaker, text = parser.strip(text) } },
           }
         end
       else
@@ -854,7 +839,7 @@ local function parse_proof(lines, known, strict)
           if problem then
             broken_line(problem)
           else
-            parts[#parts + 1] = { lnum = lnum, speaker = speaker, text = py_strip(text) }
+            parts[#parts + 1] = { lnum = lnum, speaker = speaker, text = parser.strip(text) }
           end
         end
       end
@@ -867,6 +852,8 @@ end
 --- without a label has the segment's speaker. A run without text (a timestamped line whose
 --- words all went to the next speaker) is left out, unless the whole segment is empty, and
 --- runs of one speaker that then follow each other are joined again (_merge_speaker_runs).
+--- Here, and only here, hljod writes every space in the file's text as an ASCII one: "(2 s)" with
+--- an em space in it is a timed pause in the file, and two words in the machine's text.
 --- Each run is { lnum, speaker, text }.
 local function proof_runs(segment, speaker)
   local runs = {}
@@ -1559,7 +1546,7 @@ local function nonempty_table(value)
 end
 
 local function nonempty_string(value)
-  return type(value) == "string" and py_strip(value) ~= ""
+  return type(value) == "string" and parser.strip(value) ~= ""
 end
 
 local function whole_number(value)
@@ -2637,7 +2624,7 @@ function M.save_problems(lines, ctx)
   -- read has neither a first segment nor a time offset, so nothing else is judged.
   local first_line
   for lnum, raw in ipairs(lines) do
-    if py_strip(raw) ~= "" then
+    if parser.strip(raw) ~= "" then
       first_line = lnum
       break
     end
