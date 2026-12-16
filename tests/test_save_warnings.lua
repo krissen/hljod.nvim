@@ -2112,6 +2112,25 @@ T["the text for a note under a segment without text says why it has no place"] =
   expect.equality(proof_rules.save_problem_text(problems[1]):find("a segment without text", 1, true) ~= nil, true)
 end
 
+T["a pause or = at the end of a word is counted as work"] = function()
+  local segments, plain, dots, joins = {}, {}, {}, {}
+  for index = 1, 40 do
+    segments[index] = machine_seg(index * 5, "ett två tre fyra fem.")
+    local head = (index == 1 and "[00:05.00] " or "") .. "SPEAKER_0" .. index % 2 .. ": "
+    dots[index] = head .. "ett två.. tre fyra fem."
+    joins[index] = head .. "ett två= tre fyra fem."
+    plain[index] = head .. "ett två tre fyra fem."
+  end
+  local data = proof_rules.machine_segments({ segments = segments })
+  local function work(lines)
+    expect.equality(proof_rules.save_problems(lines, { segments = data }), {})
+    return proof_rules.last_run.work
+  end
+  -- One sign a line, read for its run and again for the whole row; a sign costs 250 units.
+  expect.equality(math.floor(work(dots) - work(plain) + 0.5), 2 * 40 * 250)
+  expect.equality(math.floor(work(joins) - work(plain) + 0.5), 2 * 40 * 250)
+end
+
 T["a clip is placed by its first segment with text, or by the first one"] = function()
   local data = { segments = { machine_seg(1, ""), machine_seg(5, "Ja"), machine_seg(9, "Nja") } }
   expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Ja", "[00:04.00] SPEAKER_00: Nja" }, data), {})

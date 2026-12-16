@@ -516,9 +516,12 @@ local function read_marks(text, keep)
         local before = char_before(token, #token)
         if before == "" or before:find("^[.,?!]$") or is_word_kind(char_kind(before)) then
           token = token:sub(1, -2) .. " " .. GO_ON
+          signs_seen = signs_seen + 1
         end
       end
-      token = token:gsub("%.%.+", " " .. PAUSE .. " ")
+      local pauses
+      token, pauses = token:gsub("%.%.+", " " .. PAUSE .. " ")
+      signs_seen = signs_seen + pauses
       for piece in token:gmatch("%S+") do
         add(piece)
       end
