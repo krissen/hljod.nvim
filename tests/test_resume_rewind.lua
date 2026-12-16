@@ -626,6 +626,15 @@ local PAIR_ACTIONS = {
 local function pair_end_state(first, second, rewind)
   config.current.resume_rewind_seconds = rewind
   config.current.loop_back_seconds = 0
+  -- The same start every time: no loop, normal speed.
+  if session.loop_on then
+    player.toggle_loop(bufnr)
+    helpers.wait_until(function()
+      return not session.loop_on
+    end, "loop off before the pair")
+  end
+  player.set_speed_percent(session, 100)
+  vim.wait(200)
   play_and_pause(40, 1.5)
   PAIR_ACTIONS[first]()
   PAIR_ACTIONS[second]()
@@ -652,6 +661,36 @@ for _, first in ipairs(pair_names) do
         MiniTest.expect.equality(with, without)
       end
     end
+  end
+end
+
+--- Stop with the play key in one tick, both orders: what comes out is what
+--- comes out with rewind 0 (compared in the third case).
+local stop_results = {}
+for _, order in ipairs({ "toggle_stop", "stop_toggle" }) do
+  for _, rewind in ipairs({ 5, 0 }) do
+    T["the play key and stop in one tick (" .. order .. "), rewind " .. rewind] = function()
+      config.current.resume_rewind_seconds = rewind
+      play_and_pause(40, 1.5)
+      if order == "toggle_stop" then
+        toggle()
+        player.stop(session)
+      else
+        player.stop(session)
+        toggle()
+      end
+      vim.wait(6000, function()
+        return (session.state == "connected" and session.paused ~= nil) or session.state == "stopped"
+      end, 50)
+      vim.wait(600)
+      stop_results[order .. rewind] = tostring(session.state) .. "/" .. tostring(session.paused)
+    end
+  end
+end
+
+T["the play key and stop in one tick end as they do with rewind 0"] = function()
+  for _, order in ipairs({ "toggle_stop", "stop_toggle" }) do
+    MiniTest.expect.equality(stop_results[order .. 5], stop_results[order .. 0])
   end
 end
 
