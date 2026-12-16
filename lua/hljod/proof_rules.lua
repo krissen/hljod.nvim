@@ -9,9 +9,11 @@ local M = {}
 -- Save warnings: edits that transcript2pandoc.py --proof refuses.
 --
 -- This section mirrors hljod's proofreading-file conversion (transcript2pandoc.py
--- on hljod's development branch: parse_proof_lines, _match_proof_segments,
--- _match_with_offset, _deleted_members, _split_rule, _diff_pieces, _segment_key,
--- corrections_from_proof). One comment per rule names the function it follows;
+-- as of krissen/hljod@9b3ab41, the word-parts conversion of hljod#25 and #26:
+-- _scan_proof_lines, _match_proof_segments, _match_with_offset, _proof_runs,
+-- _align_runs, _deleted_members, _diff_pieces, _segment_key, _stale_parts,
+-- _carry_placed_notes, corrections_from_proof). One comment per rule names the
+-- function it follows;
 -- when hljod changes a rule, change it here and in docs/design.md. A rule is
 -- implemented only where it can be decided exactly from the buffer, the machine
 -- JSON and the corrections file; the rest is listed in docs/design.md as not
@@ -218,17 +220,6 @@ local function ends_sentence(token)
     end
   end
   return token:match("[.?!]$") ~= nil
-end
-
---- hljod: _sentence_starts. Indices (0-based) of the words that start a sentence.
-local function sentence_starts(words)
-  local starts = { 0 }
-  for i = 1, #words - 1 do
-    if ends_sentence(words[i]) then
-      starts[#starts + 1] = i
-    end
-  end
-  return starts
 end
 
 --- hljod: _group_sentences. Sentences as lists of tokens.
@@ -489,7 +480,10 @@ local function parse_proof(lines, known, strict)
 end
 
 --- hljod: _proof_runs. Consecutive parts with the same speaker joined; a part
---- without a label has the segment's speaker. Each run is { lnum, speaker, text }.
+--- without a label has the segment's speaker. A run without text (a timestamped line whose
+--- words all went to the next speaker) is left out, unless the whole segment is empty, and
+--- runs of one speaker that then follow each other are joined again (_merge_speaker_runs).
+--- Each run is { lnum, speaker, text }.
 local function proof_runs(segment, speaker)
   local runs = {}
   for _, part in ipairs(segment.parts) do
@@ -501,11 +495,20 @@ local function proof_runs(segment, speaker)
       runs[#runs + 1] = { lnum = part.lnum, speaker = who, texts = { part.text } }
     end
   end
+  local kept = {}
   for _, run in ipairs(runs) do
     run.text = table.concat(py_split(table.concat(run.texts, " ")), " ")
     run.texts = nil
+    if run.text ~= "" then
+      local last = kept[#kept]
+      if last and last.speaker == run.speaker then
+        last.text = last.text .. " " .. run.text
+      else
+        kept[#kept + 1] = run
+      end
+    end
   end
-  return runs
+  return #kept > 0 and kept or { runs[1] }
 end
 
 --- hljod: _match_proof_segments. Pairs each proofreading segment with a machine
@@ -571,8 +574,11 @@ end
 
 --- hljod: _match_with_offset. The file matched at its own times, then at the one
 --- constant offset that puts its first line on the first segment (a file made
---- from a clip's srt counts time from the clip's start). On failure: nil, the
---- problems of the attempt that came closest and its usable triples.
+--- from a clip's srt counts time from the clip's start), unless its first line already
+--- names a segment at its own time: then the segments before it are missing, not merged
+--- (hljod#18, closed unchanged: a clip file whose first time coincides with a segment is
+--- refused too). On failure: nil, the problems of the attempt that came closest and its
+--- usable triples.
 local function match_with_offset(proofs, pending)
   local triples, plain, plain_usable = match_segments(proofs, pending, 0)
   if triples then
@@ -582,26 +588,16 @@ local function match_with_offset(proofs, pending)
   if not first or #proofs == 0 then
     return nil, plain, plain_usable
   end
-  -- hljod stops here when the first line names a segment at its own time (so a
-  -- file whose first line was deleted is not read as shifted), which also refuses
-  -- a clip file whose first time happens to coincide with a segment (hljod#18,
-  -- open). That refusal is not mirrored: the shifted match is tried in that case
-  -- too, and used when it holds with a positive offset (a deleted first line gives a negative one).
-  local at_own_time = false
   for _, seg in ipairs(pending) do
     if math.abs(seg.start - proofs[1].start) <= PROOF_TIME_TOLERANCE then
-      at_own_time = true
+      return nil, plain, plain_usable
     end
   end
-  local offset = first.start - proofs[1].start
-  local shifted, shifted_problems, shifted_usable = match_segments(proofs, pending, offset)
-  -- A clip file counts from the clip's start, so its times lie before the
-  -- transcript's: the offset is positive. A deleted first line makes the file start
-  -- at a later segment, which gives a negative one and stays refused.
-  if shifted and (offset > 0 or not at_own_time) then
+  local shifted, shifted_problems, shifted_usable = match_segments(proofs, pending, first.start - proofs[1].start)
+  if shifted then
     return shifted
   end
-  if not at_own_time and #shifted_problems < #plain then
+  if #shifted_problems < #plain then
     return nil, shifted_problems, shifted_usable
   end
   return nil, plain, plain_usable
@@ -658,8 +654,12 @@ local function matching_blocks(a, b)
 end
 
 --- hljod: _deleted_members. Merged segments of a row that keep none of their own
---- words in the word diff against the row's text; returns the time columns.
+--- words in the word diff against the row's text (the runs before its missed replies);
+--- returns the time columns.
 local function deleted_members(row)
+  if #row.group < 2 then
+    return {}
+  end
   local old_words = py_split(row.base)
   local blocks = matching_blocks(old_words, py_split(row.new_text))
   local missing = {}
@@ -683,306 +683,223 @@ local function deleted_members(row)
   return missing
 end
 
---- hljod: _split_rule. The problem lines of a speaker change that does not start
---- a sentence, and the split entries { text, speaker } of the runs that differ
---- from the segment's speaker.
-local function split_rule(runs, speaker)
-  if #runs == 1 then
-    return {}, {}
-  end
-  local bad = {}
-  for index = 2, #runs do
-    if not ends_sentence(runs[index - 1].text) then
-      bad[#bad + 1] = runs[index].lnum
-    end
-  end
-  if #bad > 0 then
-    return nil, bad
-  end
-  local split = {}
-  for _, run in ipairs(runs) do
-    if run.speaker ~= speaker then
-      for _, sentence in ipairs(group_sentences(py_split(run.text))) do
-        split[#split + 1] = { text = table.concat(sentence, " "), speaker = run.speaker }
-      end
-    end
-  end
-  return split, {}
-end
-
 -- ---------------------------------------------------------------------------
--- New replies (hljod#21): hljod: _can_split, _missing_tail, _words_taken_away,
--- _new_replies and _replaced_words_hint. A line without a timestamp and with a
--- speaker label is either words of the machine's text said by somebody else (a
--- split) or a reply the machine missed (an untimed insert). The question is put to
--- the text above the line, so the row's runs are cut at the first new reply and the
--- checks then work on the runs before it.
+-- Speaker runs and the machine's words (hljod#25): hljod: _align_runs. A speaker change
+-- may stand between any two words; the words of the file's row are put against the machine's
+-- by the cost of the word edits over the whole row, and a run that is best read as added
+-- text gets an empty range: a reply the machine missed. What follows the last run with
+-- machine words is said after the segment (an untimed insert). Only the ranges are needed
+-- here, not the places where hljod says the file may be read another way.
 -- ---------------------------------------------------------------------------
 
--- What one row costs is about the machine's words times the words of the file's row: the
--- word diff of _deleted_members and _diff_pieces, and _missing_tail, which hljod runs again
--- for every run of the row (so the cost grows with the cube of a row of many runs). A row
--- over this limit is not judged at all: a missed warning is acceptable, a frozen editor is
--- not. The limit is chosen from scripts/bench-proof-rules.lua (see docs/design.md).
-local ROW_CELLS = 25000000
+-- hljod: _ALIGN_*. A changed word costs less the more alike the two are; unlike words cost
+-- as much as a word that was added or taken away. A speaker change is a little more likely
+-- at a sentence end, and a line that shares nothing with the machine's words a little more
+-- likely a missed reply than a rewrite; both only settle near ties.
+local ALIGN_WORD = 100
+local ALIGN_ALIKE = 60
+local ALIGN_SENTENCE = 10
+local ALIGN_MISSED = 5
 
---- The per-row data the reply search needs. `runs` are the row's speaker runs { lnum, speaker, text }.
-local function reply_state(base_text, runs)
-  local base_raw = py_split(base_text)
-  local state = { runs = runs, base_raw = base_raw, base = bare_words(base_text), run_raw = {}, run_bare = {} }
-  for index, run in ipairs(runs) do
-    state.run_raw[index] = py_split(run.text)
-    state.run_bare[index] = bare_words(run.text)
-  end
-  local starts = sentence_starts(base_raw)
-  state.base_starts = #starts
-  -- Per number of runs c: whether the runs before the c-th all end a sentence, and
-  -- how many sentences the first c runs hold together (len(_sentence_starts(words))).
-  state.ends_ok, state.starts_count = {}, {}
-  local all_end, ends, last_ends = true, 0, false
-  for index, run in ipairs(runs) do
-    state.ends_ok[index] = all_end
-    all_end = all_end and ends_sentence(run.text)
-    for _, word in ipairs(state.run_raw[index]) do
-      local word_ends = ends_sentence(word)
-      ends = ends + (word_ends and 1 or 0)
-      last_ends = word_ends
+local word_chars_cache, change_cost_cache = {}, {}
+
+--- The code points of a word, as strings: difflib compares the characters of a str.
+local function word_chars(word)
+  local chars = word_chars_cache[word]
+  if not chars then
+    chars = {}
+    for char in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+      chars[#chars + 1] = char
     end
-    state.starts_count[index] = 1 + ends - (last_ends and 1 or 0)
+    word_chars_cache[word] = chars
   end
-  return state
+  return chars
 end
 
---- hljod: _can_split. True if every speaker change in the first `count` runs can
---- become a split: each falls after a sentence end, and the text has as many sentences
---- as the machine's.
-local function can_split(state, count)
-  return count == 1 or (state.ends_ok[count] and state.starts_count[count] == state.base_starts)
-end
-
---- hljod: _missing_tail for every number of runs c = 1 .. #runs - 1 in one pass: the
---- machine words at the end of the base that the text of the first c runs does not
---- account for. The text above stands for the beginning of the base it can be made
---- from with the fewest word edits (the longest such beginning), and what follows it
---- is missing. A last word that the machine repeated (det det cut down to det) is
---- not missing. Stores state.tail_end[c] (words of the base that are accounted for)
---- and state.tail_repeated[c].
-local function compute_tails(state)
-  local base, n = state.base, #state.base
-  -- edits[i]: word edits between base[1..i] and the words of the text read so far.
-  local edits = {}
-  for i = 0, n do
-    edits[i] = i
-  end
-  -- How many words at the end of the base equal its last word.
-  local last_run = 0
-  for i = n, 1, -1 do
-    if base[i] ~= base[n] then
-      break
-    end
-    last_run = last_run + 1
-  end
-  state.tail_end, state.tail_repeated = {}, {}
-  local count, last_word = 0, nil
-  for c = 1, #state.runs - 1 do
-    for _, word in ipairs(state.run_bare[c]) do
-      count = count + 1
-      last_word = word
-      local previous = edits[0]
-      edits[0] = count
-      for i = 1, n do
-        local old = edits[i]
-        local best = previous + (base[i] ~= word and 1 or 0)
-        previous = old
-        if old + 1 < best then
-          best = old + 1
-        end
-        if edits[i - 1] + 1 < best then
-          best = edits[i - 1] + 1
-        end
-        edits[i] = best
-      end
-    end
-    local best, best_i = edits[0], 0
-    for i = 1, n do
-      if edits[i] <= best then
-        best, best_i = edits[i], i
-      end
-    end
-    state.tail_end[c] = best_i
-    state.tail_repeated[c] = count > 0 and n > 0 and last_word == base[n] and n - best_i >= 1 and n - best_i <= last_run
-  end
-end
-
---- The words of the base that the first `count` runs leave out at its end (_missing_tail).
-local function missing_tail(state, count)
-  if not state.tail_end then
-    compute_tails(state)
-  end
-  if state.tail_repeated[count] then
-    return {}
-  end
-  -- Not unpack(): a row can have more words than a call can take.
-  local missing = {}
-  for index = state.tail_end[count] + 1, #state.base do
-    missing[#missing + 1] = state.base[index]
-  end
-  return missing
-end
-
---- hljod: _words_taken_away. Machine words that the text of the first `count` runs
---- leaves out and that the runs after it (up to run `last`) may be: those missing at
---- the end, or else a run of which every word was taken away somewhere above (a reply
---- that was moved). Empty when those runs can be new.
-local function words_taken_away(state, count, last)
-  local missing = missing_tail(state, count)
-  if #missing > 0 then
-    return missing
-  end
-  local counts = {}
-  for _, word in ipairs(state.base) do
-    counts[word] = (counts[word] or 0) + 1
-  end
-  for index = 1, count do
-    for _, word in ipairs(state.run_bare[index]) do
-      counts[word] = (counts[word] or 0) - 1
-    end
-  end
-  -- counts[word] > 0: the word is among those taken away (Counter(base) - Counter(above)).
-  for index = count + 1, last do
-    local words = state.run_bare[index]
-    local all = #words > 0
-    for _, word in ipairs(words) do
-      if (counts[word] or 0) <= 0 then
-        all = false
-        break
-      end
-    end
-    if all then
-      return words
-    end
-  end
-  return {}
-end
-
---- hljod: _new_replies. The number of runs of the row that are not new replies: the
---- runs after it are replies the machine missed. All of them when none is new.
-local function kept_runs(state)
-  local runs = state.runs
-  local count = #runs
-  local candidates = {}
-  for c = 1, count - 1 do
-    if #words_taken_away(state, c, count) == 0 then
-      candidates[#candidates + 1] = c
-    end
-  end
-  if #candidates == 0 then
-    return count
-  end
-  -- A change that cannot be a split is reported for the fewest runs it concerns.
-  local first = candidates[1]
-  for _, c in ipairs(candidates) do
-    if can_split(state, c) then
-      first = c
-      break
-    end
-  end
-  -- A split pairs sentences in order: the line would get the machine's sentences
-  -- from this word on.
-  local base = state.base
-  local kept = state.starts_count[first]
-  local starts = sentence_starts(state.base_raw)
-  local theirs = kept < #starts and starts[kept + 1] or #base
-  local above = {}
-  for c = 1, first do
-    for _, word in ipairs(state.run_bare[c]) do
-      above[#above + 1] = word
-    end
-  end
-  local still_above = {}
-  for _, block in ipairs(matching_blocks(base, above)) do
-    for index = block[1], block[1] + block[3] - 1 do
-      still_above[index] = true
-    end
-  end
-  local all_above = true
-  for index = theirs, #base - 1 do
-    if not still_above[index] then
-      all_above = false
-      break
-    end
-  end
-  if can_split(state, first) and all_above then
-    return first
-  end
-  for c = first + 1, count do
-    if can_split(state, c) then
-      return c
-    end
-  end
-  return first
-end
-
---- hljod: _replaced_words_hint. The machine words that keep a refused speaker line from
---- being read as a new reply, with the number of the line, or nil. `kept` runs are
---- the row's runs before its new replies.
-local function replaced_words_hint(state, kept)
-  if kept < 2 then
-    return nil
-  end
-  local missing = words_taken_away(state, kept - 1, kept)
-  if #missing == 0 then
-    return nil
-  end
-  return { lnum = state.runs[kept].lnum, words = missing }
-end
-
---- hljod: _split_boundaries. Word indices where a split sentence starts or ends.
-local function split_boundaries(new_words, split)
-  local starts = sentence_starts(new_words)
-  starts[#starts + 1] = #new_words
-  local bounds = {}
-  for index = 1, #starts - 1 do
-    local text = table.concat(new_words, " ", starts[index] + 1, starts[index + 1])
-    if not bounds[text] then
-      bounds[text] = { starts[index], starts[index + 1] }
-    end
-  end
-  local cuts = {}
-  for _, entry in ipairs(split) do
-    local bound = bounds[table.concat(py_split(entry.text), " ")] or { 0, #new_words }
-    cuts[bound[1]] = true
-    cuts[bound[2]] = true
-  end
-  return cuts
-end
-
---- hljod: _diff_pieces' sentence check. When a speaker change or a split cuts the
---- segment, the edited text must have as many sentences as the machine text.
---- Returns { old = n, new = m } on a mismatch.
-local function sentence_mismatch(base, new_text, runs, split)
-  local old_words, new_words = py_split(base), py_split(new_text)
-  local boundaries = {}
+--- The characters difflib.SequenceMatcher(autojunk=False) matches in two short words: the sum
+--- of the sizes of its matching blocks (the longest block, earliest in `a` and then in `b`, and
+--- the same again on each side of it). A table of the characters would cost more than it saves
+--- on a word, so the blocks are found by comparing them all.
+local function matched_chars(a, b)
   local total = 0
-  for index = 1, #runs - 1 do
-    total = total + #py_split(runs[index].text)
-    boundaries[total] = true
-  end
-  for cut in pairs(split_boundaries(new_words, split)) do
-    if cut > 0 and cut < #new_words then
-      boundaries[cut] = true
+  local stack = { { 0, #a, 0, #b } }
+  while #stack > 0 do
+    local range = table.remove(stack)
+    local alo, ahi, blo, bhi = range[1], range[2], range[3], range[4]
+    local besti, bestj, bestsize = alo, blo, 0
+    local previous = {}
+    for i = alo, ahi - 1 do
+      local current = {}
+      local char = a[i + 1]
+      for j = blo, bhi - 1 do
+        if b[j + 1] == char then
+          local k = (previous[j - 1] or 0) + 1
+          current[j] = k
+          if k > bestsize then
+            besti, bestj, bestsize = i - k + 1, j - k + 1, k
+          end
+        end
+      end
+      previous = current
+    end
+    if bestsize > 0 then
+      total = total + bestsize
+      if alo < besti and blo < bestj then
+        stack[#stack + 1] = { alo, besti, blo, bestj }
+      end
+      if besti + bestsize < ahi and bestj + bestsize < bhi then
+        stack[#stack + 1] = { besti + bestsize, ahi, bestj + bestsize, bhi }
+      end
     end
   end
-  boundaries[0] = nil
-  if next(boundaries) == nil then
-    return nil
-  end
-  local old_count, new_count = #sentence_starts(old_words), #sentence_starts(new_words)
-  if old_count ~= new_count then
-    return { old = old_count, new = new_count }
-  end
-  return nil
+  return total
 end
+
+--- hljod: _word_change_cost. The cost of `old` having become `new` (both _bare_words):
+--- ALIGN_WORD less 60 times difflib's ratio when that is 0.5 or more (Python's round()).
+--- The costs of one `new` word are kept in one table, by `old`.
+local function word_change_cost(known, old, new)
+  local cost = ALIGN_WORD
+  local a, b = word_chars(old), word_chars(new)
+  local length = #a + #b
+  -- ratio() <= real_quick_ratio(): two words of very different lengths cannot be alike.
+  if length > 0 and 2.0 * math.min(#a, #b) / length >= 0.5 then
+    local ratio = 2.0 * matched_chars(a, b) / length
+    if ratio >= 0.5 then
+      cost = ALIGN_WORD - py_round(ALIGN_ALIKE * ratio)
+    end
+  end
+  known[old] = cost
+  return cost
+end
+
+--- hljod: _align_step. One speaker's words `new` against a stretch of the machine's words
+--- `old`. `starts[i]` is the cost of everything before this speaker when the stretch starts
+--- at word i (0-based, 0..#old). Returns { cost = ..., neg = ... } per place where the stretch
+--- may end: the cost, and minus where it started, so that of equally good starts the latest
+--- wins (words that were cut belong to the speaker before). An empty stretch is a reply the
+--- machine missed. Pairs compare as Python's (cost, -start) tuples.
+local function align_step(starts, total, old, new)
+  local cost, neg = {}, {}
+  for i = 0, total do
+    local c, n = starts[i], -i
+    if i > 0 then
+      local left_c, left_n = cost[i - 1] + ALIGN_WORD, neg[i - 1]
+      if left_c < c or (left_c == c and left_n < n) then
+        c, n = left_c, left_n
+      end
+    end
+    cost[i], neg[i] = c, n
+  end
+  -- Two rows of the table, used in turn.
+  local spare_c, spare_n = {}, {}
+  for _, word in ipairs(new) do
+    local known = change_cost_cache[word]
+    if not known then
+      known = {}
+      change_cost_cache[word] = known
+    end
+    local above_c, above_n = cost, neg
+    cost, neg = spare_c, spare_n
+    cost[0], neg[0] = above_c[0] + ALIGN_WORD, above_n[0]
+    local left_c, left_n = cost[0], neg[0]
+    for i = 1, total do
+      local heard = old[i]
+      local change = 0
+      if heard ~= word then
+        change = known[heard] or word_change_cost(known, heard, word)
+      end
+      local c, n = above_c[i - 1] + change, above_n[i - 1]
+      local up_c, up_n = above_c[i] + ALIGN_WORD, above_n[i]
+      if up_c < c or (up_c == c and up_n < n) then
+        c, n = up_c, up_n
+      end
+      left_c = left_c + ALIGN_WORD
+      if left_c < c or (left_c == c and left_n < n) then
+        c, n = left_c, left_n
+      end
+      cost[i], neg[i] = c, n
+      left_c, left_n = c, n
+    end
+    spare_c, spare_n = above_c, above_n
+  end
+  local missed = ALIGN_WORD * #new - ALIGN_MISSED
+  local out_c, out_n = {}, {}
+  for i = 0, total do
+    local c, n = cost[i], neg[i]
+    local miss_c, miss_n = starts[i] + missed, -i
+    if miss_c < c or (miss_c == c and miss_n < n) then
+      c, n = miss_c, miss_n
+    end
+    out_c[i], out_n[i] = c, n
+  end
+  return { cost = out_c, neg = out_n }
+end
+
+--- hljod: _align_runs, the ranges. `runs` are the row's speaker runs { speaker, text }
+--- (_proof_runs) and `base_text` the machine's text for the row. Returns { first, end } (0-based,
+--- end excluded) for each run, following on each other from 0 to the last word.
+local function align_ranges(base_text, runs)
+  local tokens = py_split(base_text)
+  local old = bare_words(base_text)
+  local total = #old
+  if #runs == 1 then
+    return { { 0, total } }
+  end
+  local words = {}
+  for number, run in ipairs(runs) do
+    words[number] = bare_words(run.text)
+  end
+
+  -- Whether each run, and each of the machine's words, ends a sentence.
+  local run_ends, token_ends = {}, {}
+  for number, run in ipairs(runs) do
+    run_ends[number] = ends_sentence(run.text)
+  end
+  for index, token in ipairs(tokens) do
+    token_ends[index] = ends_sentence(token)
+  end
+
+  --- Discount for a change of speaker before word `index`, after run `before`.
+  local function bonus(index, before)
+    if index > 0 and index < total and run_ends[before] and token_ends[index] then
+      return ALIGN_SENTENCE
+    end
+    return 0
+  end
+
+  local starts = { [0] = 0 }
+  for i = 1, total do
+    starts[i] = math.huge
+  end
+  local ends = {}
+  for number = 1, #runs do
+    ends[number] = align_step(starts, total, old, words[number])
+    starts = {}
+    for i = 0, total do
+      starts[i] = ends[number].cost[i] - bonus(i, number)
+    end
+  end
+  local ranges = {}
+  local finish = total
+  for number = #runs, 1, -1 do
+    local first = -ends[number].neg[finish]
+    ranges[number] = { first, finish }
+    finish = first
+  end
+  return ranges
+end
+
+--- The cost of the alignment and the word diffs of one row, in cells: the machine's words times
+--- the words of the file's row. A row over ROW_CELLS is not judged, and neither is a row that
+--- would take the rows of the save past FILE_CELLS (see docs/design.md, Speed).
+local ROW_CELLS = 4000000
+local FILE_CELLS = 20000000
+local cells_left = FILE_CELLS
+
+-- ---------------------------------------------------------------------------
+-- Keys and notes of the existing corrections.json
+-- ---------------------------------------------------------------------------
 
 --- hljod: _segment_key. True when no corrections key names `seg` alone: the time
 --- column (MM:SS) and the start to 0.1 s (MM:SS.s) both also match another segment.
@@ -1012,67 +929,136 @@ local function key_is_ambiguous(seg, all)
   return true
 end
 
---- hljod: _merge_into. The word timestamps of machine segments joined by merges:
---- they cover the joined text only if every part that has text has words.
-local function joined_words(group)
-  local head, words = group[1].text, group[1].words
-  local copied = false -- `words` is the first segment's own list until it is copied
-  for index = 2, #group do
-    local tail = group[index]
-    local complete = (#words > 0 or head == "") and (#tail.words > 0 or tail.text == "")
-    if complete then
-      if not copied then
-        -- Not { unpack(words) }: a row can have more words than a call can take.
-        local own = {}
-        for _, word in ipairs(words) do
-          own[#own + 1] = word
-        end
-        words, copied = own, true
-      end
-      for _, word in ipairs(tail.words) do
-        words[#words + 1] = word
-      end
-    else
-      words, copied = {}, true
-    end
-    head = (head ~= "" and tail.text ~= "") and (head .. " " .. tail.text) or (head ~= "" and head or tail.text)
-  end
-  return words
-end
-
---- hljod: split_segment_by_sentences. The first problem of a row with a speaker
---- change: no word timestamps, a sentence count that differs from the words',
---- or a sentence that occurs more than once in the text.
-local function split_word_problem(row)
-  local words = joined_words(row.group)
-  if #words == 0 then
-    return { lnum = row.lnum, rule = "split_without_words" }
-  end
-  local sentences = group_sentences(py_split(row.new_text))
-  local word_sentences = group_sentences(words)
-  if #sentences ~= #word_sentences then
-    return { lnum = row.lnum, rule = "split_word_sentences", text = #sentences, words = #word_sentences }
-  end
-  local counts = {}
-  for _, sentence in ipairs(sentences) do
-    local text = table.concat(sentence, " ")
-    counts[text] = (counts[text] or 0) + 1
-  end
-  for _, entry in ipairs(row.split) do
-    local text = table.concat(py_split(entry.text), " ")
-    if (counts[text] or 0) > 1 then
-      return { lnum = row.lnum, rule = "split_repeated_sentence", sentence = text, count = counts[text] }
-    end
-  end
-  return nil
-end
-
 local function nonempty_table(value)
   return type(value) == "table" and next(value) ~= nil
 end
 
+local function nonempty_string(value)
+  return type(value) == "string" and py_strip(value) ~= ""
+end
+
+local function whole_number(value)
+  return type(value) == "number" and value == math.floor(value) and math.abs(value) ~= math.huge
+end
+
+--- hljod: normalize_corrections, `_validate_parts_rule` and the check that `parts` stands
+--- alone (a note may go with it). The text of the refusal, or nil when the rule is valid.
+--- The rest of the file's content is not checked (docs/design.md).
+local function parts_problem(key, rule)
+  local where = "'parts' for segment '" .. tostring(key) .. "'"
+  local parts = type(rule) == "table" and rule.parts or nil
+  if parts == nil then
+    return nil
+  end
+  if type(parts) ~= "table" or parts[1] == nil then
+    return where .. " must be a non-empty list"
+  end
+  for field in pairs(rule) do
+    if field ~= "parts" and field ~= "note" then
+      return "the segment has 'parts', which gives the whole segment, and may have only 'note' besides it"
+    end
+  end
+  local position = 0
+  for number, part in ipairs(parts) do
+    if type(part) ~= "table" or part[1] ~= nil then
+      return where .. " must hold objects with 'speaker', 'words' and 'text'"
+    end
+    for _, field in ipairs({ "speaker", "words", "text" }) do
+      if part[field] == nil then
+        return where .. " must hold objects with 'speaker', 'words' and 'text'"
+      end
+    end
+    for field, value in pairs(part) do
+      local plain = field == "speaker" or field == "text" or field == "old" or field == "note"
+      if not (plain or field == "words" or field == "notes") then
+        return where .. " must hold objects with 'speaker', 'words' and 'text'"
+      end
+      if plain and not nonempty_string(value) then
+        return where .. " must hold objects with 'speaker', 'words' and 'text'"
+      end
+    end
+    local words = part.words
+    if
+      type(words) ~= "table"
+      or #words ~= 2
+      or not whole_number(words[1])
+      or not whole_number(words[2])
+      or words[1] ~= position
+      or words[2] < words[1]
+    then
+      return where .. ": 'words' of part " .. number .. " must be [first, end] and start at " .. position
+    end
+    local missed = words[1] == words[2]
+    position = words[2]
+    if missed and (part.old ~= nil or part.notes ~= nil) then
+      return where .. ": part " .. number .. " has no machine words and cannot have 'old' or 'notes'"
+    end
+    if part.notes ~= nil then
+      local ok = type(part.notes) == "table"
+      for _, entry in ipairs(ok and part.notes or {}) do
+        local fields = 0
+        for field, value in pairs(type(entry) == "table" and entry or {}) do
+          fields = fields + 1
+          if not ((field == "old" or field == "new" or field == "note") and type(value) == "string") then
+            ok = false
+          end
+        end
+        if type(entry) ~= "table" or fields ~= 3 or not nonempty_string(entry.note) then
+          ok = false
+        end
+      end
+      if not ok then
+        return where .. ": 'notes' of part " .. number .. " must be objects with 'old', 'new' and 'note'"
+      end
+    end
+  end
+  if position == 0 then
+    return where .. " must have at least one part with machine words"
+  end
+  return nil
+end
+
+--- A rule of the existing corrections.json in one shape: { replace, split, parts, note, merge }.
+--- A list is a list of replacements. Content that is not what hljod accepts is left out, as
+--- hljod does not read such a file at all.
+local function normal_rule(rule)
+  local out = { replace = {}, split = {}, parts = {}, merge = false }
+  if type(rule) ~= "table" then
+    return out
+  end
+  local own = rule
+  if rule[1] ~= nil then
+    own = { replace = rule }
+  end
+  if type(own.note) == "string" and own.note ~= "" then
+    out.note = own.note
+  end
+  out.merge = own.merge == "previous"
+  for _, item in ipairs(type(own.replace) == "table" and own.replace or {}) do
+    if type(item) == "table" and item[1] ~= nil and type(item[1]) == "string" and type(item[2]) == "string" then
+      out.replace[#out.replace + 1] = { old = item[1], new = item[2] }
+    elseif type(item) == "table" and type(item.old) == "string" and type(item.new) == "string" then
+      out.replace[#out.replace + 1] = {
+        old = item.old,
+        new = item.new,
+        note = nonempty_string(item.note) and item.note or nil,
+      }
+    end
+  end
+  for _, entry in ipairs(type(own.split) == "table" and own.split or {}) do
+    if type(entry) == "table" and type(entry.text) == "string" then
+      out.split[#out.split + 1] = { text = entry.text, note = nonempty_string(entry.note) and entry.note or nil }
+    end
+  end
+  if type(own.parts) == "table" and not parts_problem("", own) then
+    out.parts = own.parts
+  end
+  return out
+end
+
 --- Notes an existing corrections rule carries (hljod: the notes a rule whose key
---- names no segment would take with it).
+--- names no segment would take with it): the segment's, those of its replacements and
+--- sentences, of its parts and of the replacements inside a part.
 local function rule_notes(rule)
   local notes = {}
   local function add(value)
@@ -1089,6 +1075,14 @@ local function rule_notes(rule)
     replace = rule.replace
     for _, entry in ipairs(type(rule.split) == "table" and rule.split or {}) do
       add(type(entry) == "table" and entry.note or nil)
+    end
+    for _, part in ipairs(type(rule.parts) == "table" and rule.parts or {}) do
+      if type(part) == "table" then
+        add(part.note)
+        for _, entry in ipairs(type(part.notes) == "table" and part.notes or {}) do
+          add(type(entry) == "table" and entry.note or nil)
+        end
+      end
     end
   end
   for _, item in ipairs(type(replace) == "table" and replace or {}) do
@@ -1122,23 +1116,612 @@ local function refused_by_proof(corrections)
   return false
 end
 
---- hljod: _row_rules, up to the first check that fails. The row's own rule needs a
---- text the speaker changes allow (_diff_pieces), and every segment that gets a rule
---- (the row's own, each segment merged into it, and the last segment of the row when
---- a new reply follows it) needs a key that names it alone (_segment_key). Returns
---- a problem without hint, or nil.
+--- hljod: _stale_parts. What in an existing `parts` rule does not agree with the machine's
+--- words (of the segment and the segments merged into it), as texts.
+local function stale_parts(parts, machine_words)
+  local last = parts[#parts].words[2]
+  if last ~= #machine_words then
+    return { "'parts' counts " .. last .. " words but the transcript has " .. #machine_words }
+  end
+  local problems = {}
+  for _, part in ipairs(parts) do
+    local first, finish = part.words[1], part.words[2]
+    if first < finish then
+      local heard = table.concat(machine_words, " ", first + 1, finish)
+      local expected = table.concat(py_split(part.old or part.text), " ")
+      if expected ~= heard then
+        problems[#problems + 1] = "words " .. first .. "-" .. finish .. " are '" .. heard .. "' in the transcript"
+      end
+    end
+  end
+  return problems
+end
+
+-- ---------------------------------------------------------------------------
+-- hljod: _carry_placed_notes. Notes of the existing corrections.json on a part, a sentence
+-- or a missed reply are moved onto the rows of the file, so that each stays with its words.
+-- The question is where the note's own text stands now: a note needs its own text, word for
+-- word, at a place that stands for the same machine words; a missed reply must still be a
+-- whole turn at the same place. What has no place makes the run stop.
+-- ---------------------------------------------------------------------------
+
+--- difflib's get_opcodes() as { i1, i2, j1, j2 } (0-based, the end excluded), the equal
+--- stretches and the changed ones alike.
+local function diff_pieces(a, b)
+  local blocks = matching_blocks(a, b)
+  table.sort(blocks, function(x, y)
+    if x[1] ~= y[1] then
+      return x[1] < y[1]
+    end
+    return x[2] < y[2]
+  end)
+  local pieces, i, j = {}, 0, 0
+  for _, block in ipairs(blocks) do
+    if i < block[1] or j < block[2] then
+      pieces[#pieces + 1] = { i, block[1], j, block[2] }
+    end
+    if block[3] > 0 then
+      pieces[#pieces + 1] = { block[1], block[1] + block[3], block[2], block[2] + block[3] }
+    end
+    i, j = block[1] + block[3], block[2] + block[3]
+  end
+  if i < #a or j < #b then
+    pieces[#pieces + 1] = { i, #a, j, #b }
+  end
+  return pieces
+end
+
+--- hljod: _cut_positions. Where the positions `cuts` between the words of `words` fall in the
+--- word list `other`; the two are versions of one text. A cut between two equal words keeps
+--- its place, one inside a changed stretch falls in proportion to its length.
+local function cut_positions(words, other, cuts)
+  local bare, bare_other = {}, {}
+  for index, word in ipairs(words) do
+    bare[index] = bare_word(word)
+  end
+  for index, word in ipairs(other) do
+    bare_other[index] = bare_word(word)
+  end
+  local pieces = diff_pieces(bare, bare_other)
+  local positions = {}
+  for index, cut in ipairs(cuts) do
+    local position = #other
+    for _, piece in ipairs(pieces) do
+      if piece[1] <= cut and cut < piece[2] then
+        position = piece[3] + py_round((cut - piece[1]) * (piece[4] - piece[3]) / (piece[2] - piece[1]))
+        break
+      end
+    end
+    positions[index] = position
+  end
+  return positions
+end
+
+--- hljod: _run_places. Positions in `machine` for the `cuts` in a run's `words`, which stand
+--- for `span`. Every stretch between two cuts gets at least one machine word, as long as there
+--- are enough: one without any would be read as a reply the machine missed.
+local function run_places(words, machine, span, cuts)
+  local first, finish = span[1], span[2]
+  local slice = {}
+  for index = first + 1, finish do
+    slice[#slice + 1] = machine[index]
+  end
+  local inner = cut_positions(words, slice, cuts)
+  local places = { first }
+  for index = 2, #inner - 1 do
+    places[#places + 1] = first + inner[index]
+  end
+  places[#places + 1] = finish
+  if finish - first >= #cuts - 1 then
+    for index = 2, #places - 1 do
+      local latest = finish - (#places - index)
+      places[index] = math.min(math.max(places[index], places[index - 1] + 1), latest)
+    end
+  end
+  return places
+end
+
+--- hljod: _shared_span. How far two ranges of machine words agree; 0 when they have nothing in
+--- common. Two missed replies agree when they stand at the same place; a missed reply and words
+--- the machine heard never agree.
+local function shared_span(old, new)
+  if old[1] == old[2] or new[1] == new[2] then
+    return old[1] == new[1] and old[2] == new[2] and 1 or 0
+  end
+  return math.max(0, math.min(old[2], new[2]) - math.max(old[1], new[1]))
+end
+
+--- hljod: _note_stretch. Gives words [start, finish) of a run a part of their own with `note`,
+--- if possible: the stretch, and what is left of the run on each side, must each stand for some
+--- of the machine's words, so a missed reply can only be noted whole. A stretch may not cut
+--- through one that already has a note. Returns true when done.
+local function note_stretch(row, run, start, finish, note)
+  local length = #py_split(row.runs[run].text)
+  for _, entry in ipairs(row.noted) do
+    if entry.run == run then
+      if entry.first == start and entry.finish == finish then
+        entry.note = entry.note .. "; " .. note
+        return true
+      end
+      if entry.first < finish and start < entry.finish then
+        return false
+      end
+    end
+  end
+  local edges = { [0] = true, [length] = true, [start] = true, [finish] = true }
+  for _, entry in ipairs(row.noted) do
+    if entry.run == run then
+      edges[entry.first], edges[entry.finish] = true, true
+    end
+  end
+  local stretches = -1
+  for _ in pairs(edges) do
+    stretches = stretches + 1
+  end
+  local range = row.ranges[run] or { 0, 0 }
+  if stretches > math.max(1, range[2] - range[1]) then
+    return false
+  end
+  row.noted[#row.noted + 1] = { run = run, first = start, finish = finish, note = note }
+  return true
+end
+
+--- The text an earlier corrections file gave one segment (the machine's text of the segment
+--- and those merged into it), and the notes in it: hljod: _old_layout. `rules` are the file's
+--- normalised rules for the segment, `inserts` its untimed replies. Returns the words of the
+--- result in order, replies included; the items (a noted part, a noted sentence or a missed
+--- reply, with its place `at` in those words, its `span` in the machine's words and its note;
+--- a missed reply without a note is listed so that an equal one cannot take its place); and
+--- the notes the earlier rules did not place themselves.
+local function old_layout(rules, inserts, machine_text, where)
+  local machine = py_split(machine_text)
+  local tokens, items, lost = {}, {}, {}
+  local function add(text, span, note)
+    local words = py_split(text)
+    if note or span[1] == span[2] then
+      local start = #tokens
+      items[#items + 1] = { at = { start, start + #words }, span = span, note = note, where = where }
+    end
+    for _, word in ipairs(words) do
+      tokens[#tokens + 1] = word
+    end
+  end
+  local parts
+  for _, rule in ipairs(rules) do
+    if #rule.parts > 0 then
+      parts = rule.parts
+      break
+    end
+  end
+  if parts then
+    for _, part in ipairs(parts) do
+      add(part.text, { part.words[1], part.words[2] }, part.note)
+    end
+  else
+    local corrected = machine_text
+    for _, rule in ipairs(rules) do
+      for _, change in ipairs(rule.replace) do
+        local out, from = {}, 1
+        while change.old ~= "" do
+          local at = corrected:find(change.old, from, true)
+          if not at then
+            break
+          end
+          out[#out + 1] = corrected:sub(from, at - 1)
+          out[#out + 1] = change.new
+          from = at + #change.old
+        end
+        out[#out + 1] = corrected:sub(from)
+        corrected = table.concat(out)
+      end
+    end
+    tokens = py_split(corrected)
+    local sentences = group_sentences(tokens)
+    local ends, total = {}, 0
+    for index, sentence in ipairs(sentences) do
+      total = total + #sentence
+      ends[index] = total
+    end
+    for _, rule in ipairs(rules) do
+      for _, entry in ipairs(rule.split) do
+        if entry.note then
+          local wanted = py_split(entry.text)
+          local found = {}
+          for index, sentence in ipairs(sentences) do
+            if table.concat(sentence, " ") == table.concat(wanted, " ") and #sentence == #wanted then
+              found[#found + 1] = ends[index]
+            end
+          end
+          if #found ~= 1 then
+            lost[#lost + 1] = { kind = "text", where = where, text = table.concat(wanted, " "), note = entry.note }
+          else
+            local at = { found[1] - #wanted, found[1] }
+            local cut = cut_positions(tokens, machine, at)
+            local span = { cut[1], cut[2] }
+            if cut[1] >= cut[2] then
+              span = { math.max(0, cut[1] - 1), math.min(#machine, cut[2] + 1) }
+            end
+            items[#items + 1] = { at = at, span = span, note = entry.note, where = where }
+          end
+        end
+      end
+    end
+  end
+  for _, entry in ipairs(inserts) do
+    add(entry.text, { #machine, #machine }, entry.note)
+  end
+  return tokens, items, lost
+end
+
+--- A stable sort, descending: Python's sorted(reverse=True) keeps equal keys in order.
+local function sort_places(found)
+  for index, place in ipairs(found) do
+    place.order = index
+  end
+  table.sort(found, function(a, b)
+    if a.agreement ~= b.agreement then
+      return a.agreement > b.agreement
+    end
+    if a.on_target ~= b.on_target then
+      return a.on_target
+    end
+    return a.order < b.order
+  end)
+end
+
+--- hljod: _place_notes. Gives each noted item of the earlier text (old_layout) its place in
+--- `rows`. When the text is unchanged every item stays where it is, whoever the file now says
+--- spoke it. Otherwise a note needs its own text, word for word, at a place that stands for the
+--- same machine words. A missed reply must still be a whole turn at the same place between
+--- them: its words inside a longer turn may be somebody else's. The same text anywhere else is
+--- something else. Among equally good places the one a comparison of the two texts leads to is
+--- taken. Returns the notes without a place.
+local function place_notes(tokens, items, rows, word_offset)
+  local words, units = {}, {}
+  for _, row in ipairs(rows) do
+    for _, kind in ipairs({ "run", "reply" }) do
+      for number, run in ipairs(kind == "run" and row.runs or row.replies) do
+        local said = py_split(run.text)
+        units[#units + 1] = { row = row, kind = kind, number = number, start = #words, said = said }
+        for _, word in ipairs(said) do
+          words[#words + 1] = word
+        end
+      end
+    end
+  end
+  local unchanged = #tokens == #words
+  if unchanged then
+    for index, word in ipairs(tokens) do
+      if words[index] ~= word then
+        unchanged = false
+        break
+      end
+    end
+  end
+  local cuts = {}
+  for _, item in ipairs(items) do
+    cuts[#cuts + 1] = item.at[1]
+    cuts[#cuts + 1] = item.at[2]
+  end
+  local led = cut_positions(tokens, words, cuts)
+
+  local function places(item, target)
+    local wanted = {}
+    for index = item.at[1] + 1, item.at[2] do
+      wanted[#wanted + 1] = tokens[index]
+    end
+    local missed = item.span[1] == item.span[2]
+    local found = {}
+    for _, unit in ipairs(units) do
+      local row, said = unit.row, unit.said
+      local row_start = word_offset[row.seg]
+      local machine = py_split(row.base)
+      for a = 0, #said - #wanted do
+        local b = a + #wanted
+        local place = { unit.start + a, unit.start + b }
+        local whole = unit.kind == "reply" or (missed and not unchanged)
+        local same = true
+        for index = 1, #wanted do
+          if said[a + index] ~= wanted[index] then
+            same = false
+            break
+          end
+        end
+        if same and not (whole and #said ~= #wanted) then
+          local agreement
+          local on_target = place[1] == target[1] and place[2] == target[2]
+          if unchanged then
+            agreement = on_target and 1 or 0
+          else
+            local edges = {}
+            local seen = {}
+            for _, edge in ipairs({ 0, a, b, #said }) do
+              if not seen[edge] then
+                seen[edge] = true
+                edges[#edges + 1] = edge
+              end
+            end
+            table.sort(edges)
+            local span = unit.kind == "run" and (row.ranges[unit.number] or { 0, 0 }) or { #machine, #machine }
+            local at = run_places(said, machine, span, edges)
+            local function index_of(edge)
+              for index, value in ipairs(edges) do
+                if value == edge then
+                  return index
+                end
+              end
+            end
+            local now = { at[index_of(a)] + row_start, at[index_of(b)] + row_start }
+            agreement = shared_span(item.span, now)
+          end
+          if agreement > 0 then
+            found[#found + 1] = {
+              agreement = agreement,
+              on_target = on_target,
+              place = place,
+              row = row,
+              kind = unit.kind,
+              number = unit.number,
+              a = a,
+              b = b,
+            }
+          end
+        end
+      end
+    end
+    sort_places(found)
+    return found
+  end
+
+  local candidates = {}
+  for index, item in ipairs(items) do
+    candidates[index] = places(item, { led[2 * index - 1], led[2 * index] })
+  end
+  local taken, dropped = {}, {}
+  for index, item in ipairs(items) do
+    local wanted = {}
+    for position = item.at[1] + 1, item.at[2] do
+      wanted[#wanted + 1] = tokens[position]
+    end
+    local text = table.concat(wanted, " ")
+    local missed = item.span[1] == item.span[2]
+    local found = candidates[index]
+    -- Of equal replies at one place, some are gone: nobody can tell which.
+    local equal = 0
+    if missed then
+      for _, other in ipairs(items) do
+        if other.span[1] == item.span[1] and other.span[2] == item.span[2] then
+          local same = {}
+          for position = other.at[1] + 1, other.at[2] do
+            same[#same + 1] = tokens[position]
+          end
+          if table.concat(same, " ") == text then
+            equal = equal + 1
+          end
+        end
+      end
+    end
+    if equal > #found and not unchanged then
+      found = {}
+    end
+    local placed = false
+    for _, candidate in ipairs(found) do
+      local key = candidate.place[1] .. ":" .. candidate.place[2]
+      if not taken[key] then
+        local ok = true
+        if item.note == nil then
+          ok = true
+        elseif candidate.kind == "reply" then
+          candidate.row.reply_notes[candidate.number] = item.note
+        else
+          local a, b = candidate.a, candidate.b
+          if missed then
+            -- Joined to the line beside it, the reply still has no machine words of its
+            -- own, so it cannot be a part: the note covers the whole run.
+            a, b = 0, #py_split(candidate.row.runs[candidate.number].text)
+          end
+          ok = note_stretch(candidate.row, candidate.number, a, b, item.note)
+        end
+        if ok then
+          taken[key] = true
+          placed = true
+          break
+        end
+      end
+    end
+    if not placed and item.note then
+      dropped[#dropped + 1] = { kind = missed and "reply" or "text", where = item.where, text = text, note = item.note }
+    end
+  end
+  return dropped
+end
+
+--- The machine's text for a row: the texts of the segments joined, as _merge_into joins them.
+local function joined_text(group)
+  local texts = {}
+  for _, seg in ipairs(group) do
+    if seg.text ~= "" then
+      texts[#texts + 1] = seg.text
+    end
+  end
+  return table.concat(texts, " ")
+end
+
+--- hljod: _merge_groups. The segments each segment shares a row with under the existing
+--- file's merges: { [segment] = list of the head and the segments merged into it }.
+local function merge_groups(speech, rules)
+  local merged = {}
+  for key, rule in pairs(rules) do
+    if rule.merge then
+      local only, count = nil, 0
+      for _, seg in ipairs(speech) do
+        if start_matches(seg, key) then
+          only, count = seg, count + 1
+        end
+      end
+      if count == 1 then
+        merged[only] = true
+      end
+    end
+  end
+  local groups, current = {}, nil
+  for index, seg in ipairs(speech) do
+    if index == 1 or not merged[seg] then
+      current = { seg }
+    else
+      current[#current + 1] = seg
+    end
+    groups[seg] = current
+  end
+  return groups
+end
+
+local function sorted_keys(map)
+  local keys = {}
+  for key in pairs(map) do
+    if type(key) == "string" then
+      keys[#keys + 1] = key
+    end
+  end
+  table.sort(keys)
+  return keys
+end
+
+--- hljod: corrections_from_proof, the untimed inserts of the existing file as
+--- { after, text, note }: only well-formed ones count.
+local function existing_inserts(corrections)
+  local inserts = {}
+  for _, entry in ipairs(type(corrections.insert) == "table" and corrections.insert or {}) do
+    if type(entry) == "table" and type(entry.after) == "string" and type(entry.text) == "string" then
+      inserts[#inserts + 1] = {
+        after = entry.after,
+        text = table.concat(py_split(entry.text), " "),
+        note = nonempty_string(entry.note) and entry.note or nil,
+      }
+    end
+  end
+  return inserts
+end
+
+--- hljod: _carry_placed_notes. Moves every note on a part, a sentence or a missed reply of the
+--- existing file onto `rows`, in place (`noted`, `reply_notes`), and returns the notes that have
+--- no place. `rules` are the existing file's normalised rules by key. Segments that belong
+--- together in the existing file or in the new one are handled in one go, so two notes never take
+--- the same place.
+local function carry_placed_notes(corrections, rules, speech, rows, word_offset)
+  local old_groups = merge_groups(speech, rules)
+  local row_of = {}
+  for _, row in ipairs(rows) do
+    for _, member in ipairs(row.group) do
+      row_of[member] = row
+    end
+  end
+  local sections = {}
+  for _, seg in ipairs(speech) do
+    local row = row_of[seg]
+    local starts_row = row == nil or row.seg == seg
+    if old_groups[seg][1] == seg and starts_row or #sections == 0 then
+      sections[#sections + 1] = {}
+    end
+    local section = sections[#sections]
+    section[#section + 1] = seg
+  end
+  local keys = sorted_keys(rules)
+  local inserts = existing_inserts(corrections)
+  local dropped = {}
+  local homeless = {}
+  for _, entry in ipairs(inserts) do
+    if entry.note then
+      homeless[#homeless + 1] = entry
+    end
+  end
+  for _, section in ipairs(sections) do
+    local tokens, items = {}, {}
+    for _, seg in ipairs(section) do
+      local group = old_groups[seg]
+      if group[1] == seg then
+        local function names(key)
+          for _, member in ipairs(group) do
+            if start_matches(member, key) then
+              return true
+            end
+          end
+          return false
+        end
+        local own = {}
+        for _, entry in ipairs(inserts) do
+          if names(entry.after) then
+            own[#own + 1] = entry
+            for index, other in ipairs(homeless) do
+              if other == entry then
+                table.remove(homeless, index)
+                break
+              end
+            end
+          end
+        end
+        local named = {}
+        for _, key in ipairs(keys) do
+          if names(key) then
+            named[#named + 1] = rules[key]
+          end
+        end
+        local words, found, lost = old_layout(named, own, joined_text(group), seg.time)
+        for _, entry in ipairs(lost) do
+          dropped[#dropped + 1] = entry
+        end
+        local first = word_offset[seg]
+        for _, item in ipairs(found) do
+          item.at = { #tokens + item.at[1], #tokens + item.at[2] }
+          item.span = { first + item.span[1], first + item.span[2] }
+          items[#items + 1] = item
+        end
+        for _, word in ipairs(words) do
+          tokens[#tokens + 1] = word
+        end
+      end
+    end
+    local noted = false
+    for _, item in ipairs(items) do
+      noted = noted or item.note ~= nil
+    end
+    if noted then
+      local section_rows, seen = {}, {}
+      for _, seg in ipairs(section) do
+        local row = row_of[seg]
+        if row and not seen[row] then
+          seen[row] = true
+          section_rows[#section_rows + 1] = row
+        end
+      end
+      for _, entry in ipairs(place_notes(tokens, items, section_rows, word_offset)) do
+        dropped[#dropped + 1] = entry
+      end
+    end
+  end
+  for _, entry in ipairs(homeless) do
+    dropped[#dropped + 1] = { kind = "reply", where = entry.after, text = entry.text, note = entry.note }
+  end
+  return dropped
+end
+
+--- hljod: _row_rules, up to the first check that fails. A text cannot be added to a segment
+--- that has none, and every segment that gets a rule (the row's own, each segment merged into
+--- it, and the last segment of the row when a missed reply follows it) needs a key that names it
+--- alone (_segment_key). The row's own rule is `parts` when it has several speaker runs or a
+--- note of the existing file on a part, otherwise a speaker or word change. Returns a problem or
+--- nil.
 local function row_problem(row, machine)
-  local mismatch = sentence_mismatch(row.base, row.new_text, row.runs, row.split)
-  if mismatch then
-    return { lnum = row.lnum, rule = "sentence_count", old = mismatch.old, new = mismatch.new }
-  elseif #py_split(row.base) == 0 and #py_split(row.new_text) > 0 then
-    -- hljod: _text_replacements, text added to a segment that has none.
+  local base_words = py_split(row.base)
+  if #base_words == 0 and (#row.runs > 1 or row.new_text ~= "") then
+    -- hljod: _row_rules, text added to a segment that has none.
     return { lnum = row.lnum, rule = "text_added_to_empty" }
   end
   local keyed = {}
-  local changed = row.speaker ~= row.seg.speaker
-    or table.concat(py_split(row.base), " ") ~= table.concat(py_split(row.new_text), " ")
-    or #row.split > 0
+  local changed = #row.runs > 1
+    or #row.noted > 0
+    or row.speaker ~= row.seg.speaker
+    or table.concat(base_words, " ") ~= table.concat(py_split(row.new_text), " ")
   if changed then
     keyed[#keyed + 1] = { seg = row.seg, kind = "edit" }
   end
@@ -1156,32 +1739,67 @@ local function row_problem(row, machine)
   return nil
 end
 
---- hljod: _carry_insert_notes. Notes of the existing file's untimed inserts that
---- have no reply left to follow: a note goes to the new reply with the same text after
---- the same segment, two with the same text are taken in order. `replies` lists
---- { anchor = segment the reply follows, text } in the file's order.
-local function insert_note_problems(corrections, replies)
-  local problems, taken = {}, {}
-  local insert = type(corrections.insert) == "table" and corrections.insert or {}
-  for _, old in ipairs(insert) do
-    if type(old) == "table" and old.untimed == true and type(old.after) == "string" and type(old.text) == "string" then
-      local text = table.concat(py_split(old.text), " ")
-      local target
-      for index, reply in ipairs(replies) do
-        if not taken[index] and reply.text == text and start_matches(reply.anchor, old.after) then
-          target = index
-          break
-        end
-      end
-      if target then
-        taken[target] = true
-      elseif type(old.note) == "string" and old.note ~= "" then
-        problems[#problems + 1] =
-          { rule = "corrections_orphan_insert_note", key = old.after, reply = text, note = old.note }
+--- The row of a matched line: the machine segments it covers, the speaker runs of the file (cut
+--- into the runs that have machine words and the replies after them, _align_runs) and the text.
+--- Nil when the row is too long to judge in time (see ROW_CELLS and FILE_CELLS).
+local function prepare_row(proof, seg, merged)
+  local speaker = proof.parts[1].speaker ~= "" and proof.parts[1].speaker or seg.speaker
+  local group = { seg }
+  for _, member in ipairs(merged) do
+    group[#group + 1] = member
+  end
+  local base = joined_text(group)
+  local all_runs = proof_runs(proof, speaker)
+  local base_words = #py_split(base)
+  local row_words = 0
+  for _, run in ipairs(all_runs) do
+    row_words = row_words + #py_split(run.text)
+  end
+  if #all_runs > 1 or #group > 1 then
+    local cells = base_words * row_words
+    if cells > ROW_CELLS or cells > cells_left then
+      return nil
+    end
+    cells_left = cells_left - cells
+  end
+  local ranges, heard = {}, #all_runs
+  if base_words > 0 then
+    ranges = align_ranges(base, all_runs)
+    local last = 0
+    for index, range in ipairs(ranges) do
+      if range[1] < range[2] then
+        last = index
       end
     end
+    -- What follows the last run with machine words is said after the segment.
+    heard = last > 0 and last or #all_runs
   end
-  return problems
+  local runs, replies, texts, kept = {}, {}, {}, {}
+  for index, run in ipairs(all_runs) do
+    if index <= heard then
+      runs[#runs + 1] = run
+      kept[#kept + 1] = ranges[index]
+      if run.text ~= "" then
+        texts[#texts + 1] = run.text
+      end
+    else
+      replies[#replies + 1] = run
+    end
+  end
+  return {
+    lnum = proof.lnum,
+    seg = seg,
+    group = group,
+    base = base,
+    all_runs = all_runs,
+    runs = runs,
+    replies = replies,
+    ranges = kept,
+    new_text = table.concat(texts, " "),
+    speaker = runs[1].speaker,
+    noted = {},
+    reply_notes = {},
+  }
 end
 
 --- Problems the conversion `transcript2pandoc.py --proof` would refuse, for
@@ -1196,21 +1814,22 @@ end
 --- row. It does not judge a row with a line that cannot be read, the row above a line
 --- that matched nothing, or anything at all when the file's first line cannot be read.
 --- What needs the final result of the whole file (the notes carried over from the
---- existing corrections.json and the word timestamps of a speaker change) is checked
---- only when nothing else was found.
+--- existing corrections.json) is checked only when nothing else was found.
 function M.save_problems(lines, ctx)
   ctx = ctx or {}
   for key in pairs(key_cache) do
     key_cache[key] = nil
   end
-  for word in pairs(bare_cache) do
-    bare_cache[word] = nil
+  for _, cache in ipairs({ bare_cache, word_chars_cache, change_cost_cache }) do
+    for key in pairs(cache) do
+      cache[key] = nil
+    end
   end
+  cells_left = FILE_CELLS
   local machine = ctx.segments
   local corrections = type(ctx.corrections) == "table" and ctx.corrections or nil
   local found = {}
-  local splits = {} -- rows with a speaker change, for the word checks at the end
-  local replies = {} -- the new replies of the file, for the notes of the existing inserts
+  local rows = {} -- the rows of the file that were judged and have no word-less merged segment
   local labels = {} -- the speaker labels of the segments the file leaves, for corrections.speakers
   local judged_all = true
 
@@ -1219,6 +1838,16 @@ function M.save_problems(lines, ctx)
   -- the file's own labels are not added, since a word before a colon on a timestamped
   -- line may be text that hljod reads another way.
   local known = M.known_labels(machine, corrections)
+
+  -- hljod: normalize_corrections, read before anything else.
+  local segment_rules = corrections and type(corrections.segments) == "table" and corrections.segments or {}
+  local keys = sorted_keys(segment_rules)
+  for _, key in ipairs(keys) do
+    local problem = parts_problem(key, segment_rules[key])
+    if problem then
+      found[#found + 1] = { rule = "corrections_invalid_parts", key = key, detail = problem }
+    end
+  end
 
   if corrections and refused_by_proof(corrections) then
     found[#found + 1] = { rule = "corrections_global_insert" }
@@ -1248,6 +1877,8 @@ function M.save_problems(lines, ctx)
   end
   local started = #unreadable == 0 or (#proofs > 0 and proofs[1].lnum == first_line)
 
+  local orphans = {}
+  local dropped = {}
   if machine and started then
     local pending = {}
     for _, seg in ipairs(machine) do
@@ -1262,111 +1893,26 @@ function M.save_problems(lines, ctx)
       end
       triples = usable
     end
-    for _, triple in ipairs(triples) do
-      local proof, seg = triple.proof, triple.seg
-      -- The segment of a line that could not be read is not judged either.
-      if not proof.broken then
-        local speaker = proof.parts[1].speaker ~= "" and proof.parts[1].speaker or seg.speaker
-        local group = { seg }
-        for _, member in ipairs(triple.merged) do
-          group[#group + 1] = member
-        end
-        local bases = {}
-        for _, member in ipairs(group) do
-          if member.text ~= "" then
-            bases[#bases + 1] = member.text
-          end
-        end
-        local base_text = table.concat(bases, " ")
-        local all_runs = proof_runs(proof, speaker)
-        local row_words = 0
-        for _, run in ipairs(all_runs) do
-          row_words = row_words + #py_split(run.text)
-        end
-        if #py_split(base_text) * row_words > ROW_CELLS then
-          -- Too long to judge in time (see ROW_CELLS).
-          judged_all = false
-        else
-          local state = #all_runs > 1 and reply_state(base_text, all_runs) or nil
-          local keep = state and kept_runs(state) or #all_runs
-          local runs, new_replies, texts = {}, {}, {}
-          for index, run in ipairs(all_runs) do
-            if index <= keep then
-              runs[#runs + 1] = run
-              if run.text ~= "" then
-                texts[#texts + 1] = run.text
-              end
-            else
-              new_replies[#new_replies + 1] = run
-            end
-          end
-          local row = {
-            lnum = proof.lnum,
-            seg = seg,
-            group = group,
-            base = base_text,
-            new_text = table.concat(texts, " "),
-            speaker = speaker,
-            runs = runs,
-            replies = new_replies,
-          }
-          local function hint()
-            return state and replaced_words_hint(state, keep) or nil
-          end
-          local missing = deleted_members(row)
-          if #missing > 0 then
-            for _, time in ipairs(missing) do
-              found[#found + 1] = { lnum = proof.lnum, rule = "merged_segment_without_words", at = time }
-            end
-          else
-            local split, bad = split_rule(runs, speaker)
-            if not split then
-              for _, lnum in ipairs(bad) do
-                found[#found + 1] = { lnum = lnum, rule = "speaker_change_mid_sentence", hint = hint() }
-              end
-            else
-              row.split = split
-              local problem = row_problem(row, machine)
-              if problem then
-                problem.hint = hint()
-                found[#found + 1] = problem
-              else
-                if #split > 0 then
-                  splits[#splits + 1] = { lnum = proof.lnum, group = group, new_text = row.new_text, split = split }
-                end
-                for _, reply in ipairs(new_replies) do
-                  replies[#replies + 1] = { anchor = group[#group], text = reply.text }
-                end
-                for _, run in ipairs(all_runs) do
-                  labels[run.speaker] = true
-                end
-              end
-            end
-          end
-        end
-      end
-    end
-  end
 
-  local orphans = {}
-  if machine and started and corrections and type(corrections.segments) == "table" then
-    local keys = {}
-    for key in pairs(corrections.segments) do
-      keys[#keys + 1] = key
-    end
-    table.sort(keys)
+    -- hljod: corrections_from_proof, the existing file's own keys: one that names several
+    -- segments is refused (its notes would land on each), and so is a merge by hand of a
+    -- segment that has no start time, since the file never shows it (hljod#26). hljod stops at
+    -- these alone, so here they come beside the others.
+    local unseen = {}
     for _, key in ipairs(keys) do
-      local rule = corrections.segments[key]
+      local rule = segment_rules[key]
       local count, speech = 0, 0
+      local no_start = false
       for _, seg in ipairs(machine) do
         if start_matches(seg, key) then
           count = count + 1
           if seg.start ~= nil then
             speech = speech + 1
+          else
+            no_start = true
           end
         end
       end
-      -- hljod: corrections_from_proof, a key of the existing file naming several segments.
       if count > 1 then
         -- hljod only says "ange MM:SS.s"; that helps only when the decimal keys differ.
         local decimal_keys, distinct = {}, true
@@ -1393,11 +1939,92 @@ function M.save_problems(lines, ctx)
           distinct = distinct,
           decimal_keys = decimal_keys,
         }
-      elseif speech == 0 then
-        -- hljod: corrections_from_proof, a rule whose key names no segment takes its notes with it.
-        local notes = rule_notes(rule)
-        if #notes > 0 then
-          orphans[#orphans + 1] = { rule = "corrections_orphan_note", key = key, note = notes[1] }
+      else
+        if no_start and type(rule) == "table" and rule.merge == "previous" then
+          unseen[#unseen + 1] = key
+        end
+        if speech == 0 then
+          -- hljod: corrections_from_proof, a rule whose key names no segment takes its notes with it.
+          local notes = rule_notes(rule)
+          if #notes > 0 then
+            orphans[#orphans + 1] = { rule = "corrections_orphan_note", key = key, note = notes[1] }
+          end
+        end
+      end
+    end
+    if #unseen > 0 then
+      found[#found + 1] = { rule = "corrections_merge_without_start", keys = unseen }
+    end
+
+    for _, triple in ipairs(triples) do
+      local proof, seg = triple.proof, triple.seg
+      -- The segment of a line that could not be read is not judged either.
+      if not proof.broken then
+        local row = prepare_row(proof, seg, triple.merged)
+        if not row then
+          -- Too long to judge in time (see ROW_CELLS and FILE_CELLS).
+          judged_all = false
+        else
+          local missing = deleted_members(row)
+          if #missing > 0 then
+            for _, time in ipairs(missing) do
+              found[#found + 1] = { lnum = proof.lnum, rule = "merged_segment_without_words", at = time }
+            end
+          else
+            rows[#rows + 1] = row
+          end
+        end
+      end
+    end
+
+    -- hljod: corrections_from_proof, what the existing file's rules need of the rows: a `parts`
+    -- rule must still fit the machine's words, and the notes on a part, a sentence or a missed
+    -- reply need a place among the words of the file. They need the final result of the whole
+    -- file, so they are judged only when nothing else was found.
+    if #found == 0 and #unreadable == 0 and judged_all and corrections then
+      local speech, word_offset, total = {}, {}, 0
+      for _, seg in ipairs(pending) do
+        speech[#speech + 1] = seg
+        word_offset[seg] = total
+        total = total + #py_split(seg.text)
+      end
+      local rules = {}
+      for _, key in ipairs(keys) do
+        rules[key] = normal_rule(segment_rules[key])
+      end
+      local groups = merge_groups(speech, rules)
+      local stale = {}
+      for _, key in ipairs(keys) do
+        local rule = rules[key]
+        local member
+        for _, row in ipairs(rows) do
+          for _, other in ipairs(row.group) do
+            if not member and start_matches(other, key) then
+              member = other
+            end
+          end
+        end
+        if member and #rule.parts > 0 and groups[member] then
+          local words = py_split(joined_text(groups[member]))
+          if #stale_parts(rule.parts, words) > 0 then
+            stale[#stale + 1] = key
+          end
+        end
+      end
+      if #stale > 0 then
+        found[#found + 1] = { rule = "corrections_stale_parts", keys = stale }
+      else
+        dropped = carry_placed_notes(corrections, rules, speech, rows, word_offset)
+      end
+    end
+
+    for _, row in ipairs(rows) do
+      local problem = row_problem(row, machine)
+      if problem then
+        found[#found + 1] = problem
+      else
+        for _, run in ipairs(row.all_runs) do
+          labels[run.speaker] = true
         end
       end
     end
@@ -1414,22 +2041,13 @@ function M.save_problems(lines, ctx)
     for _, problem in ipairs(orphans) do
       found[#found + 1] = problem
     end
-    -- The replies of a row that was not judged are unknown, so no note is called lost.
-    if corrections then
-      for _, problem in ipairs(insert_note_problems(corrections, replies)) do
-        found[#found + 1] = problem
-      end
-    end
-  end
-
-  -- hljod: apply_corrections / split_segment_by_sentences, the last step: the
-  -- rules are applied to the machine transcript and a speaker change needs the
-  -- word timestamps. It runs when nothing earlier was found, as in hljod.
-  if nothing_found() then
-    for _, row in ipairs(splits) do
-      local problem = split_word_problem(row)
-      if problem then
-        found[#found + 1] = problem
+    for _, entry in ipairs(dropped) do
+      if entry.kind == "reply" then
+        found[#found + 1] =
+          { rule = "corrections_orphan_insert_note", key = entry.where, reply = entry.text, note = entry.note }
+      else
+        found[#found + 1] =
+          { rule = "corrections_orphan_part_note", key = entry.where, text = entry.text, note = entry.note }
       end
     end
   end
@@ -1479,20 +2097,6 @@ local function ambiguous_key_text(problem)
     .. "restore your edits to it (text, speaker, speaker change); changing the other segment back does not help"
 end
 
---- What a refused speaker line may be, when machine words could not be placed above it.
-local function hint_text(problem)
-  local hint = problem.hint
-  if not hint then
-    return ""
-  end
-  return "; line "
-    .. tostring(hint.lnum)
-    .. " is not read as a new reply, because the machine's words \""
-    .. table.concat(hint.words, " ")
-    .. '" cannot be placed in the text above it and may be the reply;'
-    .. " if the line is a new reply, leave those words in the text above it and it passes as a new reply"
-end
-
 local function ambiguous_corrections_text(problem)
   local head = "corrections.json key '"
     .. tostring(problem.key)
@@ -1508,72 +2112,76 @@ end
 --- One-line wording for a save_problems entry (without its line number).
 function M.save_problem_text(problem)
   local rule = problem.rule
-  local texts =
-    {
-      inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line before it, or remove the timestamp",
-      inline_label = "a speaker label ("
-        .. tostring(problem.label)
-        .. ":) stands inside the line (two lines joined?); split the line before the label, or remove the label",
-      unknown_label = "'"
-        .. tostring(problem.label)
-        .. "' is not a speaker of the transcript; use a speaker of the transcript, or write ': ' first on the line"
-        .. " if the text has no speaker",
-      malformed_timestamp = "the timestamp does not parse; write it as [mm:ss.cc] followed by a space",
-      orphan_line = "text before the first timestamp; move it under a timestamped line or remove it",
-      empty_label = "a speaker label without text; add the text or remove the label",
-      unmatched_timestamp = "no segment of the transcript starts at this timestamp; restore the original timestamp",
-      leading_segment_missing = "the segment at "
-        .. tostring(problem.at)
-        .. " is missing before this line and has no line above to join; restore its line above this one",
-      empty_file = "the file has no timestamped lines but the transcript has "
-        .. tostring(problem.count)
-        .. " segments; restore the lines (one timestamped line per segment)",
-      merged_segment_without_words = "the segment at "
-        .. tostring(problem.at)
-        .. " lost its timestamp and none of its words is left under this line, so it cannot be told from a deleted"
-        .. " line; restore the line, or keep the timestamp if the text should go or be rewritten completely",
-      speaker_change_mid_sentence = "a speaker change must start a new sentence, but the text before it does not"
-        .. " end in . ? or !; move the label to the start of a sentence, or remove the speaker change",
-      sentence_count = "the segment has "
-        .. tostring(problem.new)
-        .. " sentences but the transcript has "
-        .. tostring(problem.old)
-        .. "; with a speaker change the segment must keep its sentence count: restore the sentence ends, or remove the speaker change",
-      ambiguous_key = ambiguous_key_text(problem),
-      corrections_global_insert = "corrections.json has 'global' rules or 'insert' rules with times, which --proof cannot"
-        .. " combine with a proofreading file; make those changes as edits in the proofreading file and remove them"
-        .. ' from corrections.json (an insert with "untimed": true is replaced by the file and may stay)',
-      corrections_ambiguous_key = ambiguous_corrections_text(problem),
-      text_added_to_empty = "the transcript has no text in this segment, so text cannot be added to it;"
-        .. " keep it empty or restore the original",
-      split_without_words = "a speaker change in this segment needs its word timestamps, and the transcript JSON has none"
-        .. " for it (or for a segment merged into it); remove the speaker change",
-      split_word_sentences = "the text has "
-        .. tostring(problem.text)
-        .. " sentences but the word timestamps "
-        .. tostring(problem.words)
-        .. "; with a speaker change the text must have as many sentences as the word timestamps: restore the sentence ends, or remove the speaker change",
-      split_repeated_sentence = "the sentence '" .. tostring(problem.sentence) .. "' occurs " .. tostring(
-        problem.count
-      ) .. " times in the segment, so a speaker change cannot point at one of them; remove the speaker change",
-      corrections_orphan_insert_note = "corrections.json has a note ("
-        .. tostring(problem.note)
-        .. ") on the untimed insert after '"
-        .. tostring(problem.key)
-        .. "' with the reply '"
-        .. tostring(problem.reply)
-        .. "', which the proofreading file no longer has; restore the reply line under that segment, or remove the note",
-      corrections_unknown_speaker = "corrections.json names the speaker label "
-        .. table.concat(problem.labels or {}, ", ")
-        .. " in `speakers`, which no segment has any more (hljod: talaretiketter finns inte i transkriptet);"
-        .. " restore a line with that label, or remove the name from `speakers`",
-      corrections_orphan_note = "corrections.json key '"
-        .. tostring(problem.key)
-        .. "' names no segment but carries a note ("
-        .. tostring(problem.note)
-        .. "); change the key to the start of the segment it belongs to, or remove the note",
-    }
-  return (texts[rule] or rule) .. hint_text(problem)
+  local texts = {
+    inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line before it, or remove the timestamp",
+    inline_label = "a speaker label ("
+      .. tostring(problem.label)
+      .. ":) stands inside the line (two lines joined?); split the line before the label, or remove the label",
+    unknown_label = "'"
+      .. tostring(problem.label)
+      .. "' is not a speaker of the transcript; use a speaker of the transcript, or write ': ' first on the line"
+      .. " if the text has no speaker",
+    malformed_timestamp = "the timestamp does not parse; write it as [mm:ss.cc] followed by a space",
+    orphan_line = "text before the first timestamp; move it under a timestamped line or remove it",
+    empty_label = "a speaker label without text; add the text or remove the label",
+    unmatched_timestamp = "no segment of the transcript starts at this timestamp; restore the original timestamp",
+    leading_segment_missing = "the segment at "
+      .. tostring(problem.at)
+      .. " is missing before this line and has no line above to join; restore its line above this one",
+    empty_file = "the file has no timestamped lines but the transcript has "
+      .. tostring(problem.count)
+      .. " segments; restore the lines (one timestamped line per segment)",
+    merged_segment_without_words = "the segment at "
+      .. tostring(problem.at)
+      .. " lost its timestamp and none of its words is left under this line, so it cannot be told from a deleted"
+      .. " line; restore the line, or keep the timestamp if the text should go or be rewritten completely",
+    ambiguous_key = ambiguous_key_text(problem),
+    corrections_global_insert = "corrections.json has 'global' rules or 'insert' rules with times, which --proof cannot"
+      .. " combine with a proofreading file; make those changes as edits in the proofreading file and remove them"
+      .. ' from corrections.json (an insert with "untimed": true is replaced by the file and may stay)',
+    corrections_ambiguous_key = ambiguous_corrections_text(problem),
+    text_added_to_empty = "the transcript has no text in this segment, so text cannot be added to it;"
+      .. " keep it empty or restore the original",
+    corrections_orphan_insert_note = "corrections.json has a note ("
+      .. tostring(problem.note)
+      .. ") on the untimed insert after '"
+      .. tostring(problem.key)
+      .. "' with the reply '"
+      .. tostring(problem.reply)
+      .. "', which the proofreading file no longer has as a line of its own with the same text at the same place"
+      .. " (a reply changed, removed or joined with more text by the same speaker has no place for the note);"
+      .. " restore the reply line under that segment, or remove the note",
+    corrections_orphan_part_note = "corrections.json has a note ("
+      .. tostring(problem.note)
+      .. ") on the words '"
+      .. tostring(problem.text)
+      .. "' of the segment at "
+      .. tostring(problem.key)
+      .. ", which the proofreading file no longer has in the same place; restore those words, or remove the note",
+    corrections_invalid_parts = "corrections.json is not valid for hljod: "
+      .. tostring(problem.detail)
+      .. " (key '"
+      .. tostring(problem.key)
+      .. "'); correct the `parts` rule or remove it",
+    corrections_stale_parts = "the `parts` rule of corrections.json under "
+      .. table.concat(problem.keys or {}, ", ")
+      .. " does not fit the words of the transcript (the transcript changed, or the rule was edited by hand);"
+      .. " remove the rule, or make it fit the machine's words",
+    corrections_merge_without_start = "corrections.json merges a segment that has no start time ("
+      .. table.concat(problem.keys or {}, ", ")
+      .. "), which the proofreading file never shows, so the notes among the words of the joined text"
+      .. " have no reliable place; remove the merge rule",
+    corrections_unknown_speaker = "corrections.json names the speaker label "
+      .. table.concat(problem.labels or {}, ", ")
+      .. " in `speakers`, which no segment has any more (hljod: talaretiketter finns inte i transkriptet);"
+      .. " restore a line with that label, or remove the name from `speakers`",
+    corrections_orphan_note = "corrections.json key '"
+      .. tostring(problem.key)
+      .. "' names no segment but carries a note ("
+      .. tostring(problem.note)
+      .. "); change the key to the start of the segment it belongs to, or remove the note",
+  }
+  return texts[rule] or rule
 end
 
 return M
