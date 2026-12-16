@@ -158,12 +158,29 @@ DAMAGED_LABEL = re.compile(
 )
 
 
-def damaged_lines(t2p, proof_text, known, heard):
-    """(lines whose text begins with a damaged label, problems) as hljod reads the file. `heard`:
-    the texts of the transcript; what the machine wrote on a timestamped line is no damage."""
-    by_machine = {m[0].rstrip() for m in map(DAMAGED_LABEL.match, heard) if m}
+def damaged_lines(t2p, proof_text, known, machine_segments):
+    """(lines whose text begins with a damaged label, problems) as hljod reads the file. A label
+    the machine itself wrote first in a segment is no damage on the timestamped line of that
+    segment: the line is paired with its segment by hljod's own matching (_match_with_offset, the
+    clip file's offset included), and in a row of several segments any of them may be the one. A
+    line that matching has no row for (the file does not match, or the row is right above a line
+    that did not) is judged against every segment, so that no untouched file is warned about."""
+
+    def label_of(text):
+        found = DAMAGED_LABEL.match(text.strip())
+        return found[0].rstrip() if found else None
+
+    everywhere = {label_of(seg["text"]) for seg in machine_segments} - {None}
     lines = [t2p._normalize_proof_line(line) for line in proof_text.split("\n")]
     segments, problems = t2p._scan_proof_lines(lines, known)
+    rows = {}
+    try:
+        triples, _ = t2p._match_with_offset(segments, machine_segments)
+    except t2p.CorrectionsError as exc:
+        triples = getattr(exc, "triples", [])
+    for proof, seg, merged in triples:
+        if not proof.get("broken"):
+            rows[proof["lnum"]] = {label_of(member["text"]) for member in [seg, *merged]} - {None}
     stamped = set()
     for line in lines:
         timed = t2p._parse_proof_timestamped(line)
@@ -178,7 +195,7 @@ def damaged_lines(t2p, proof_text, known, heard):
             named = re.match(r"(.*?)\s*:(?:\s|$)", part["text"])
             # A name that a timestamped line has is a speaker to hljod.nvim's reader.
             begins = DAMAGED_LABEL.match(part["text"])
-            if timed and begins and begins[0].rstrip() in by_machine:
+            if timed and begins and begins[0].rstrip() in rows.get(part["lnum"], everywhere):
                 continue
             if begins and not explicit and not (named and named[1] in stamped):
                 out.add(part["lnum"])
@@ -189,10 +206,9 @@ def known_difference(t2p, json_path, proof_text, corrections, plugin):
     """(the plugin's problems without the known difference, why that difference is not as it
     should be). The warnings must be for just the lines that hljod reads as text and that begin
     with a damaged label, and hljod must not refuse those lines itself."""
-    known = {seg["speaker"] for seg in t2p.load_segments_from_json(str(json_path))}
-    known |= set((corrections or {}).get("speakers") or {})
-    heard = [seg["text"].strip() for seg in t2p.load_segments_from_json(str(json_path))]
-    want, problems = damaged_lines(t2p, proof_text, known, heard)
+    loaded = t2p.load_segments_from_json(str(json_path))
+    known = {seg["speaker"] for seg in loaded} | set((corrections or {}).get("speakers") or {})
+    want, problems = damaged_lines(t2p, proof_text, known, loaded)
     got = {p["lnum"] for p in plugin if p["rule"] == "damaged_label"}
     why = [f"damaged_label: hljod.nvim {sorted(got)}, expected {sorted(want)}"] if got != want else []
     refused = {int(n) for problem in problems for n in re.findall(r"rad (\d+):", problem)}
@@ -1198,6 +1214,26 @@ def damaged_label_cases():
     case("written by the machine", ["[00:00.00] SPEAKER_00: SPEAKER_01: ja", last], said)
     case("written by the machine, and again on a line", ["[00:00.00] SPEAKER_00: SPEAKER_01: ja", "SPEAKER_01:Nej", last], said, {"damaged_label"})
     case("another one than the machine's", ["[00:00.00] SPEAKER_00: SPEAKER_O1: ja", last], said, {"damaged_label"})
+    # The machine's label is no damage on the line of its own segment only: {the same segment,
+    # another segment, a clip file with an offset, an older file that merges two segments} x {the
+    # label as the machine wrote it, another damaged label}.
+    heard = "[00:00.00] SPEAKER_00: SPEAKER_01 ja"
+    said = machine((0.0, "SPEAKER_01 ja"), (5.0, "Ja."))
+    clip = machine((10.0, "SPEAKER_01 ja"), (15.0, "Ja."))
+    joined = machine((0.0, "SPEAKER_01 ja"), (5.0, "SPEAKER_01 nej"), (10.0, "Ja."))
+    case("same segment, as the machine wrote it", [heard, last], said)
+    case("same segment, another damaged label", ["[00:00.00] SPEAKER_00: SPEAKER_O1 ja", last], said, {"damaged_label"})
+    case("another segment, as the machine wrote it", [heard, "[00:05.00] SPEAKER_01 Nej"], said, {"damaged_label"})
+    case("another segment, another damaged label", [heard, "[00:05.00] SPEAKER_O1 Nej"], said, {"damaged_label"})
+    case("clip file, as the machine wrote it", [heard, last], clip)
+    case("clip file, as the machine wrote it, on another line", [heard, "[00:05.00] SPEAKER_01 Nej"], clip, {"damaged_label"})
+    case("clip file, another damaged label", ["[00:00.00] SPEAKER_00: SPEAKER_O1 ja", last], clip, {"damaged_label"})
+    two_in_one = "[00:00.00] SPEAKER_00: SPEAKER_01 ja SPEAKER_01 nej"
+    case("merged row, as the machine wrote it", [two_in_one, "[00:10.00] SPEAKER_00: Ja."], joined)
+    case("merged row, as the machine wrote it, on another line", [two_in_one, "[00:10.00] SPEAKER_01 Ja."], joined, {"damaged_label"})
+    case("merged row, another damaged label", ["[00:00.00] SPEAKER_00: SPEAKER_O1 ja SPEAKER_01 nej", "[00:10.00] SPEAKER_00: Ja."], joined, {"damaged_label"})
+    # No row to place the line in: the file does not match, so nothing is warned about on the label.
+    case("a file that does not match, the machine's label", [heard, "[00:07.00] SPEAKER_00: Ja."], said, {"unmatched_timestamp"})
     # What else is wrong is still found, and hljod's other checks still run.
     case("and a deleted line", [first, "SPEAKER_: Mm."], two, {"damaged_label", "merged_segment_without_words"})
     case("and two asterisks on the line: one problem", [first, "SPEAKER_: **Mm**", last], two, {"strong_emphasis"})
