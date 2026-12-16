@@ -3,6 +3,7 @@
 -- proofreading-line grammar. Pure: callers decode the JSON and read the files.
 local parser = require("hljod.parser")
 local pyunicode = require("hljod.pyunicode")
+local aside_at = parser.aside_at
 local bit = require("bit")
 
 local M = {}
@@ -11,8 +12,8 @@ local M = {}
 -- Save warnings: edits that transcript2pandoc.py --proof refuses.
 --
 -- This section mirrors hljod's proofreading-file conversion (transcript2pandoc.py
--- as of krissen/hljod@6d338d3, the word-parts conversion of hljod#25 and #26, the
--- transcription marks of hljod#43 and the pauses of hljod#13: _scan_proof_lines, _match_proof_segments,
+-- as of krissen/hljod@50379e9, the word-parts conversion of hljod#25 and #26, the
+-- transcription marks of hljod#43 and #46 and the pauses of hljod#13: _scan_proof_lines, _match_proof_segments,
 -- _match_with_offset, _proof_runs, read_marks, _align_runs, _deleted_members,
 -- _diff_pieces, _segment_key, _stale_parts, _carry_placed_notes, _unmarked_word,
 -- corrections_from_proof). One comment per rule names the function it follows;
@@ -125,7 +126,8 @@ end
 -- The transcription marks (hljod#43): hljod: read_marks. What was said in a text, without the
 -- marks a proofreader writes in it:
 --   *so*        emphasis, closed and with no space just inside
---   <laughs>    a sound, the same as [laughs]
+--   <laughs>    something that is heard or happens
+--   [hesitant:] the transcriber's own words: how the following is said, or a comment
 --   temple..    a pause, two dots or more; (2s) and (2 s) give it in figures
 --   houses= So  the speaker goes straight on
 --   ↑so↑ ↓so↓   raised and lowered voice
@@ -165,31 +167,6 @@ local function replace_marks(text, openers, match)
   return table.concat(out)
 end
 
---- hljod: _ANY_SOUND at byte `at`, a "<" or a "[": a letter, then word characters, spaces, commas,
---- full stops and hyphens, the last one a word character. Returns the byte after it, or nil.
-local function sound_at(text, at)
-  local _, last = text:find("^[%w_ ,.%-\128-\255]+", at + 1)
-  local closer = text:byte(at) == 0x3C and ">" or "]"
-  if not last or text:sub(last + 1, last + 1) ~= closer then
-    return nil
-  end
-  if char_kind(char_at(text, at + 1)) ~= "letter" or not is_word_kind(char_kind(char_before(text, last + 1))) then
-    return nil
-  end
-  local from = at + 1
-  while true do
-    local high = text:find("[\128-\255]", from)
-    if not high or high > last then
-      return last + 2
-    end
-    local char = char_at(text, high)
-    if not is_word_kind(char_kind(char)) then
-      return nil
-    end
-    from = high + #char
-  end
-end
-
 --- hljod: _TIMED_PAUSE at byte `at`, a "(": digits, a fraction, one space or none, "s". Returns
 --- the byte after it, or nil. With `any_case` as re.IGNORECASE reads it (the long s counts).
 local function timed_pause_at(text, at, any_case)
@@ -219,7 +196,7 @@ end
 local HOLE, PAUSE, GO_ON = "\238\128\128", "\238\128\129", "\238\128\130"
 
 --- The machine's text as read_marks needs it when a text is compared with it word by word (its
---- `keep`): the words, and the sounds and timed pauses, in two sets that are made when asked for.
+--- `keep`): the words, and the sounds, comments and timed pauses, in two sets that are made when asked for.
 --- hljod looks for each mark anywhere in the text; a mark can only stand where one of the same
 --- form starts, so the set holds the same ones and a text with many marks costs one pass.
 local function machine_signs(text)
@@ -232,7 +209,7 @@ local function machine_signs(text)
         end
       else
         replace_marks(text, "[<%[(]", function(at)
-          local after = (text:byte(at) == 0x28 and timed_pause_at or sound_at)(text, at)
+          local after = (text:byte(at) == 0x28 and timed_pause_at or aside_at)(text, at)
           if after then
             set[text:sub(at, after - 1)] = true
           end
@@ -293,7 +270,7 @@ local function read_marks(text, keep)
   text = text:gsub("\226\134[\145\147]", "") -- the arrows
 
   text = replace_marks(text, "[<%[]", function(at)
-    local after = sound_at(text, at)
+    local after = aside_at(text, at)
     if after then
       local mark = text:sub(at, after - 1)
       return after, keep and keep.marks[mark] and mark or " "
@@ -306,7 +283,7 @@ local function read_marks(text, keep)
       return after, keep and keep.marks[mark] and mark or (" " .. PAUSE .. " ")
     end
   end)
-  -- What is left around a sound.
+  -- What is left around a sound or a comment.
   flat = parser.flat_spaces(text)
   text = replace_marks(text, "%(", function(at)
     return flat:match("^%(%s*%)()", at), " "
@@ -593,7 +570,7 @@ local function parse_proof(lines, known, strict)
     if text:find("%[%d+:%d+%.%d+%]") then
       return { lnum = lnum, rule = "inline_timestamp", category = "inline" }
     end
-    for pos, token in parser.flat_spaces(text):gmatch("()(%S+)") do
+    for pos, token in parser.flat_spaces(parser.without_comment_colons(text)):gmatch("()(%S+)") do
       local label = token:match("^([^:]+):$")
       if pos > 1 and label and is_label(label) then
         return { lnum = lnum, rule = "inline_label", category = "inline", label = label }
@@ -663,7 +640,7 @@ local function parse_proof(lines, known, strict)
       else
         local empty = parser.empty_label(line)
         local labelled, rest_text = parser.split_label(line)
-        if line:match("^%[%d") then
+        if parser.damaged_timestamp(line) then
           broken_line({ lnum = lnum, rule = "malformed_timestamp", category = "malformed" })
         elseif #segments == 0 then
           problems[#problems + 1] = { lnum = lnum, rule = "orphan_line", category = "orphan" }
@@ -1043,7 +1020,7 @@ local function deleted_members(row)
     end
   end
   if left > 0 then
-    -- As typed, for a segment that is only a sound or a pause, with no words to find, and for the
+    -- As typed, for a segment that is only a sound, a comment or a pause, with no words to find, and for the
     -- machine's own brackets and asterisks, which may pair up across two segments.
     local function counts(i)
       local number = typed_member[i]
@@ -1328,7 +1305,7 @@ end
 
 --- hljod: _align_runs, the ranges. `said` has the words of each of the row's speaker runs
 --- (_proof_runs) without marks, { words, runs_on } as read_marks gives them with the machine's text
---- kept (a sound or a pause stands for nothing the machine heard), and `base_text` is the machine's
+--- kept (a sound, a comment or a pause stands for nothing the machine heard), and `base_text` is the machine's
 --- text for the row. Returns { first, end } (0-based, end excluded) for each run, following on each
 --- other from 0 to the last word.
 local function align_ranges(base_text, said)

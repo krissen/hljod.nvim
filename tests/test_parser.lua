@@ -639,4 +639,70 @@ T["speaker_digits names the SPEAKER_nn labels only"] = function()
   MiniTest.expect.equality(parser.speaker_digits(""), nil)
 end
 
+-- "[...]" is the transcriber's comment (hljod#46): a colon in it ends no label, and a line may
+-- begin with one that begins with a digit.
+
+T["a colon in a comment ends no label, for the reader or the writer"] = function()
+  local eq = MiniTest.expect.equality
+  for _, case in ipairs({
+    { "[trevande:] Jag vet.", "", "[trevande:] Jag vet." },
+    { "[syftar på: rektorn] Jag", "", "[syftar på: rektorn] Jag" },
+    { "Jag [syftar på: rektorn]", "", "Jag [syftar på: rektorn]" },
+    { "[trevande:]", "", "[trevande:]" },
+    { "SPEAKER_01: [trevande:] Jag", "SPEAKER_01", "[trevande:] Jag" },
+    { "Anna [viskar: tyst]: Jag", "Anna [viskar: tyst]", "Jag" },
+    { "[så] Anna: Jag", "[så] Anna", "Jag" },
+    { "[00: 5] Jag", "[00", "5] Jag" }, -- no letter, so no comment
+    { "<syftar på: rektorn> Jag", "<syftar på", "rektorn> Jag" },
+    { "[syftar på: (rektorn)] Jag", "[syftar på", "(rektorn)] Jag" },
+  }) do
+    local line, speaker, text = "[00:01.00] " .. case[1], case[2], case[3]
+    local segment = parser.parse_line(line)
+    eq({ segment.speaker, segment.text }, { speaker, text })
+    eq(line:sub(segment.text_col0 + 1), text)
+  end
+  local data = { segments = { { start = 1, text = "[trevande:] Jag vet." }, { start = 2, text = "Hon sa: ja" } } }
+  eq(parser.json_to_proof_lines(data), { "[00:01.00] [trevande:] Jag vet.", "[00:02.00] : Hon sa: ja" })
+end
+
+T["a line that begins with a comment is text of the line above, in every reader"] = function()
+  local eq = MiniTest.expect.equality
+  local comments = { "[2 personer skrattar] ja", "[2 på: ja] ja", "[syftar på: rektorn] ja", "[90-tal]" }
+  for _, comment in ipairs(comments) do
+    local lines = { "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Mm.", comment, "[00:05.00] SPEAKER_00: Tack." }
+    eq(parser.unparsed_lines(lines), {})
+    local part = parser.parse_lines(lines)[1].parts[3]
+    eq({ part.lnum, part.speaker, part.text, part.text_col0 }, { 3, "SPEAKER_01", comment, 0 })
+    eq(parser.starts_a_speaker_line(lines, 3), false)
+    eq(parser.speakers_in(lines), { SPEAKER_00 = true, SPEAKER_01 = true })
+    eq(parser.to_srt(lines, 6):find("[SPEAKER_01]: Mm. " .. comment, 1, true) ~= nil, true)
+    table.remove(lines, 1)
+    table.remove(lines, 1)
+    eq(parser.unparsed_lines(lines), { { lnum = 1, category = "orphan" } })
+  end
+  for _, stamp in ipairs({
+    "[00:o1.00]",
+    "[00:05,00]",
+    "[00:05.00]ja",
+    "[12]",
+    "[12:30 ja]",
+    "[1oO lI]",
+    "[1 a]",
+    "[2 ja",
+  }) do
+    local lines = { "[00:00.00] SPEAKER_00: Hej.", stamp .. " ja" }
+    eq(parser.unparsed_lines(lines), { { lnum = 2, category = "malformed" } })
+  end
+end
+
+T["a long line is searched for comments in one pass"] = function()
+  for _, piece in ipairs({ "[", "[å", "[a:", "[1:1] ", "[a: b] " }) do
+    local text = "[1" .. piece:rep(60000)
+    local started = os.clock()
+    parser.split_label(text)
+    parser.damaged_timestamp(text)
+    MiniTest.expect.equality(os.clock() - started < 3, true)
+  end
+end
+
 return T
