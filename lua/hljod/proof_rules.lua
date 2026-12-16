@@ -328,15 +328,14 @@ end
 -- Parsed decimal keys (rounded to 0.1 s), by key; cleared per save_problems call.
 local key_cache = {}
 
---- hljod: _segment_start_matches. A key names a segment's start: a key with a decimal point
---- (MM:SS.s) names the segments whose start is that to 0.1 s, any other (MM:SS) those with that
---- time column. See segments_named.
--- The segments a key names, as the list of those for which start_matches is true, in the order
--- of the list they are looked up in. One index for each list and save (by the time column and by
--- the start to 0.1 s), so that the keys of the corrections file and the rows of the file do not
--- each go through every segment: that would be a pass for each key, the square of the segments.
+-- The index behind segments_named, one for each list of segments and save: by the time column and
+-- by the start to 0.1 s. Without it the keys of the corrections file and the rows of the file
+-- would each go through every segment, which is the square of the segments.
 local name_index = {}
 
+--- hljod: _segment_start_matches. The segments of the list `all` that `key` names, in the order
+--- of the list: a key with a decimal point (MM:SS.s) names those whose start is that to 0.1 s, any
+--- other (MM:SS) those with that time column.
 local function segments_named(all, key)
   local index = name_index[all]
   if not index then
