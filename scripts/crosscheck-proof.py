@@ -24,6 +24,10 @@ Usage:
   python3 -I scripts/crosscheck-proof.py --hljod DIR --chars
       every Unicode code point through hljod's _bare_words and hljod.nvim's
       proof_rules.bare_words (the words that tell a new reply from a speaker change)
+  python3 -I scripts/crosscheck-proof.py --hljod DIR --costs
+      60000 random pairs of words through hljod's _word_change_cost, hljod.nvim's with
+      the bounds that spare most comparisons, and hljod.nvim's without them: all three
+      must give the same cost
 
 DIR is a hljod checkout (it holds transcript2pandoc.py; reading it is enough,
 nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
@@ -136,9 +140,10 @@ def hljod_verdict(t2p, json_path, proof_text, corrections):
         existing = t2p.normalize_corrections(corrections) if corrections else None
         data, _ = t2p.corrections_from_proof(segments, proof_text.split("\n"), existing)
     except IndexError as exc:
-        # hljod's _note_stretch reads row["ranges"][run], which a row of a segment without
-        # machine text does not have: it crashes where it should refuse (reported upstream).
-        if "_note_stretch" in "".join(traceback.format_tb(exc.__traceback__)):
+        # hljod's _place_notes and _note_stretch read row["ranges"][run], which a row of a
+        # segment without machine text does not have: they crash where they should refuse
+        # (krissen/hljod#38).
+        if "_carry_placed_notes" in "".join(traceback.format_tb(exc.__traceback__)):
             return [("hljod bug", None)], repr(exc), 0
         raise
     except t2p.CorrectionsError as exc:
@@ -385,7 +390,7 @@ def reply_cases():
             set(),
         ),
         (
-            "a no-break space after a label: a cut sentence is still a refused speaker change",
+            "a no-break space after a label: a cut sentence and a speaker change are accepted",
             ["[00:00.00] SPEAKER_00: Vi ses", "SPEAKER_01:\u00a0Mm."],
             machine((0.0, "Vi ses sen igen")),
             None,
@@ -434,7 +439,7 @@ def reply_cases():
             set(),
         ),
         (
-            "advice: the cut word left in [reply]",
+            "the cut word left in above a reply [reply]",
             ["[00:00.00] SPEAKER_00: Jag tror det men", "SPEAKER_01: Mm."],
             machine((0.0, "Jag tror det men")),
             None,
@@ -448,7 +453,7 @@ def reply_cases():
             set(),
         ),
         (
-            "advice: the cut words left in [reply]",
+            "the cut words left in above a reply [reply]",
             ["[00:00.00] SPEAKER_00: Vi sågs sen igår på torget.", "SPEAKER_01: Ja."],
             machine((0.0, "Vi sågs sen igår på torget.")),
             None,
@@ -462,7 +467,7 @@ def reply_cases():
             set(),
         ),
         (
-            "advice: the moved words left in above [reply]",
+            "the moved words left in above a reply [reply]",
             ["[00:00.00] SPEAKER_00: Ja nej. Det är bra", "SPEAKER_01: Ja nej."],
             machine((0.0, "Ja nej. Det är bra")),
             None,
@@ -1237,7 +1242,7 @@ def builtin_cases():
             set(),
         ),
         (
-            "advice: the speaker change removed (words, repeated sentence)",
+            "no speaker change (words, repeated sentence)",
             ["[00:00.00] SPEAKER_00: Ja. Nej. Ja."],
             {
                 "segments": [
@@ -1253,7 +1258,7 @@ def builtin_cases():
             set(),
         ),
         (
-            "advice: the speaker change removed (no word timestamps)",
+            "no speaker change (no word timestamps)",
             ["[00:00.00] SPEAKER_00: Hej. Ja."],
             {"segments": [{"start": 0.0, "text": "Hej. Ja.", "speaker": "SPEAKER_00"}]},
             None,
@@ -1342,14 +1347,14 @@ def builtin_cases():
             {"leading_segment_missing"},
         ),
         (
-            "speaker change in a segment without word timestamps",
+            "speaker change in a segment without word timestamps (accepted, hljod#25)",
             ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja."],
             {"segments": [{"start": 0.0, "text": "Hej. Ja.", "speaker": "SPEAKER_00"}]},
             None,
             set(),
         ),
         (
-            "speaker change where the words end sentences elsewhere",
+            "speaker change where the words end sentences elsewhere (accepted, hljod#25)",
             ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Ja."],
             {
                 "segments": [
@@ -1904,7 +1909,7 @@ def synthetic_transcript(rng):
             rng.choice(VOCAB) for _ in range(rng.choice([0, 1, 2, 3, 4, 5]))
         )
         if text and rng.random() < 0.15:
-            text += " " + text.split()[-1]  # a repeated last word (_missing_tail)
+            text += " " + text.split()[-1]  # a repeated last word
         words_of_text = text.split()
         text = spaced_text(rng, text)
         seg = {
@@ -2020,8 +2025,8 @@ def synthetic_edit(rng, lines):
                 label = rng.choice(["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"])
                 lines[pick : pick + 1] = [" ".join(words[:-1]), f"{label}: {rng.choice(REPLIES)}"]
         elif kind == "dotreply":
-            # Two sentences read as one, its last words rewritten, and a reply: a
-            # rewritten sentence that may be read as the speaker change it replaces.
+            # Two sentences read as one, its last words rewritten, and a reply: the
+            # alignment decides whether the reply is a speaker change or a missed reply.
             words = line.split(" ")
             if len(words) > 3:
                 words[-1] = rng.choice(["x", "y.", "Okej."])
@@ -2229,6 +2234,65 @@ def check_chars():
     return not wrong
 
 
+def check_costs(t2p):
+    """Compare hljod's _word_change_cost with proof_rules.word_change_cost (with the bounds that
+    leave out most comparisons) and without them, on random pairs of words: short words of a
+    small alphabet (alike by chance), words with a changed letter, an added or a dropped one,
+    swapped neighbours, repeated letters, and Swedish words with å, ä and ö."""
+    rng = random.Random(7)
+    pairs = []
+
+    def word(alphabet, low=1, high=12):
+        return "".join(rng.choice(alphabet) for _ in range(rng.randint(low, high)))
+
+    alphabets = ["ab", "abc", "abcde", "aeinrst", "abcdefghijklmnopqrstuvwxyz", "aeiouåäöstrnl", "aåbä\u0301ß1-"]
+    for _ in range(60000):
+        alphabet = rng.choice(alphabets)
+        old = word(alphabet)
+        kind = rng.randrange(6)
+        if kind == 0:
+            new = word(alphabet)
+        elif kind == 1 and len(old) > 1:
+            at = rng.randrange(len(old))
+            new = old[:at] + rng.choice(alphabet) + old[at + 1 :]
+        elif kind == 2:
+            at = rng.randrange(len(old) + 1)
+            new = old[:at] + rng.choice(alphabet) + old[at:]
+        elif kind == 3 and len(old) > 1:
+            at = rng.randrange(len(old))
+            new = old[:at] + old[at + 1 :]
+        elif kind == 4 and len(old) > 2:
+            at = rng.randrange(len(old) - 1)
+            new = old[:at] + old[at + 1] + old[at] + old[at + 2 :]
+        else:
+            new = old * rng.randint(1, 3) + word(alphabet, 0, 3)
+        pairs.append((old, new))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "pairs.txt"
+        path.write_text("\n".join(f"{o}\t{n}" for o, n in pairs) + "\n", encoding="utf-8")
+        run = subprocess.run(
+            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "word_costs.lua"), str(path)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+    if run.returncode != 0:
+        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+    got = [tuple(int(n) for n in line.split()) for line in run.stdout.split("\n") if line]
+    wrong = []
+    ranges = collections.Counter()
+    for (old, new), (bounded, unbounded) in zip(pairs, got, strict=True):
+        want = t2p._word_change_cost(old, new)
+        ranges["alike (cost < 100)" if want < 100 else "unlike (cost 100)" if want == 100 else "equal"] += 1
+        if not want == bounded == unbounded:
+            wrong.append((old, new, want, bounded, unbounded))
+    print(f"{len(pairs)} pairs ({dict(ranges)}), {len(wrong)} differ")
+    for old, new, want, bounded, unbounded in wrong[:10]:
+        print(f"  {old!r} -> {new!r}: hljod {want} bounded {bounded} unbounded {unbounded}")
+    return not wrong
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -2248,6 +2312,11 @@ def main():
         help="compare hljod's _bare_words with hljod.nvim's for every code point",
     )
     parser.add_argument(
+        "--costs",
+        action="store_true",
+        help="compare hljod's _word_change_cost with hljod.nvim's, with and without its bounds",
+    )
+    parser.add_argument(
         "--seed", type=int, default=1, help="seed for --fuzz (default 1)"
     )
     parser.add_argument(
@@ -2265,6 +2334,8 @@ def main():
 
     if args.chars:
         sys.exit(0 if check_chars() else 1)
+    if args.costs:
+        sys.exit(0 if check_costs(t2p) else 1)
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         if args.fuzz:
