@@ -84,8 +84,11 @@ local function type_slowly(child, ...)
 end
 
 --- Put the cursor on { line, column } with the position events held back, then release them in
---- the same call that queues the first keys: an event that arrives after the keys finds the mode
---- already changed, which is what the plugin has to see. The rest of the keys follow slowly.
+--- the same call that queues the first keys. Neovim reads those before it runs another event, so an
+--- event that arrives after them finds the mode already changed, which is what the plugin has to
+--- see. The rest of the keys follow slowly, with events in between: the first keys have to leave
+--- plain normal mode, or follow moves the cursor to the heard line before the next ones, as it
+--- should (`qq` and then `i` is two steps, `qqi` is one).
 local function type_from_with(child, send, cursor, first, ...)
   child.lua("_G.hold = true")
   put_cursor(child, cursor[1], cursor[2])
@@ -185,9 +188,9 @@ end
 
 T[":startinsert turns follow off"] = function()
   local child = open_following()
-  child.lua("_G.hold = true")
-  put_cursor(child, 2, 23)
-  child.lua("_G.hold = false; vim.cmd('startinsert')")
+  -- Typed, not run by a call to the child: an event that is queued behind the call would run before
+  -- insert mode starts, and move the cursor.
+  type_from(child, { 2, 23 }, ":startinsert<CR>")
   wait_mode(child, "i")
   eq(follow_state(child), { false, false })
   type_slowly(child, "XY", "<Esc>")
@@ -496,8 +499,8 @@ end
 T["a dot repeat and a macro that enter insert mode: follow is turned off and text lands in place"] = function()
   for _, case in ipairs({ "dot", "macro" }) do
     local child = open_following()
-    -- Typed once with follow off, then follow on again, and the insert is repeated.
-    type_from(child, { 2, 23 }, "qq", "iX", "<Esc>", "q")
+    -- Typed once, which turns follow off, then follow on again, and the insert is repeated.
+    type_from(child, { 2, 23 }, "qqiX", "<Esc>", "q")
     wait_mode(child, "n")
     child.lua("require('hljod.player').toggle_follow(0)")
     eq(follow_state(child), { true, true })
