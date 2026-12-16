@@ -299,7 +299,12 @@ local function plan_word(key)
     -- an empty line is Vim's own too: `dw` there takes the line, and there is no prefix to take
     return { kind = "native", key = key, count = count }
   end
-  local first = view.reader.span(row)
+  local first, stop = view.reader.span(row)
+  if operator and stop <= first then
+    -- a line with no text (a label alone, a timestamp alone, blanks): nothing to take, and the
+    -- range would go through the prefix to the text of a later line
+    return { kind = "cancel" }
+  end
   local spec = WORD_KEYS[key]
   local kind, inclusive, here = spec.kind, spec.inclusive, false
   if operator and vim.v.operator == "c" and (key == "w" or key == "W") then
@@ -338,7 +343,10 @@ local function plan_sentence(key)
   if is_native(view, row, col) or (operator and view.lines[row] == "") then
     return { kind = "native", key = key, count = count }
   end
-  local first = view.reader.span(row)
+  local first, stop = view.reader.span(row)
+  if operator and stop <= first then
+    return { kind = "cancel" } -- see plan_word
+  end
   local spec = { back = key == "(", empty = true }
   local function list_of(lnum)
     local starts = {}
