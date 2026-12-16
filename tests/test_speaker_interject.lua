@@ -168,6 +168,25 @@ T["the segment table and the revised srt read the three lines as three speakers"
   eq(parts, { { "SPEAKER_01", "bla" }, { "SPEAKER_00", "mm" }, { "SPEAKER_01", "bla bla" } })
 end
 
+T["a name typed over the number that the reader does not know gets the notice, for the reply line"] = function()
+  local child = child_for("builtin", TURN)
+  put_cursor(child, 2, #"[00:10.00] SPEAKER_01: bla ")
+  child.keys(",i")
+  wait_mode(child, "s")
+  child.keys("Zed")
+  child.jump()
+  child.keys("mm")
+  finish(child)
+  eq(lines_of(child)[3], "SPEAKER_Zed: mm")
+  local got = notes(child)
+  eq(#got, 1)
+  eq(
+    got[1]:find("line 3:", 1, true) ~= nil and got[1]:find("SPEAKER_Zed", 1, true) ~= nil,
+    true,
+    { fail_reason = got[1] }
+  )
+end
+
 T["an interjection left empty is an empty label, and the save says so"] = function()
   local child = child_for("builtin", TURN)
   put_cursor(child, 2, #"[00:10.00] SPEAKER_01: bla ")

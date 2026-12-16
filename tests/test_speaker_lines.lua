@@ -1,4 +1,4 @@
--- What the finished line says, and to whom the lines around it belong. `o` and `i` write a
+-- What the finished line says, and to whom the lines around it belong. `o`, `i` and `I` write a
 -- label; typing a digit over its number must name a speaker that exists (not SPEAKER_1 next to
 -- SPEAKER_01), and the lines the key did not write or move must keep the speaker they had,
 -- also when they have no label and follow the cursor line (and so would follow the new line).
@@ -272,7 +272,7 @@ T["F2: no speaker known for the line below: it is left, and a notice says it fol
   eq(contains(got[1], "now follows the new speaker"), true, { fail_reason = got[1] })
 end
 
--- The invariant: {o, i} x {segment with labels, without labels, the speaker only in the
+-- The invariant: {o, I, i} x {segment with labels, without labels, the speaker only in the
 -- transcript} x {nothing below, an unlabelled line, a labelled line, a blank line and an
 -- unlabelled one} x {the suggestion kept, one digit, a new digit}.
 

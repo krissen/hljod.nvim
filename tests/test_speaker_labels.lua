@@ -1,4 +1,4 @@
--- A reply written with `o` or `i` goes to the speaker of its label, in every reader: the segment
+-- A reply written with `o`, `i` or `I` goes to the speaker of its label, in every reader: the segment
 -- table (and so the winbar and the coverage), the revised srt and the save check, which is what
 -- hljod's conversion reads. The label can come from four places, and the reader has to know it
 -- from the same place hljod does: a timestamped line of the buffer, the machine transcript, the

@@ -1,4 +1,4 @@
--- Speaker lines (`o` and `i`) as they are used: the keys are typed into a child Neovim, so
+-- Speaker lines (`o`, `i` and `I`) as they are used: the keys are typed into a child Neovim, so
 -- insert mode, select mode, the snippet's own jumps and undo are the real ones. Nothing here
 -- starts mpv; a session is enough to hold the segment table and the sidecars.
 
