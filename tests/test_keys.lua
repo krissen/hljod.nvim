@@ -368,4 +368,54 @@ T["the historical action names still take overrides"] = function()
   config.setup({})
 end
 
+-- A mapping that is not ours when the plugin lets go of the buffer stays (restore takes away only
+-- what it set), and what was there before comes back only when ours was still there.
+
+local function map_of(buf, lhs)
+  return vim.api.nvim_buf_call(buf, function()
+    return vim.fn.maparg(lhs, "n", false, true)
+  end)
+end
+
+T["restore takes away only its own mappings: one the user put on the key since stays"] = function()
+  config.setup({})
+  local buf = vim.api.nvim_create_buf(false, true)
+  keys.apply(buf, stub_actions(nil))
+  local lhs = keys.effective().play_pause
+  local other = keys.effective().stop
+  vim.keymap.set("n", lhs, "<Cmd>let g:mine = 1<CR>", { buffer = buf, desc = "theirs" })
+  keys.restore(buf)
+  MiniTest.expect.equality(map_of(buf, lhs).desc, "theirs")
+  MiniTest.expect.equality(map_of(buf, other), {}, "the keys that are still ours are taken away")
+  vim.cmd("bwipeout! " .. buf)
+end
+
+T["restore puts back what was on the key before, and a replacement of ours is not overwritten by it"] = function()
+  config.setup({})
+  local buf = vim.api.nvim_create_buf(false, true)
+  local lhs, other = keys.effective().play_pause, keys.effective().stop
+  vim.keymap.set("n", lhs, "<Cmd>let g:before = 1<CR>", { buffer = buf, desc = "before" })
+  vim.keymap.set("n", other, "<Cmd>let g:before = 2<CR>", { buffer = buf, desc = "before2" })
+  keys.apply(buf, stub_actions(nil))
+  -- the user replaces ours on one key, and takes ours away on the other
+  vim.keymap.set("n", lhs, "<Cmd>let g:mine = 1<CR>", { buffer = buf, desc = "theirs" })
+  vim.keymap.del("n", other, { buffer = buf })
+  keys.restore(buf)
+  MiniTest.expect.equality(map_of(buf, lhs).desc, "theirs")
+  MiniTest.expect.equality(map_of(buf, other).desc, "before2")
+  vim.cmd("bwipeout! " .. buf)
+end
+
+T["restore after nothing was replaced: ours go, what was there before comes back"] = function()
+  config.setup({})
+  local buf = vim.api.nvim_create_buf(false, true)
+  local lhs = keys.effective().play_pause
+  vim.keymap.set("n", lhs, "<Cmd>let g:before = 1<CR>", { buffer = buf, desc = "before" })
+  keys.apply(buf, stub_actions(nil))
+  MiniTest.expect.equality(map_of(buf, lhs).desc:find("^hljod") ~= nil, true)
+  keys.restore(buf)
+  MiniTest.expect.equality(map_of(buf, lhs).desc, "before")
+  vim.cmd("bwipeout! " .. buf)
+end
+
 return T

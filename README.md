@@ -217,6 +217,18 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 | Change the speaker of the cursor line to the next one the reader knows | `<localleader>p` |
 | Help | `<localleader>.` (or `:HljodHelp`) |
 
+### Words and sentences
+
+On a proofreading buffer the word keys `w b e ge W B E gE`, the sentence keys `)` and `(` and the text objects `is` and `as` skip the timestamp and the speaker label. Nothing is learned: they are Vim's keys, with the text of the line as the only thing they see.
+
+- Without an operator, a count walks from text to text over the line ends: `w` from the last word of a line goes to the first word of the text of the next, `b` from the first goes to the last of the line above, and an empty line is a stop, as in Vim. A line that is only a label has no text and is passed over, and an operator on it takes nothing.
+- An operator never goes past the end of the text of the line it starts on: `d2w` or `d5w` over a line end takes the rest of the line and stops, and `c` and `y` do the same. Backwards (`db`, `dge`, `d(`) it stops at the first character of the text, and from there takes nothing. No operator takes a timestamp or a label, and none joins two lines. `dVw` takes the line and `dvw` is forced to the other side as in Vim.
+- `)` and `(` go to the beginning of a sentence: `.`, `?` and `!` end one, the closing marks `" ' ) ] > *` after it belong to it. Two dots, three dots, a timed pause such as `(2 s)` and `=` do not end one, nor does a full stop inside `[ ]` or `< >`. A mark before the first word (`*`, a hesitation `[hesitantly:]`) belongs to the sentence it begins, and a full stop before a closing mark ends the sentence with the mark in it. Abbreviations such as `t.ex.` are not known and end one. `)` and `(` set the previous context mark, so `<C-o>` goes back; the word keys do not, as in Vim.
+- With the cursor in the timestamp or the label, and in a file without a timestamp, the keys are Vim's own.
+- The keys follow the options that change what a motion or a Visual range gives, as Vim's do: `selection` (`exclusive` too: `dis` takes the full stop), `virtualedit` (`onemore` and `all`), and `cpoptions` (`cw` is `dw` without `_`). `iskeyword` is read as it is set.
+
+The word keys follow `iskeyword`, as Vim's do. The keys are on by default; `motions = { words = false }` or `motions = { sentences = false }` turns off the word keys or the sentence keys and the objects, separately. A mapping you have on a key, global or buffer-local, is never overwritten. The other keys are `<Plug>(hljod-word-w)` and so on (`-b`, `-e`, `-ge`, `-W`, `-B`, `-E`, `-gE`), `<Plug>(hljod-sentence-next)`, `<Plug>(hljod-sentence-previous)`, `<Plug>(hljod-inner-sentence)` and `<Plug>(hljod-a-sentence)`; in a buffer that is not a proofreading buffer they are Vim's own keys.
+
 Mappings are buffer-local (only on proofreading buffers) and are data: change the prefix with `keys_prefix`, or override any action's complete lhs in `setup({ keys = { play_pause = "..." } })` (or set it to `false` to disable). For example, `require("hljod").setup({ keys_prefix = "§" })` selects the section-sign prefix on a Swedish keyboard, and `require("hljod").setup({ keys = { seek_back_3 = "x" } })` replaces the seek-back-3 suffix with `x`. The action names `seek_back_3`, `seek_forward_3`, `speed_70`, `speed_100` and `speed_140` are historical: they name the key slot, not the amount, which follows the settings above (key descriptions, `:HljodHelp` and the winbar show the configured values). Every mapping carries a description; if you use which-key.nvim the plugin registers a `+hljod` group under the prefix so the menu appears as you type; without which-key everything works the same. The winbar shows the current mode (`LISTEN` / `LOOP mm:ss–mm:ss` / `STOPPED`, with `COMPARE` added while the overlay is on), the speed, and a short key reminder.
 
 The help window groups the keys by what one is doing (playback, loop, speaker lines, moving and reading, annotations, the rest) and shows them as they are mapped in your setup. It scrolls like any window (`j`, `k`, `<C-d>`, `<C-u>`, the mouse wheel); the footer says where in the text you are when not all of it fits, and `q` or `<Esc>` closes it.
@@ -264,6 +276,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
 | `marks` | `u` = `↑`, `n` = `↓` | the marks around a word as surrounds of nvim-surround: a table of keys, each `{ before, after, desc }` or `false` (see [Marks around a word](#marks-around-a-word)) |
 | `snippet_engine` | `"builtin"` | engine for the speaker-line snippets: `"builtin"` (Neovim's `vim.snippet`) or `"luasnip"` (see [Speaker lines](#speaker-lines)) |
+| `motions` | `{ words = true, sentences = true }` | the word keys (`w b e ge W B E gE`), and the sentence keys with `is` and `as`, that skip the timestamp and the label, each on or off (see [Words and sentences](#words-and-sentences)) |
 | `keys_modes` | `{ "n" }` | modes the keys apply in (play from line and loop are always also mapped in visual mode) |
 | `mpv_args_extra` | `{}` | extra arguments passed to mpv |
 
@@ -291,7 +304,7 @@ One persistent `vim.uv` pipe per audio file carries mpv JSON IPC commands, match
 
 Closest neighbours are `subed` (Emacs; persistent mpv connection with `observe_property`, separate sync directions, and a socket per buffer with connection retries), `tsv_edl.vim` (Vim, GPL; play-from-line territory), `transcribe.nvim` (abandoned), and `transcript-audio-controller` (unlicensed). Transcribe! contributed the key scheme as data. The full survey is in `docs/prior-art.md`.
 
-Ideas borrowed (no code copied; subed, tsv_edl.vim and transcribe.nvim are GPL and transcript-audio-controller has no license): the persistent connection with a single `time-pos` observation, loop margins before/after (back N, loop M), a socket per audio file with connect retries and stale-socket cleanup, percent-based speed keys with ±3 steps as a data table, and play-from-line as the manual sync primitive. Everything mpv already does (ab-loop, speed with pitch correction, showwaves, two subtitle tracks, `sub-reload`) is left to mpv; the plugin writes only what mpv does not do.
+Ideas borrowed (no code copied; subed, tsv_edl.vim and transcribe.nvim are GPL and transcript-audio-controller has no license): the persistent connection with a single `time-pos` observation, loop margins before/after (back N, loop M), a socket per audio file with connect retries and stale-socket cleanup, percent-based speed keys with ±3 steps as a data table, and play-from-line as the manual sync primitive. The word and sentence keys take the mechanics of vim-wordmotion and nvim-spider (counts and the `cw` rule), not their code; the survey is in `docs/prior-art.md`. Everything mpv already does (ab-loop, speed with pitch correction, showwaves, two subtitle tracks, `sub-reload`) is left to mpv; the plugin writes only what mpv does not do.
 
 ## Limitations
 
