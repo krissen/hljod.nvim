@@ -1492,11 +1492,16 @@ end
 --- so nothing is heard from the old place.
 local function resume_rewound(session, note, rewind, cb)
   local proc, bound = session.process, session.bufnr
-  if note.generation ~= position_generation(session) then
+  if (note.own_generation or note.generation) ~= position_generation(session) then
     -- A position writer (seek key, play, loop) ran since the pause.
     note.moved = true
   end
   local token = begin_writes(session, { "position", "pause" })
+  if not note.moved then
+    -- This action's own position write is not a change by the user: a
+    -- later press of the key, with this chain cut short, still rewinds.
+    note.own_generation = position_generation(session)
+  end
   session.resume_pending = { token = token, at = vim.uv.now() }
   local function fail(err)
     if session.resume_pending and session.resume_pending.token == token then

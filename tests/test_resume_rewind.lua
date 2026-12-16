@@ -368,6 +368,53 @@ T["the second listening is logged as listened time, without a joined or negative
   MiniTest.expect.equality(second, true)
 end
 
+--- Three presses (resume, pause, resume) with the first chain at some
+--- stage: the result is playing, from the first resume point, never further
+--- back, and no further forward than the playing since (so it was rewound).
+local function three_presses(wait_between)
+  local noted = play_and_pause(14, 1.5)
+  local point = noted - 5
+  toggle()
+  wait_between(1)
+  toggle()
+  wait_between(2)
+  toggle()
+  helpers.wait_until(function()
+    return session.paused == false
+  end, "playing after three presses")
+  vim.wait(400)
+  helpers.wait_until(function()
+    return session.paused == false
+  end, "still playing")
+  local pos = current_pos()
+  MiniTest.expect.equality(pos >= point - 0.3, true, { fail_reason = "went back too far: " .. pos .. " < " .. point })
+  MiniTest.expect.equality(pos <= point + 4, true, { fail_reason = "not rewound: " .. pos .. " > " .. point })
+end
+
+T["three quick presses, nothing waited for: playing from the resume point"] = function()
+  three_presses(function() end)
+end
+
+T["three presses, the first chain has written its seek and unpause"] = function()
+  three_presses(function(n)
+    if n == 1 then
+      helpers.wait_until(function()
+        return session.resume_point ~= nil
+      end, "first chain wrote its seek")
+    end
+  end)
+end
+
+T["three presses, each landing in the pause property before the next"] = function()
+  three_presses(function(n)
+    helpers.wait_until(function()
+      return session.paused == (n == 2)
+    end, "pause property after press " .. (n == 1 and "1" or "2"))
+    -- The pause noted after press 2 sits at the rewound position.
+    vim.wait(150)
+  end)
+end
+
 T["the setting is validated like its neighbours"] = function()
   for _, bad in ipairs({ -1, "5", true, {} }) do
     local ok, err = pcall(config.setup, { resume_rewind_seconds = bad })
