@@ -1,4 +1,6 @@
 -- Pure parsing of proofreading lines: [mm:ss.cc] SPEAKER: text
+local pyunicode = require("hljod.pyunicode")
+
 local M = {}
 
 --- Normalize external text: strip UTF-8 BOM and normalize CRLF/CR to LF.
@@ -23,24 +25,8 @@ function M.normalize_line(line)
   return (line:gsub("\r+$", ""))
 end
 
---- The line with every Unicode space (no-break, em, ideographic ... and the control
---- characters 0x1c-0x1f, all of them spaces to Python's \s, which hljod's conversion
---- reads the file with) written as as many ASCII spaces as it has bytes. A Lua pattern
---- with "%s" then sees what the conversion sees, and its positions index the original.
-function M.flat_spaces(line)
-  if not line:find("[\28-\31\194\225\226\227]") then
-    return line
-  end
-  return (
-    line
-      :gsub("\194[\133\160]", "  ")
-      :gsub("\225\154\128", "   ")
-      :gsub("\226\128[\128-\138\168\169\175]", "   ")
-      :gsub("\226\129\159", "   ")
-      :gsub("\227\128\128", "   ")
-      :gsub("[\28-\31]", " ")
-  )
-end
+--- The line with every space that Python's \s counts written as ASCII spaces (pyunicode).
+M.flat_spaces = pyunicode.flat_spaces
 
 --- The line syntax in one place, on the line as the file has it: the reader (parse_line,
 --- parse_lines, unparsed_lines, proof_rules) and the writer (proof_line, below) all go
