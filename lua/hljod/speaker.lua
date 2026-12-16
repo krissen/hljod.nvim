@@ -478,9 +478,19 @@ local function keep_others(base_lines, finished, lnum, ctx)
     for _, entry in ipairs(M.sequence(finished, segments, labels)) do
       local index = entry.lnum
       local base = base_entry[index]
-      if index ~= lnum and base and not unreadable[index] and entry.speaker ~= base.speaker then
-        if base.speaker ~= "" and base.source ~= "carried" then
-          if not tried[index] then
+      if index ~= lnum and base and entry.speaker ~= base.speaker then
+        local fact = base.speaker ~= "" and base.source ~= "carried"
+        -- An untimed line with a label of its own in the lines before the run: the label is what
+        -- the reader read it by, and it is not put in front of the line a second time.
+        local labelled = not parser.parse_line(base_lines[index])
+          and parser.starts_a_speaker_line(base_lines, index, labels)
+        if unreadable[index] then
+          -- Never written on, whatever it is, but a labelled line that loses its label is lost.
+          if fact and labelled then
+            lost[#lost + 1] = index
+          end
+        elseif fact then
+          if not labelled and not tried[index] then
             tried[index] = true
             local before = finished[index]
             finished[index] = base.speaker .. ": " .. before
@@ -491,19 +501,20 @@ local function keep_others(base_lines, finished, lnum, ctx)
             end
             finished[index] = before
           end
-          if base.speaker == "UNKNOWN" and not parser.parse_line(finished[index]) then
-            -- The transcript's name for a voice it could not place: the plain line is the same
-            -- unplaced voice, so it follows the new speaker (a notice names it) and nothing known is lost.
+          if base.speaker == "UNKNOWN" and not labelled and not parser.parse_line(finished[index]) then
+            -- The transcript's name for a voice it could not place: a plain line is the same
+            -- unplaced voice, so it follows the new speaker (a notice names it) and nothing known
+            -- is lost. A line with an UNKNOWN label of its own is lost like any other name.
             guessed[#guessed + 1] = index
           else
             lost[#lost + 1] = index
-            if #lost > 5 then
-              -- The notice shows five, and every line costs a reading of the whole buffer.
-              return writes, guessed, lost, base_entry
-            end
           end
         elseif not parser.parse_line(finished[index]) then
           guessed[#guessed + 1] = index
+        end
+        if #lost > 5 then
+          -- The notice shows five, and every line costs a reading of the whole buffer.
+          return writes, guessed, lost, base_entry
         end
       end
     end
@@ -623,11 +634,17 @@ function M.plan_switch(lines, lnum, ctx, run)
         names[#names + 1] = name
       end
     end
+    local advice = ' give %s a timestamped line, or add it to "speakers" in corrections.json'
+    if #names == 1 and names[1] == "UNKNOWN" then
+      -- A voice the transcript could not place is not a speaker to add: say who spoke first.
+      advice = " give the line a speaker first (UNKNOWN stands for a voice the transcript could not place)"
+    end
     return {
       reason = string.format(
         "nothing is changed: line %s would become text of the speaker above, since %s is known to the reader"
           .. " only from this line (an untimed label is read only for a speaker that a timestamped line or"
-          .. ' a file of the clip has); give %s a timestamped line, or add it to "speakers" in corrections.json',
+          .. " a file of the clip has);"
+          .. advice,
         list_lines(lost),
         table.concat(names, ", "),
         #names > 1 and "them" or names[1]

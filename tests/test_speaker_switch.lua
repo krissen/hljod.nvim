@@ -11,6 +11,7 @@ local child_helpers = dofile("tests/child.lua")
 local make_clip, open_child = child_helpers.make_clip, child_helpers.open_child
 local lines_of, wait_mode = child_helpers.lines_of, child_helpers.wait_mode
 local cursor_of, put_cursor = child_helpers.cursor_of, child_helpers.put_cursor
+local reader_state, others_differ = child_helpers.reader_state, child_helpers.others_differ
 
 local T = MiniTest.new_set({
   hooks = {
@@ -22,11 +23,6 @@ local T = MiniTest.new_set({
 
 local function contains(text, part)
   return text:find(part, 1, true) ~= nil
-end
-
---- A line with a timestamp: it has no speaker the reader reads from the line below.
-local function parser_parse_line(line)
-  return require("hljod.parser").parse_line(line) ~= nil
 end
 
 local function notes(child)
@@ -191,20 +187,6 @@ end
 -- line labelled with the same speaker, a blank line and a plain one, the next segment without a
 -- label} x {four presses in a row: one, two, three and a full cycle, checked after each}.
 
---- Every line's speaker and where it comes from, as `sequence` gives them: { [lnum] = { speaker, source } }.
-local function sequence_of(child)
-  return child.lua_get([[(function()
-    local session = require("hljod.player").get_session_for_buffer(0)
-    local ctx = require("hljod.subs").clip_context(session, 0)
-    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-    local out = {}
-    for _, entry in ipairs(require("hljod.speaker").sequence(lines, ctx.segments, session.clip_labels)) do
-      out[tostring(entry.lnum)] = { entry.speaker, entry.source }
-    end
-    return out
-  end)()]])
-end
-
 --- Every problem the save reports, as "rule@line", and what the older warning reports too.
 local function problems_of(child)
   return child.lua_get([[(function()
@@ -229,6 +211,10 @@ local SETS = {
   { name = "a name on several timestamped lines", cursor = "Eva", more = true },
   { name = "the name also in the JSON", cursor = "Eva", json_name = true },
   { name = "the name in corrections.json", cursor = "Eva", corrections = true },
+  -- UNKNOWN is the transcript's name for a voice it could not place, and is never taken by a switch.
+  { name = "UNKNOWN only on the cursor line", cursor = "UNKNOWN" },
+  { name = "UNKNOWN also on another timestamped line", cursor = "UNKNOWN", more = true },
+  { name = "UNKNOWN also in the JSON", cursor = "UNKNOWN", json_name = true },
 }
 
 local BELOW_SETS = {
@@ -246,116 +232,106 @@ for _, set in ipairs(SETS) do
   for _, with_json in ipairs({ true, false }) do
     for _, below in ipairs(BELOW_SETS) do
       for _, labelled in ipairs({ true, false }) do
-        -- The name is in the JSON by definition, so there is no such case without one.
-        if with_json or not set.json_name then
-          T[string.format(
-            "invariant: %s, %s, %s, %s",
-            set.name,
-            with_json and "JSON" or "no JSON",
-            below.name,
-            labelled and "the cursor line labelled" or "the cursor line without a label"
-          )] = function()
-            local lines = vim.list_slice(HEAD)
-            lines[#lines + 1] = labelled and ("[00:10.00] " .. set.cursor .. ": Berätta.") or "[00:10.00] Berätta."
-            for _, line in ipairs(below.lines) do
-              lines[#lines + 1] = (line:gsub("^%$", set.cursor))
-            end
-            if set.more then
-              lines[#lines + 1] = "[00:25.00] " .. set.cursor .. ": Mm."
-            end
-            lines[#lines + 1] = "[00:30.00] SPEAKER_01: Nej."
-            local opts = {}
-            if with_json then
-              opts.machine = {
-                { 0, "Hej.", "SPEAKER_00" },
-                { 5, "Tack.", "SPEAKER_01" },
-                { 10, "Berätta.", set.json_name and "Eva" or "SPEAKER_02" },
-                { 30, "Nej.", "SPEAKER_01" },
-              }
-            end
-            if set.corrections then
-              opts.corrections = { speakers = { Eva = "Eva" } }
-            end
-            local child = open_child(make_clip(lines, opts))
-            local base = sequence_of(child)
-            local problems = problems_of(child)
-            local cursor = 3
-            local function say(press, what)
-              return {
-                fail_reason = string.format("%s, %s, %s, press %d: %s", set.name, with_json, below.name, press, what),
-              }
-            end
-            local steps = { lines }
-            for press = 1, 4 do
-              put_cursor(child, cursor, 0)
-              child.lua("_G.notes = {}")
-              child.type_keys(",p")
-              local now = lines_of(child)
-              local named = table.concat(notes(child), "\n")
-              local previous = steps[#steps]
-              eq(child.fn.mode(), "n", say(press, "mode"))
-              eq(#now, #lines, say(press, "the number of lines"))
-              -- Every problem the save reported before is still reported, on the same line,
-              -- except those of the cursor line (and a problem of the file as a whole, as for a
-              -- name in `speakers` that no line has, which the cursor line may now have).
-              local present = {}
-              for _, entry in ipairs(problems_of(child)) do
-                present[entry] = true
+        for _, far in ipairs({ false, true }) do
+          -- The name is in the JSON by definition, so there is no such case without one.
+          if with_json or not set.json_name then
+            T[string.format(
+              "invariant: %s, %s, %s, %s%s",
+              set.name,
+              with_json and "JSON" or "no JSON",
+              below.name,
+              labelled and "the cursor line labelled" or "the cursor line without a label",
+              far and ", a labelled line in another segment further down" or ""
+            )] = function()
+              local lines = vim.list_slice(HEAD)
+              lines[#lines + 1] = labelled and ("[00:10.00] " .. set.cursor .. ": Berätta.") or "[00:10.00] Berätta."
+              for _, line in ipairs(below.lines) do
+                lines[#lines + 1] = (line:gsub("^%$", set.cursor))
               end
-              for _, entry in ipairs(problems) do
-                local at = tonumber(entry:match("@(%d+)$"))
-                if at and at ~= cursor then
-                  eq(present[entry], true, say(press, entry .. " is gone"))
+              if set.more then
+                lines[#lines + 1] = "[00:25.00] " .. set.cursor .. ": Mm."
+              end
+              lines[#lines + 1] = "[00:30.00] SPEAKER_01: Nej."
+              if far then
+                -- A line with the name as its label in another segment, further down.
+                lines[#lines + 1] = set.cursor .. ": Precis."
+              end
+              local opts = {}
+              if with_json then
+                opts.machine = {
+                  { 0, "Hej.", "SPEAKER_00" },
+                  { 5, "Tack.", "SPEAKER_01" },
+                  { 10, "Berätta.", set.json_name and set.cursor or "SPEAKER_02" },
+                  { 30, "Nej.", "SPEAKER_01" },
+                }
+              end
+              if set.corrections then
+                opts.corrections = { speakers = { Eva = "Eva" } }
+              end
+              local child = open_child(make_clip(lines, opts))
+              local base_state = reader_state(child)
+              local problems = problems_of(child)
+              local cursor = 3
+              local function say(press, what)
+                return {
+                  fail_reason = string.format("%s, %s, %s, press %d: %s", set.name, with_json, below.name, press, what),
+                }
+              end
+              local steps = { lines }
+              for press = 1, 4 do
+                put_cursor(child, cursor, 0)
+                child.lua("_G.notes = {}")
+                child.type_keys(",p")
+                local now = lines_of(child)
+                local named = table.concat(notes(child), "\n")
+                local previous = steps[#steps]
+                eq(child.fn.mode(), "n", say(press, "mode"))
+                eq(#now, #lines, say(press, "the number of lines"))
+                -- Every problem the save reported before is still reported, on the same line,
+                -- except those of the cursor line (and a problem of the file as a whole, as for a
+                -- name in `speakers` that no line has, which the cursor line may now have).
+                local present = {}
+                for _, entry in ipairs(problems_of(child)) do
+                  present[entry] = true
                 end
-              end
-              if now == previous or vim.deep_equal(now, previous) then
-                -- Refused: nothing changed, and the notice says why and names the lines.
-                eq(
-                  contains(named, "nothing is changed: line "),
-                  true,
-                  say(press, "refused without a notice: " .. named)
-                )
-              else
-                steps[#steps + 1] = now
-                local after = sequence_of(child)
-                for lnum = 1, #lines do
-                  local in_broken = below.broken and lnum > cursor and lnum <= cursor + #below.lines
-                  if in_broken then
-                    -- Nothing is written on a line the reader cannot read, nor on what follows it.
-                    eq(now[lnum], lines[lnum], say(press, "line " .. lnum .. " was changed: " .. now[lnum]))
-                  elseif lnum ~= cursor and base[tostring(lnum)] then
-                    local was, is = base[tostring(lnum)], after[tostring(lnum)]
-                    if was[2] == "carried" then
-                      -- A guess is never written: the text is what it was, and a line that follows the new
-                      -- speaker is named.
-                      eq(
-                        now[lnum],
-                        lines[lnum],
-                        say(press, "a guess was written on line " .. lnum .. ": " .. now[lnum])
-                      )
-                      if is[1] ~= was[1] and not parser_parse_line(lines[lnum]) then
-                        eq(contains(named, "line " .. lnum .. " has no speaker label"), true, say(press, named))
-                      end
-                    else
-                      eq(
-                        is[1],
-                        was[1],
-                        say(press, "line " .. lnum .. " has the speaker " .. is[1] .. ", not " .. was[1])
-                      )
-                      if now[lnum] ~= lines[lnum] then
-                        -- Only the line's own label, from before the run, was written in front.
-                        eq(now[lnum], was[1] .. ": " .. lines[lnum], say(press, "line " .. lnum .. ": " .. now[lnum]))
-                      end
-                    end
+                for _, entry in ipairs(problems) do
+                  local at = tonumber(entry:match("@(%d+)$"))
+                  if at and at ~= cursor then
+                    eq(present[entry], true, say(press, entry .. " is gone"))
                   end
                 end
-                eq(now[cursor]:sub(-#"Berätta."), "Berätta.", say(press, "the text of the cursor line"))
+                if now == previous or vim.deep_equal(now, previous) then
+                  -- Refused: nothing changed, and the notice says why and names the lines.
+                  eq(
+                    contains(named, "nothing is changed: line "),
+                    true,
+                    say(press, "refused without a notice: " .. named)
+                  )
+                else
+                  steps[#steps + 1] = now
+                  -- The reader is the oracle, for every line but the cursor line and the lines the
+                  -- switch must not write on (a broken timestamp and what belongs to it, which
+                  -- the unchanged text and the problems above check): the same speaker and the same
+                  -- text as before the run, or no label of its own and a notice names it.
+                  local skip = { [cursor] = true }
+                  if below.broken then
+                    for lnum = cursor + 1, cursor + #below.lines do
+                      skip[lnum] = true
+                      eq(now[lnum], lines[lnum], say(press, "line " .. lnum .. " was changed: " .. now[lnum]))
+                    end
+                  end
+                  local wrong = others_differ(base_state, reader_state(child), function(lnum)
+                    return lnum
+                  end, skip, named)
+                  eq(wrong, nil, say(press, tostring(wrong)))
+                  eq(now[cursor]:sub(-#"Berätta."), "Berätta.", say(press, "the text of the cursor line"))
+                end
               end
-            end
-            -- One u per press that changed something.
-            for index = #steps - 1, 1, -1 do
-              child.type_keys("u")
-              eq(lines_of(child), steps[index], { fail_reason = "undo to step " .. index })
+              -- One u per press that changed something.
+              for index = #steps - 1, 1, -1 do
+                child.type_keys("u")
+                eq(lines_of(child), steps[index], { fail_reason = "undo to step " .. index })
+              end
             end
           end
         end
@@ -536,6 +512,60 @@ T["an UNKNOWN turn followed by a plain line, with UNKNOWN on another line: the l
   eq(lines_of(child)[2], "[00:10.00] SPEAKER_00: Ja.")
   eq(lines_of(child)[3], "UNKNOWN: och mer.")
   eq(notes(child), {})
+end
+
+-- A line with a label of its own is never taken for a plain line: a labelled UNKNOWN line, in
+-- another segment or directly below, makes the switch refuse, as for any other name, with advice
+-- that fits UNKNOWN. And a broken timestamp does not hide a name that would be lost.
+
+for _, shape in ipairs({
+  {
+    name = "in another segment",
+    lines = {
+      "[00:00.00] SPEAKER_00: Hej.",
+      "[00:10.00] UNKNOWN: Ja.",
+      "[00:20.00] SPEAKER_01: Tack.",
+      "UNKNOWN: Precis.",
+    },
+    lnum = 4,
+  },
+  {
+    name = "directly below",
+    lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:10.00] UNKNOWN: Ja.", "UNKNOWN: och mer." },
+    lnum = 3,
+  },
+}) do
+  T["a labelled UNKNOWN line " .. shape.name .. ": refused, with advice that fits UNKNOWN"] = function()
+    local child = open_child(make_clip(shape.lines))
+    put_cursor(child, 2, 0)
+    child.lua("_G.notes = {}")
+    child.type_keys(",p")
+    eq(lines_of(child), shape.lines)
+    local got = notes(child)
+    eq(#got, 1)
+    eq(contains(got[1], "nothing is changed: line " .. shape.lnum), true, { fail_reason = got[1] })
+    eq(contains(got[1], "no speaker label"), false, { fail_reason = got[1] })
+    eq(contains(got[1], "speakers"), false, { fail_reason = got[1] })
+    eq(contains(got[1], "give the line a speaker first"), true, { fail_reason = got[1] })
+  end
+end
+
+T["a broken timestamp does not hide a name that would be lost"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_00: Hej.",
+    "[00:10.00] Eva: Ja.",
+    "[00:20.00] SPEAKER_01: Tack.",
+    "[00:2x.00] SPEAKER_00: Nja.",
+    "Eva: Precis.",
+  }
+  local child = open_child(make_clip(lines))
+  put_cursor(child, 2, 0)
+  child.lua("_G.notes = {}")
+  child.type_keys(",p")
+  eq(lines_of(child), lines)
+  local got = notes(child)
+  eq(#got, 1)
+  eq(contains(got[1], "line 5"), true, { fail_reason = got[1] })
 end
 
 -- Which speaker comes next.
