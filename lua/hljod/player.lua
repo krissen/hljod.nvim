@@ -2209,7 +2209,9 @@ end
 -- mode) is a leave that returns to the typing. Two exceptions are believed once the command is
 -- done, because normal mode is passed on the way back: a snippet's jump ("s>n", "n>i") and the
 -- speaker keys ("i>n", "n>v", "v>s"). The follow key and the `:` command that turn follow on
--- while typing change nothing about this.
+-- while typing change nothing about this. Insert mode that was carried into the buffer (a click
+-- or a window switch from another buffer's insert mode) is entered with no mode change at all:
+-- the first text change in it counts as the entry.
 local typing_group = vim.api.nvim_create_augroup("HljodFollowTyping", { clear = true })
 vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
   group = typing_group,
@@ -2253,6 +2255,21 @@ vim.api.nvim_create_autocmd("ModeChanged", {
         end)
       else
         editing[bufnr] = nil
+      end
+    end
+  end,
+})
+
+-- Text changed in insert or replace mode (a typed character, <BS>, <CR>, a paste, a completion)
+-- in a buffer where no typing is known: the mode came in without a mode change.
+vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
+  group = typing_group,
+  callback = function()
+    local session, bufnr = typing_session()
+    if session and not editing[bufnr] then
+      editing[bufnr] = true
+      if session.follow_cursor then
+        set_follow(session, bufnr, false)
       end
     end
   end,

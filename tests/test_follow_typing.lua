@@ -579,4 +579,70 @@ T["the loop keys still place the cursor, with follow off after typing"] = functi
   eq(follow_state(child), { false, false })
 end
 
+-- insert mode that was carried into the buffer
+
+T["insert mode carried in from another window: the first text turns follow off"] = function()
+  for _, case in ipairs({
+    { "a typed character", "XY" },
+    { "<CR>", "<CR>" },
+    { "<BS>", "<BS>" },
+    { "a paste", false },
+    { "a completion", "T<C-n><C-y>" },
+  }) do
+    local child = open_following()
+    child.lua([[
+      _G.proof = vim.api.nvim_get_current_win()
+      vim.cmd("split | enew")
+    ]])
+    child.cmd("startinsert")
+    wait_mode(child, "i")
+    child.lua("_G.notes = {}")
+    child.lua("vim.api.nvim_set_current_win(_G.proof)")
+    wait_mode(child, "i")
+    -- Carried in: no mode change, so nothing has happened yet, and nothing has moved the cursor.
+    eq(follow_state(child), { true, true })
+    put_cursor(child, 2, 23)
+    local before = events_since(child, 0)
+    events_since(child, before)
+    eq(cursor_of(child), { 2, 23 })
+    if case[2] then
+      type_slowly(child, case[2])
+    else
+      child.api.nvim_paste("XY", false, -1)
+    end
+    helpers.wait_until(function()
+      return child.lua_get("vim.b[_G.session.bufnr].hljod_follow") == false
+    end, "follow off after " .. case[1])
+    eq(follow_state(child), { false, false }, { fail_reason = case[1] })
+    eq(child.lua_get("_G.notes"), { "Follow off" }, { fail_reason = case[1] })
+    type_slowly(child, "<Esc>")
+    wait_mode(child, "n")
+    local line = cursor_of(child)[1]
+    local after = events_since(child, 0)
+    events_since(child, after)
+    eq(cursor_of(child)[1], line, { fail_reason = case[1] })
+  end
+end
+
+T["a prompt that closes in insert mode with no typing does not turn follow off"] = function()
+  local child = open_following()
+  child.lua([[
+    _G.proof = vim.api.nvim_get_current_win()
+    local buf = vim.api.nvim_create_buf(false, true)
+    _G.float = vim.api.nvim_open_win(buf, true, { relative = "editor", row = 1, col = 1, width = 20, height = 2 })
+    _G.notes = {}
+  ]])
+  child.cmd("startinsert")
+  wait_mode(child, "i")
+  child.lua("vim.api.nvim_win_close(_G.float, true)")
+  wait_mode(child, "i")
+  eq(child.lua_get("vim.api.nvim_get_current_win() == _G.proof"), true)
+  local before = events_since(child, 0)
+  events_since(child, before)
+  type_slowly(child, "<Esc>")
+  wait_mode(child, "n")
+  eq(follow_state(child), { true, true })
+  eq(child.lua_get("_G.notes"), {})
+end
+
 return T
