@@ -172,7 +172,8 @@ end
 
 -- A name typed over the field that nobody knows is text of the speaker above, for hljod and for
 -- every reader here alike. The notice at the end of insert mode says so (test_speaker_notice.lua);
--- the save has nothing to add, except that SPEAKER_Zed looks like a damaged label. The advice in that notice is true: with the name in `speakers` of
+-- the save has nothing to add, except that SPEAKER_Zed is refused as a damaged label. The advice in that
+-- notice is true: with the name in `speakers` of
 -- corrections.json the same line is a speaker change (scripts/crosscheck-proof.py has the case for
 -- hljod itself). Over the number of a SPEAKER_nn label a name makes SPEAKER_Zed, which is no label
 -- either.
