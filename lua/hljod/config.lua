@@ -25,6 +25,8 @@ M.defaults = {
   follow_cursor = false,
   srt_last_seconds = 10,
   coverage_max_speed = 1.5,
+  worktime = true,
+  worktime_idle_minutes = 5,
   annotation_creator = "",
   annotation_codes = nil,
   annotation_display = false,
@@ -104,6 +106,13 @@ local function validate(config)
   local max_speed = config.coverage_max_speed
   if max_speed ~= false and (type(max_speed) ~= "number" or max_speed <= 0) then
     fail("coverage_max_speed must be a positive number, or false for no limit")
+  end
+  if type(config.worktime) ~= "boolean" then
+    fail("worktime must be a boolean")
+  end
+  local idle = config.worktime_idle_minutes
+  if type(idle) ~= "number" or not (idle > 0 and idle < math.huge) then
+    fail("worktime_idle_minutes must be a positive number")
   end
   if type(config.annotation_creator) ~= "string" then
     fail("annotation_creator must be a string")
@@ -239,6 +248,7 @@ function M.derive_paths(proof_path)
     original_srt = paths.normalize(dir .. "/" .. stem .. ".srt") or (dir .. "/" .. stem .. ".srt"),
     revised_srt = paths.normalize(dir .. "/" .. stem .. suffix .. ".srt") or (dir .. "/" .. stem .. suffix .. ".srt"),
     coverage = paths.normalize(dir .. "/" .. stem .. "_coverage.jsonl") or (dir .. "/" .. stem .. "_coverage.jsonl"),
+    worktime = paths.normalize(dir .. "/" .. stem .. "_worktime.jsonl") or (dir .. "/" .. stem .. "_worktime.jsonl"),
     annotations = paths.normalize(dir .. "/" .. stem .. "_annotations.jsonl")
       or (dir .. "/" .. stem .. "_annotations.jsonl"),
     audio = nil,
