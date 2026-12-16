@@ -402,20 +402,16 @@ T["save warnings: i at a sentence boundary gives none"] = function()
   eq(problems_of(child), {})
 end
 
--- krissen/hljod#25 (merged) accepts a speaker change anywhere between two words; the save
--- warnings still mirror hljod at 99b2589, where a split in the middle of a sentence is a refusal,
--- until krissen/hljod.nvim#36. Then this case changes: the expectation becomes an empty list.
-T["save warnings: i in the middle of a sentence warns, as --proof refuses it (krissen/hljod#25)"] = function()
+-- krissen/hljod#25 accepts a speaker change anywhere between two words, and so does the save check.
+T["save warnings: i in the middle of a sentence gives none (krissen/hljod#25)"] = function()
   local child = open_child(make_clip(SENTENCES, { machine = SENTENCES_MACHINE }))
   child.type_keys("1G", "/sa<CR>", ",i")
   wait_mode(child, "s")
   finish(child)
   eq(lines_of(child), { "[00:00.00] SPEAKER_00: Hej alla. Vad", "SPEAKER_01: sa du?", SENTENCES[2] })
-  eq(problems_of(child), { "speaker_change_mid_sentence@2" })
+  eq(problems_of(child), {})
   child.lua('require("hljod.subs").warn_proof_problems(require("hljod.player").get_session_for_buffer(0), 0)')
-  local notes = child.lua_get("_G.notes")
-  eq(#notes, 1)
-  eq(notes[1]:find("--proof refuses line 2", 1, true) ~= nil, true, { fail_reason = notes[1] })
+  eq(child.lua_get("#_G.notes"), 0)
 end
 
 -- the engines

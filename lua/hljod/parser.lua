@@ -110,7 +110,11 @@ end
 
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
 --- text_col0 is the 0-based byte column where the text part starts.
-function M.parse_line(line)
+--- `known` is an optional set of speaker labels: "[ts] LABEL:" with nothing after the colon is
+--- a label with no text when LABEL is a SPEAKER_00-style label or in `known` (hljod reads it so
+--- since krissen/hljod#26: the words of that segment go to the speaker of the next line), and
+--- otherwise text that happens to end in a colon.
+function M.parse_line(line, known)
   if type(line) ~= "string" then
     return nil
   end
@@ -124,8 +128,14 @@ function M.parse_line(line)
   if speaker then
     col = col + text_at - 1
   else
-    speaker = ""
-    text = rest
+    local label = M.empty_label(rest)
+    if label and (M.speaker_digits(label) or (known and known[label])) then
+      speaker, text = label, ""
+      col = #line
+    else
+      speaker = ""
+      text = rest
+    end
   end
   -- Trailing whitespace is not syntax; strip it from the parsed reply.
   local kept = M.strip(text)
@@ -233,7 +243,7 @@ function M.parse_lines(lines, labels)
   local segments = {}
   local current = nil
   for i, line in ipairs(lines) do
-    local segment = M.parse_line(line)
+    local segment = M.parse_line(line, known)
     if segment then
       segment.lnum = i
       segment.parts = {
