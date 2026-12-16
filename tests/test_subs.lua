@@ -201,6 +201,24 @@ T["revised srt is generated from the buffer and both tracks are selected"] = fun
   )
 end
 
+T["what mpv would take for markup is drawn as it is typed"] = function()
+  -- sub-text leaves out every `{...}`, also an escaped one that is drawn (scripts/mpv-subtitles.py
+  -- draws them), so it tells the truth of the angle brackets and the backslash only.
+  local typed = "Hej <laughs> <b>ja</b> *so* ↑so↑ ja.. \\N nu"
+  vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "[00:00.00] SPEAKER_00: " .. typed })
+  vim.cmd.write()
+  helpers.seek_confirmed(player, session, 2, "seek to first cue with signs")
+  local shown = wait_property(session, "sub-text", function(data)
+    return type(data) == "string" and data:gsub("\226\129\160", "") == "[SPEAKER_00]: " .. typed
+  end)
+  MiniTest.expect.equality(shown, true)
+  MiniTest.expect.equality(
+    parser.srt_as_typed("a {soft} {\\b1}b"),
+    "a \\{\226\129\160soft} \\{\226\129\160\\\226\129\160b1}b"
+  )
+  MiniTest.expect.equality(parser.srt_as_typed("a (b) [c] 2 > 1"), "a (b) [c] 2 > 1")
+end
+
 T["a saved correction appears in sub-text after sub-reload"] = function()
   helpers.seek_confirmed(player, session, 2, "seek to first cue before edit")
   wait_property(session, "sub-text", function(data)

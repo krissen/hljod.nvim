@@ -61,7 +61,8 @@ function M.write_revised(session, bufnr)
     session.lines = lines
     session.ref_lines = nil
   end
-  local wrote, err = write_atomic(session.revised_srt, text)
+  -- mpv is the only reader of this file.
+  local wrote, err = write_atomic(session.revised_srt, parser.srt_as_typed(text))
   if not wrote then
     notify("hljod: " .. tostring(err), vim.log.levels.ERROR)
     return false, unparsed
