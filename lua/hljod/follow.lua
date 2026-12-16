@@ -3,9 +3,20 @@
 -- follow toggle is on and loop mode is off (design points c and d).
 local config = require("hljod.config")
 local parser = require("hljod.parser")
-local speaker = require("hljod.speaker")
 
 local M = {}
+
+--- Insert, replace or select mode is on, or the one-key normal mode of `<C-o>` from them
+--- (`mode(1)` "niI", "niR", "niV"). Follow does not move the cursor then.
+function M.editing(mode)
+  return mode:match("^[iRsS\19]") ~= nil or mode:match("^ni") ~= nil
+end
+
+--- The mode types text: insert or replace (select mode is a snippet's field or a selection
+--- the user made, and is reached from insert mode or on purpose).
+function M.typing(mode)
+  return mode:match("^[iR]") ~= nil
+end
 
 local namespace_id = nil
 function M.namespace()
@@ -193,9 +204,9 @@ function M.on_time_pos(session, opts)
       hl_group = config.current.hl_group,
     })
   end
-  -- A speaker line being written (snippet active) keeps the cursor: following would take it out
-  -- of the snippet's field.
-  local writing = speaker.active(bufnr)
+  -- Text being typed in this buffer keeps the cursor, wherever the mode change was noticed
+  -- (a snippet's field too): follow moves it again once that mode is left.
+  local writing = vim.api.nvim_get_current_buf() == bufnr and M.editing(vim.fn.mode(1))
   if
     session.follow_cursor
     and not session.loop_on

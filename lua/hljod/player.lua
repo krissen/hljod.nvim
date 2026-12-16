@@ -2143,6 +2143,35 @@ function M.goto_unreviewed(bufnr, direction, count)
   return target_lnum
 end
 
+--- Move the cursor to the line being heard, as turning follow on does.
+local function sync_cursor_to_heard_line(session, bufnr)
+  if session.last_time_pos == nil or session.loop_on then
+    return
+  end
+  M.refresh_table(session, bufnr)
+  local bstate = M.buf_state(session, bufnr)
+  local time_table = bstate and bstate.time_table or {}
+  local entry = parser.line_for_time(time_table, session.last_time_pos)
+  move_cursor_to_entry(bufnr, session, entry, true)
+end
+
+--- Set cursor following for a session and say so. The one path for the follow key and for
+--- insert mode turning follow off, so state, buffer choice and message cannot differ.
+--- Turning it on does not move the cursor while insert, replace or select mode is on (or the
+--- one-key normal mode of <C-o>): the cursor is synced when that mode is left.
+local function set_follow(session, bufnr, on)
+  local target = session.bufnr or bufnr
+  session.follow_cursor = on
+  if target and vim.api.nvim_buf_is_valid(target) then
+    vim.b[target].hljod_follow = on
+  end
+  if on and not (target == vim.api.nvim_get_current_buf() and follow.editing(vim.fn.mode(1))) then
+    sync_cursor_to_heard_line(session, bufnr)
+  end
+  action_notify("follow", on and "Follow on" or "Follow off")
+  return on
+end
+
 --- Flip cursor following for a buffer's session. Returns the new state.
 --- Enabling syncs the cursor to the currently heard line immediately.
 function M.toggle_follow(bufnr)
@@ -2150,21 +2179,51 @@ function M.toggle_follow(bufnr)
   if not session then
     return false
   end
-  local target = session.bufnr or bufnr
-  session.follow_cursor = not session.follow_cursor
-  if target and vim.api.nvim_buf_is_valid(target) then
-    vim.b[target].hljod_follow = session.follow_cursor
-  end
-  if session.follow_cursor and session.last_time_pos ~= nil and not session.loop_on then
-    M.refresh_table(session, bufnr)
-    local bstate = M.buf_state(session, bufnr)
-    local time_table = bstate and bstate.time_table or {}
-    local entry = parser.line_for_time(time_table, session.last_time_pos)
-    move_cursor_to_entry(bufnr, session, entry, true)
-  end
-  action_notify("follow", session.follow_cursor and "Follow on" or "Follow off")
-  return session.follow_cursor
+  return set_follow(session, bufnr, not session.follow_cursor)
 end
+
+-- Typing must not be moved to another line: entering insert or replace mode in the proofreading
+-- buffer turns follow off, as the follow key does, and the follow key turns it on again. Select
+-- mode is entered from insert mode (a snippet's field) or by the user on purpose, and never
+-- turns follow off by itself. Leaving the editing modes with follow on (turned on meanwhile)
+-- syncs the cursor then. Only the current buffer counts: a prompt or another window changes
+-- nothing. A snippet's jump passes through normal mode inside one command, so leaving is only
+-- believed once the command is done (`editing`, bufnr -> true, is cleared then).
+local editing = {}
+local typing_group = vim.api.nvim_create_augroup("HljodFollowTyping", { clear = true })
+vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
+  group = typing_group,
+  callback = function(args)
+    editing[args.buf] = nil
+  end,
+})
+vim.api.nvim_create_autocmd("ModeChanged", {
+  group = typing_group,
+  callback = function()
+    local bufnr = vim.api.nvim_get_current_buf()
+    local session = vim.b[bufnr].hljod_audio_key and M.get_session_for_buffer(bufnr) or nil
+    if not (session and session.bufnr == bufnr) then
+      return
+    end
+    local new = vim.v.event.new_mode
+    if follow.editing(new) then
+      if follow.typing(new) and not editing[bufnr] and session.follow_cursor then
+        set_follow(session, bufnr, false)
+      end
+      editing[bufnr] = true
+    elseif editing[bufnr] then
+      vim.schedule(function()
+        if vim.api.nvim_get_current_buf() ~= bufnr or follow.editing(vim.fn.mode(1)) then
+          return
+        end
+        editing[bufnr] = nil
+        if session.follow_cursor then
+          sync_cursor_to_heard_line(session, bufnr)
+        end
+      end)
+    end
+  end,
+})
 
 -- A span still open when the editor quits is written before exit.
 vim.api.nvim_create_autocmd("VimLeavePre", {
