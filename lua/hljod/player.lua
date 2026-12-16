@@ -147,6 +147,13 @@ local function chain_abort_any(session, proc, bufnr, err, token)
   return nil
 end
 
+--- How many user actions have written the position so far: the one place
+--- that tells whether the position was changed in between (every seek key,
+--- play, loop and range action goes through begin_writes).
+local function position_generation(session)
+  return session.property_generation and session.property_generation.position or 0
+end
+
 local function begin_writes(session, properties)
   if session == nil then
     return nil
@@ -602,6 +609,9 @@ local function on_detach(session)
   set_duration(session, nil)
   session.last_time_pos = nil
   session.paused = nil
+  session.pause_note = nil
+  session.resume_pending = nil
+  session.resume_point = nil
   session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
   session.coverage_spans = nil
@@ -624,6 +634,9 @@ local function on_process_exit(session)
   coverage_close(session)
   -- Process state: dies with the process and is cleared with its display.
   session.paused = nil
+  session.pause_note = nil
+  session.resume_pending = nil
+  session.resume_point = nil
   session.mpv_speed = nil
   session.coverage_tracker = coverage.new_tracker()
   session.loop_on = false
@@ -938,7 +951,19 @@ local function on_pause(session, data)
   if type(data) ~= "boolean" then
     return
   end
+  local was_playing = session.paused == false
   session.paused = data
+  session.resume_pending = nil
+  if data == true and was_playing then
+    -- Where and when playback stopped: the resume rewind needs it.
+    session.pause_note = {
+      pos = session.last_time_pos,
+      generation = position_generation(session),
+      moved = false,
+    }
+  elseif data == false then
+    session.pause_note = nil
+  end
   coverage_close(session)
   if data == false then
     coverage.resume(session.coverage_tracker, session.last_time_pos, coverage_speed(session), coverage_mode(session))
@@ -957,6 +982,10 @@ end
 --- line and A-B loop wraps all emit them).
 local function on_coverage_event(session, event_name)
   if event_name == "seek" then
+    if session.paused == true and session.pause_note then
+      -- A seek while paused (mpv's own window, say): no resume rewind.
+      session.pause_note.moved = true
+    end
     coverage_record(session, coverage.on_seek(session.coverage_tracker))
   elseif event_name == "playback-restart" then
     coverage.on_restart(session.coverage_tracker)
@@ -1404,12 +1433,126 @@ local function start_for_play(session, bufnr, rerun, cb)
   return "refused"
 end
 
+--- How far apart, in seconds, the position at the pause and the position
+--- at the resume may be before the position counts as changed meanwhile
+--- (mpv's own window). The pause is noted from the last position event,
+--- which can lag the true position by a few tens of milliseconds.
+local MOVED_TOLERANCE = 0.3
+
+--- How close to the end of the file, in seconds, a pause counts as a
+--- pause at the end (mpv keeps the file open there): resumed in place.
+local END_TOLERANCE = 0.25
+
+--- How long, in milliseconds, a resume chain can be in flight and still
+--- make the next press of the key a pause.
+local RESUME_PENDING_MS = 2000
+
+--- Where a resume from the pause in `note` starts, or nil to resume in
+--- place. `pos` is the position now.
+---   * the position was changed while paused (note.moved: a position writer
+---     ran or a seek happened; or pos differs from the position noted): no
+---     rewind;
+---   * paused at the end of the file: no rewind;
+---   * creeping: when less than `rewind` seconds were played since the
+---     previous resume point, go back to that point, not further;
+---   * never before the start of a loop span, never before 0.
+local function resume_target(session, note, pos, rewind)
+  if type(pos) ~= "number" or type(note.pos) ~= "number" then
+    return nil
+  end
+  if note.moved or math.abs(pos - note.pos) > MOVED_TOLERANCE then
+    return nil
+  end
+  if session.duration ~= nil and pos >= session.duration - END_TOLERANCE then
+    return nil
+  end
+  local target = pos - rewind
+  local previous = session.resume_point
+  if
+    previous
+    and previous.generation == note.generation
+    and pos >= previous.point
+    and pos - previous.point < rewind
+  then
+    target = previous.point
+  end
+  if session.loop_on and session.loop_a ~= nil then
+    target = math.max(target, session.loop_a)
+  end
+  target = math.max(target, 0)
+  if target >= pos then
+    return nil
+  end
+  return target
+end
+
+--- Resume from a pause, starting a little earlier. The position is read
+--- first (the pause may have been noted a moment before it settled), then
+--- the seek and the unpause are sent back to back: mpv runs them in order,
+--- so nothing is heard from the old place.
+local function resume_rewound(session, note, rewind, cb)
+  local proc, bound = session.process, session.bufnr
+  if note.generation ~= position_generation(session) then
+    -- A position writer (seek key, play, loop) ran since the pause.
+    note.moved = true
+  end
+  local token = begin_writes(session, { "position", "pause" })
+  session.resume_pending = { token = token, at = vim.uv.now() }
+  local function fail(err)
+    if session.resume_pending and session.resume_pending.token == token then
+      session.resume_pending = nil
+    end
+    if cb then
+      cb(err)
+    end
+  end
+  local accepted = M.get_property(session, "time-pos", function(err, pos)
+    local abort = M.chain_abort(session, proc, bound, err, token, "pause")
+      or M.chain_abort(session, proc, bound, nil, token, "position")
+    if abort then
+      fail(abort)
+      return
+    end
+    local target = resume_target(session, note, pos, rewind)
+    if target == nil then
+      M.set_property(session, "pause", false, function(err2)
+        local abort2 = M.chain_abort(session, proc, bound, err2, token, "pause")
+        if abort2 then
+          fail(abort2)
+        elseif cb then
+          cb(nil)
+        end
+      end)
+      return
+    end
+    session.resume_point = { point = target, generation = position_generation(session) }
+    local seek_err
+    dispatch(session, { "seek", target, "absolute+exact" }, function(err2)
+      seek_err = M.chain_abort(session, proc, bound, err2, token, "position")
+    end)
+    M.set_property(session, "pause", false, function(err3)
+      local abort3 = M.chain_abort(session, proc, bound, seek_err or err3, token, "pause")
+      if abort3 then
+        fail(abort3)
+      elseif cb then
+        cb(nil)
+      end
+    end)
+  end)
+  if not accepted then
+    fail(NOT_RUNNING_ERR)
+  end
+end
+
 function M.toggle_pause(session_or_bufnr, cb)
   local bufnr = type(session_or_bufnr) == "number" and session_or_bufnr or nil
   local session = require_session(session_or_bufnr, cb)
   if not session then
     return
   end
+  local pending = session.resume_pending
+  local note = session.pause_note
+  local rewind = config.current.resume_rewind_seconds
   begin_writes(session, { "pause" })
   if session.state == "idle" or session.state == "stopped" or session.state == "dead" then
     -- Play when nothing is playing: start mpv (which opens paused) and
@@ -1426,9 +1569,25 @@ function M.toggle_pause(session_or_bufnr, cb)
     -- refusal to cb).
     return
   end
+  if pending and vim.uv.now() - pending.at < RESUME_PENDING_MS then
+    -- A second press before the resume has shown in the pause property:
+    -- the user meant resume, then pause.
+    session.resume_pending = nil
+    M.set_property(session, "pause", true, cb)
+    return
+  end
+  if rewind > 0 and session.paused == true and note and session.state == "connected" then
+    -- Only a pause that was seen being made (note), with the pause state
+    -- known: a first start, or an unknown state, resumes with the cycle.
+    resume_rewound(session, note, rewind, cb)
+    return
+  end
   dispatch(session, { "cycle", "pause" }, cb)
 end
 
+--- Set the pause property as it is: no resume rewind, also for
+--- set_pause(session, false), so a mapping of one's own that wants a plain
+--- unpause gets one.
 function M.set_pause(session_or_bufnr, paused, cb)
   local session = require_session(session_or_bufnr, cb)
   if session then
