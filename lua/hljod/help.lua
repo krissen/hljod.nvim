@@ -100,7 +100,7 @@ M.GROUPS = {
 --- line). The actions that show the configured amounts (seek, speed) are not here: keys.describe.
 local TEXT = {
   play_from_line = "play from this line (visual: the selected lines)",
-  loop_toggle = "loop this segment (visual: the selected lines)",
+  loop_toggle = "loop what is heard, on/off (visual: the selection)",
   compare_toggle = "compare with the machine text (mini.diff)",
   speaker_reply = "new reply below, other speaker",
   speaker_interject = "reply of the other speaker at the cursor word",
