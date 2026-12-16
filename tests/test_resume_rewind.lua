@@ -679,9 +679,14 @@ for _, order in ipairs({ "toggle_stop", "stop_toggle" }) do
         player.stop(session)
         toggle()
       end
-      vim.wait(25000, function()
-        return (session.state == "connected" and session.paused ~= nil) or session.state == "stopped"
+      -- Stopped and left stopped, or stopped and started again (playing).
+      local settled = vim.wait(25000, function()
+        if order == "toggle_stop" then
+          return session.state == "stopped" and session.proc_dead == true
+        end
+        return session.state == "connected" and session.paused ~= nil
       end, 50)
+      MiniTest.expect.equality(settled, true, { fail_reason = "not settled: " .. tostring(session.state) })
       vim.wait(600)
       stop_results[order .. rewind] = tostring(session.state) .. "/" .. tostring(session.paused)
     end
