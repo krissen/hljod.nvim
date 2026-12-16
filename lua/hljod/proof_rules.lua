@@ -541,10 +541,11 @@ local function read_marks(text, keep)
   return words, runs_on
 end
 
--- The units one sign of a mark costs (see work_limit): reading 30000 words with a mark on every
--- third took 0.06 s (nvim 0.13, Apple M2), about 2 to 3 microseconds for each sign looked at. A text
--- without any sign is only split into words, which is not counted, as no such pass is.
-local SIGN_COST = 100
+-- The units one sign of a mark costs (see work_limit). Reading alone takes 2 to 3 microseconds for
+-- each sign looked at (30000 words with a mark on every third: 0.06 s, nvim 0.13, Apple M2), but a
+-- whole save of such a file took about 8 microseconds a sign more than the same file without marks.
+-- A text without any sign is only split into words, which is not counted, as no such pass is.
+local SIGN_COST = 250
 
 --- The units of the marks read since the last call.
 local function signs_cost()
