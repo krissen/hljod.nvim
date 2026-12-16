@@ -108,6 +108,8 @@ A segment (a timestamped line up to the next one) counts as listened when played
 
 To find what is left, `<localleader>n` and `<localleader>N` (or `:HljodNextUnreviewed` and `:HljodPrevUnreviewed`, which take an optional count argument, and `<localleader>n` a count prefix, as `n` and `N` do in Vim) move the cursor to the timestamp line of the next or previous unreviewed segment, counted from the segment the cursor is in (continuation lines belong to their segment). Past the last (first) one the search continues from the top (bottom) with a notice, as Vim's search does; when every segment is listened to, the cursor stays and a notice says so. Only the cursor moves: playback is not touched. The status is the one behind the winbar share, so the jump and the percentage agree; the span being played counts once it is closed, as it does for the share. In a buffer that is not attached to a recording there is no coverage: a notice, no movement.
 
+The seconds heard again after a resume rewind count like any other playback: they are logged as a span of their own, and the jump back is not logged as listened time.
+
 Coverage is measured from playback only. An unchanged line is not a reviewed line (a correct line needs no edit), and an edited line is not necessarily heard, so the text of the proofreading file plays no part in it.
 
 ## Annotations
@@ -152,7 +154,7 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 
 | Action | Keys |
 |---|---|
-| Play/pause | `<localleader><Space>` |
+| Play/pause (a resume after a pause starts a little earlier, see `resume_rewind_seconds`) | `<localleader><Space>` |
 | Play from cursor line (visual: play the selected lines once) | `<localleader><CR>` |
 | Seek back / forward (exact; default 3 s each, see `seek_back_seconds`, `seek_forward_seconds`) | `<localleader>h` / `<localleader>l` |
 | Speed presets (default 70 / 100 / 140 %, see `speed_presets`) | `<localleader>7` / `<localleader>0` / `<localleader>8` |
@@ -204,6 +206,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime); entering insert or replace mode turns it off, and the follow key turns it on again; the cursor is not moved in visual, operator-pending or command-line mode either, and goes to the heard line when that mode is left |
 | `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
 | `seek_back_seconds` / `seek_forward_seconds` | `3` / `3` | length of the exact seek keys, backwards and forwards separately |
+| `resume_rewind_seconds` | `5` | playback resumed with the play/pause key starts this many seconds before the place of the pause, so the thread is not lost; a fraction is allowed and `0` turns it off. No rewind when the position was changed while paused (seek keys, play from line, next unreviewed, a loop shift, a seek in mpv's own window), at the end of the file or at the first start; pausing again soon after a resume goes back to the same point, not further; in loop mode never before the start of the loop span. The waveform and the heard line stay where you stopped until you resume. A plain `set_pause(session, false)` from a mapping of your own does not rewind |
 | `speed_presets` | `{ 70, 100, 140 }` | percent set by the three preset keys (`speed_70`, `speed_100`, `speed_140`) |
 | `speed_step_percent` | `3` | additive percentage points of the speed step keys |
 | `coverage_max_speed` | `1.5` | playback at or below this speed counts as listened, `false` for no limit (see [Coverage](#coverage)); faster spans are logged but not counted |
