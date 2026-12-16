@@ -962,4 +962,45 @@ for _, with_json in ipairs({ false, true }) do
   end
 end
 
+-- The class: the cursor line is in an unreadable stretch, a line whose timestamp does not parse and
+-- what follows it up to the next timestamp. The reader gives all of it the speaker of the line
+-- above, which is not the speaker it has once the timestamp is mended (here SPEAKER_01), so a label
+-- chosen from that reading or written on it is a guess from the wrong reading. The switch refuses
+-- on every line of the stretch, with a notice that names the broken line, and writes nothing.
+
+local STRETCH = {
+  { name = "the broken line", at = 2, col = #"[00:05,00] SPEAKER_01: Sec ", broken = 2 },
+  { name = "a plain continuation", at = 3, col = #"Cont ", broken = 2 },
+  { name = "a labelled continuation", at = 4, col = #"SPEAKER_00: Cont ", broken = 2 },
+  { name = "an empty label", at = 5, col = #"SPEAKER_00:", broken = 2 },
+  { name = "the last line before the next timestamp", at = 6, col = #"last ", broken = 2 },
+}
+
+for _, place in ipairs(STRETCH) do
+  for _, key in ipairs({ "p" }) do
+    T[string.format("class: %s of an unreadable stretch, `%s` refuses", place.name, key)] = function()
+      local lines = {
+        "[00:00.00] SPEAKER_00: First",
+        "[00:05,00] SPEAKER_01: Sec ond",
+        "Cont inuation",
+        "SPEAKER_00: Cont inuation",
+        "SPEAKER_00:",
+        "last bit here",
+        "[00:09.00] SPEAKER_00: Third",
+      }
+      local child = open_child(make_clip(lines))
+      put_cursor(child, place.at, place.col)
+      child.type_keys("," .. key)
+      eq(lines_of(child), lines, { fail_reason = "the buffer changed" })
+      local got = notes(child)
+      eq(#got, 1, { fail_reason = vim.inspect(got) })
+      eq(contains(got[1], "does not parse"), true, { fail_reason = got[1] })
+      if place.at ~= place.broken then
+        eq(contains(got[1], "line " .. place.broken), true, { fail_reason = got[1] })
+      end
+      eq(child.fn.mode(), "n")
+    end
+  end
+end
+
 return T

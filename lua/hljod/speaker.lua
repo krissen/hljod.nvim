@@ -190,19 +190,39 @@ end
 --- The lines no key may write a label in front of: a line the reader reports as unreadable (a
 --- timestamp that does not parse) and everything after it up to the next timestamped line, since
 --- that belongs to it once it is mended. { [lnum] = true }. A label in front of such a line would
---- hide its warning on save, so below_of and the switch both look past them with this.
+--- hide its warning on save, so below_of and the switch both look past them with this. The value
+--- is the line number of the line whose timestamp does not parse.
 local function unreadable_lines(lines, labels)
   local out = {}
   for _, entry in ipairs(parser.unparsed_lines(lines, labels)) do
     if entry.category == "malformed" then
       local index = entry.lnum
       repeat
-        out[index] = true
+        out[index] = entry.lnum
         index = index + 1
       until index > #lines or parser.parse_line(lines[index])
     end
   end
   return out
+end
+
+--- Why no key may be pressed on line `lnum`, or nil: the line is unreadable (a timestamp that does
+--- not parse) or belongs to such a line (see unreadable_lines). The reader gives such a line the
+--- speaker of the line above, which is not the speaker it has once the timestamp is mended, so a
+--- label chosen from it, or written on it, would be a guess from the wrong reading. One question to
+--- one helper for the four keys.
+local function unreadable_reason(lines, lnum, labels)
+  local broken = unreadable_lines(lines, labels)[lnum]
+  if not broken then
+    return nil
+  end
+  if broken == lnum then
+    return "the timestamp of this line does not parse; mend it first, then this key can be used here"
+  end
+  return string.format(
+    "the timestamp of line %d does not parse and this line belongs to it; mend it first, then this key can be used here",
+    broken
+  )
 end
 
 --- The line below `lnum` that a new line put right after it would give another speaker, found
@@ -578,16 +598,18 @@ end
 function M.plan_switch(lines, lnum, ctx, run)
   local labels = labels_of(ctx)
   local line = lines[lnum]
-  -- A line the reader reports as unreadable (a timestamp that does not parse) is never changed,
-  -- whatever it looks like to the parser: it is read as text of the line above until it is mended.
+  -- A line the reader reports as unreadable (a timestamp that does not parse), and what belongs to
+  -- it, is never changed, whatever it looks like to the parser: it is read as text of the line
+  -- above until it is mended.
+  local reason = unreadable_reason(lines, lnum, labels)
+  if reason then
+    return { reason = reason }
+  end
   local category = nil
   for _, entry in ipairs(parser.unparsed_lines(lines, labels)) do
     if entry.lnum == lnum then
       category = entry.category
     end
-  end
-  if category == "malformed" then
-    return { reason = "the timestamp of this line does not parse; mend it first, then the speaker can be changed" }
   end
   local part = nil
   for _, segment in ipairs(parser.parse_lines(lines, labels)) do
