@@ -653,9 +653,9 @@ local DIFF_STEP = 0.35
 --- difflib.SequenceMatcher(autojunk=False).get_matching_blocks() for two word
 --- lists: { { a_index, b_index, size } } with 0-based indices. The steps are charged to the work
 --- of the save (see work_limit) once for each word of `a`, and the diff ends with OVER_LIMIT when
---- they are spent, wherever it is asked for (the rows, and the places of the notes): a word that is common in `b` makes the diff
---- look at every place it stands in each time a stretch is searched again, which is more than
---- the one pass of cells that the table of the row is charged.
+--- they are spent, wherever it is asked for (the rows, and the places of the notes): a word that
+--- is common in `b` makes the diff look at every place it stands in each time a stretch is
+--- searched again, which is more than the one pass of cells that the table of the row is charged.
 local function matching_blocks(a, b)
   local b2j = {}
   for j, word in ipairs(b) do
@@ -746,19 +746,22 @@ local function deleted_members(row)
   end
   local old_words = py_split(row.base)
   local blocks = matching_blocks(old_words, py_split(row.new_text))
+  -- One pass over the blocks and the members, both in order: the blocks do not overlap in
+  -- the machine's words, so sorted by their start they are sorted by their end too, and a
+  -- member keeps a word when the first block that ends after its start begins before its end.
+  table.sort(blocks, function(x, y)
+    return x[1] < y[1]
+  end)
+  spend(#blocks + #row.group)
   local missing = {}
-  local start = 0
+  local start, at = 0, 1
   for index, member in ipairs(row.group) do
     local finish = start + #py_split(member.text)
     if index > 1 and finish > start then
-      local kept = false
-      for _, block in ipairs(blocks) do
-        if block[1] < finish and block[1] + block[3] > start then
-          kept = true
-          break
-        end
+      while blocks[at] and blocks[at][1] + blocks[at][3] <= start do
+        at = at + 1
       end
-      if not kept then
+      if not (blocks[at] and blocks[at][1] < finish) then
         missing[#missing + 1] = member.time
       end
     end
