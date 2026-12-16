@@ -272,7 +272,7 @@ T["marks_in: the words each kind begins and ends in"] = function()
   local words = vim.split("a [c: d] <s> (2 s) *e f* ↑g h↑ (i j) ( ) z", " ")
   local found = {}
   for _, mark in ipairs(proof_rules.marks_in(words)) do
-    found[table.concat(words, " ", mark[1], mark[2])] = true
+    found[table.concat(words, " ", mark.first, mark.last)] = true
   end
   eq(found, {
     ["[c: d]"] = true,
@@ -287,7 +287,9 @@ end
 
 T["marks_in: marks inside and across one another, each with its own words"] = function()
   local function sorted(text)
-    local marks = proof_rules.marks_in(vim.split(text, " "))
+    local marks = vim.tbl_map(function(mark)
+      return { mark.first, mark.last }
+    end, proof_rules.marks_in(vim.split(text, " ")))
     table.sort(marks, function(a, b)
       return a[1] < b[1]
     end)

@@ -38,6 +38,7 @@ M.defaults = {
   diff_overlay = true,
   notify = true,
   save_warnings = "diagnostics",
+  marks_display = true,
   subs_original = true,
   keys_prefix = "<localleader>",
   keys = {},
@@ -155,6 +156,9 @@ local function validate(config)
   local warnings = config.save_warnings
   if warnings ~= "diagnostics" and warnings ~= "messages" and warnings ~= "both" then
     fail('save_warnings must be "diagnostics", "messages" or "both"')
+  end
+  if type(config.marks_display) ~= "boolean" then
+    fail("marks_display must be a boolean")
   end
   if type(config.keys_prefix) ~= "string" or config.keys_prefix == "" then
     fail("keys_prefix must be a non-empty string")
