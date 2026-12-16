@@ -2196,7 +2196,7 @@ T["a line may begin with a comment that begins with a digit, and not with a dama
     expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Jag", comment .. " vet inte." }, INTE), {})
     expect.equality(all_problems({ comment, "[00:00.00] SPEAKER_00: Jag vet inte." }, INTE), { "orphan_line@1" })
   end
-  for _, stamp in ipairs({
+  for _, damaged in ipairs({
     "[00:o1.00]",
     "[00:oo.00]",
     "[00:01,00]",
@@ -2210,7 +2210,7 @@ T["a line may begin with a comment that begins with a digit, and not with a dama
     "[1oO lI]",
     "[1 a b]",
   }) do
-    local lines = { "[00:00.00] SPEAKER_00: Jag vet", stamp .. " inte." }
+    local lines = { "[00:00.00] SPEAKER_00: Jag vet", damaged .. " inte." }
     expect.equality(all_problems(lines, data), { "malformed_timestamp@2" })
   end
 end
