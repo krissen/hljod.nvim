@@ -489,6 +489,13 @@ function M.cue_text(segment)
   return table.concat(lines, "\n")
 end
 
+--- Subtitle text that mpv draws as it is typed. mpv takes `<laughs>` and `{...}` for markup and
+--- leaves them out, makes `<b>` bold and reads `\N` as a line break. An invisible character (U+2060,
+--- word joiner) after the sign stops that; a brace needs the escape of ASS before it too.
+function M.srt_as_typed(text)
+  return (text:gsub("[<{\\]", { ["<"] = "<\226\129\160", ["{"] = "\\{\226\129\160", ["\\"] = "\\\226\129\160" }))
+end
+
 --- Build SRT text from proofreading lines.
 --- Each segment ends where the next segment starts; the last segment ends
 --- at last_end. Returns (text, ok). ok is false when the parseable segment
