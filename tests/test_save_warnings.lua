@@ -4,6 +4,8 @@
 -- hljod's own conversion; the expectations here are what that script records for hljod.
 -- No mpv: the checks are pure.
 
+local bit = require("bit")
+local jit = require("jit")
 local proof_rules = require("hljod.proof_rules")
 local subs = require("hljod.subs")
 local config = require("hljod.config")
@@ -780,8 +782,9 @@ T["advice: an insert with times is removed, an untimed one may stay"] = function
 end
 
 T["a row too long to judge is not judged, and the checks that wait for it wait"] = function()
-  -- 700 machine segments of ten words joined into one row by removed timestamps; the
-  -- second member loses all its words, which would be refused for a short row.
+  -- 700 machine segments of ten words joined into one row by removed timestamps, the speaker
+  -- labels kept (so the row has an alignment table of 49 million cells); the second member
+  -- loses all its words, which would be refused for a short row.
   local function file(count)
     local segments, lines = {}, {}
     for index = 1, count do
@@ -790,9 +793,10 @@ T["a row too long to judge is not judged, and the checks that wait for it wait"]
         words[word] = "w" .. index .. "x" .. word
       end
       local text = table.concat(words, " ") .. "."
-      segments[index] = machine_seg(index * 5, text)
+      local speaker = index % 2 == 0 and "SPEAKER_01" or "SPEAKER_00"
+      segments[index] = machine_seg(index * 5, text, speaker)
       local shown = index == 2 and "helt annat" or text
-      lines[index] = index == 1 and (string.format("[00:05.00] SPEAKER_00: %s", shown)) or shown
+      lines[index] = (index == 1 and "[00:05.00] " or "") .. speaker .. ": " .. shown
     end
     return lines, { segments = segments }
   end
@@ -804,7 +808,7 @@ T["a row too long to judge is not judged, and the checks that wait for it wait"]
   local corrections = { segments = { ["09:59"] = { note = "oklart" } } }
   expect.equality(all_problems(base, nil, corrections), { "corrections_orphan_note" })
   local long_lines, long_data = file(700)
-  long_lines[2] = "w2x1 w2x2 w2x3 w2x4 w2x5 w2x6 w2x7 w2x8 w2x9 w2x10."
+  long_lines[2] = "SPEAKER_01: w2x1 w2x2 w2x3 w2x4 w2x5 w2x6 w2x7 w2x8 w2x9 w2x10."
   expect.equality(all_problems(long_lines, long_data, corrections), {})
 end
 
@@ -1302,6 +1306,436 @@ T["saving warns without blocking, and an orphan line is warned about once"] = fu
   expect.equality(label, 1)
   expect.equality(vim.fn.filereadable(session.revised_srt), 1)
   vim.cmd("bwipeout! " .. bufnr)
+end
+
+-- The order of judgement and the cost of the word diff (krissen/hljod.nvim#40). A row of many
+-- words must not use up the counted work that the short rows after it need, and the word diff
+-- is counted by its steps (it looks at every place a common word stands, again at each level
+-- of its recursion), not by the one pass of cells that the table of the row is charged.
+
+--- "[MM:SS.00] " for a time in whole seconds.
+local function stamp(seconds)
+  return string.format("[%02d:%02d.00] ", math.floor(seconds / 60), seconds % 60)
+end
+
+--- A file of rows after the issue's case 1: a row of `long` segments of ten words each with the
+--- labels kept (the first line stamped), a row of two segments, and a row of two whose second
+--- segment keeps none of its words. `at` is where the long row stands among the three: "first",
+--- "middle" or "last". Returns the machine data, the lines, the line of the third row and the
+--- time column of its second segment.
+local function long_row_file(long, at)
+  local segments = {}
+  local order =
+    { first = { "long", "pair", "gone" }, middle = { "pair", "long", "gone" }, last = { "pair", "gone", "long" } }
+  local lines, index, target = {}, 0, nil
+  local target_time
+  for _, kind in ipairs(order[at]) do
+    local count = kind == "long" and long or 2
+    local first_line = #lines + 1
+    for member = 1, count do
+      index = index + 1
+      local words = {}
+      for word = 1, 10 do
+        words[word] = "w" .. index .. "x" .. word
+      end
+      local text = table.concat(words, " ") .. "."
+      segments[index] = machine_seg(index * 5, text, index % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
+      local shown = text
+      if kind == "gone" and member == 2 then
+        shown = "helt annat ord"
+        target, target_time = first_line, string.format("%02d:%02d", math.floor(index * 5 / 60), index * 5 % 60)
+      end
+      lines[#lines + 1] = (member == 1 and stamp(index * 5) or "") .. segments[index].speaker .. ": " .. shown
+    end
+  end
+  return proof_rules.machine_segments({ segments = segments }), lines, target, target_time
+end
+
+for _, at in ipairs({ "first", "middle", "last" }) do
+  T["a long row " .. at .. " does not silence the short rows (hljod.nvim#40)"] = function()
+    local data, lines, target, target_time = long_row_file(500, at)
+    local problems = proof_rules.save_problems(lines, { segments = data })
+    expect.equality(#problems, 1)
+    expect.equality(problems[1].rule, "merged_segment_without_words")
+    expect.equality(problems[1].lnum, target)
+    expect.equality(problems[1].at, target_time)
+    -- Only the long row is left out.
+    expect.equality(proof_rules.last_run.rows, 3)
+    expect.equality(proof_rules.last_run.skipped, 1)
+  end
+end
+
+T["the rows left out and the problems are the same on every run"] = function()
+  local data, lines = long_row_file(500, "middle")
+  local first = proof_rules.save_problems(lines, { segments = data })
+  local run = vim.deepcopy(proof_rules.last_run)
+  local again = proof_rules.save_problems(lines, { segments = data })
+  expect.equality(again, first)
+  expect.equality(proof_rules.last_run, run)
+  expect.equality(run.skipped, 1)
+end
+
+--- A deterministic pseudo-random number from 1 to `limit` (xorshift32, so that the same files
+--- are made on every run and every machine).
+local function lcg(seed)
+  local state = seed
+  return function(limit)
+    state = bit.bxor(state, bit.lshift(state, 13))
+    state = bit.bxor(state, bit.rshift(state, 17))
+    state = bit.bxor(state, bit.lshift(state, 5))
+    return bit.band(state, 0x7fffffff) % limit + 1
+  end
+end
+
+T["the word diff is counted by its steps (hljod.nvim#40)"] = function()
+  -- One row of 300 segments of `ja` and `nej`, a tenth of the words changed, one segment (the
+  -- 150th, at 12:30) of other words that the file does not keep. The table of the row is 9 million cells;
+  -- the diff of a vocabulary of two words looks at far more places than that.
+  local draw = lcg(40)
+  local segments, lines = {}, {}
+  for index = 1, 300 do
+    local words, shown = {}, {}
+    for word = 1, 10 do
+      words[word] = draw(2) == 1 and "ja" or "nej"
+      shown[word] = draw(10) == 1 and (words[word] == "ja" and "nej" or "ja") or words[word]
+    end
+    local text = table.concat(words, " ")
+    local file_text = table.concat(shown, " ")
+    if index == 150 then
+      text = "kanske vilket kanske vilket kanske vilket kanske vilket kanske vilket"
+      file_text = "ja ja ja ja ja ja ja ja ja ja"
+    end
+    segments[index] = machine_seg(index * 5, text, index % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
+    lines[index] = (index == 1 and stamp(5) or "") .. segments[index].speaker .. ": " .. file_text
+  end
+  local data = proof_rules.machine_segments({ segments = segments })
+  local cells = 3000 * 3000
+  local saved = proof_rules.work_limit
+  -- With room for everything the row is judged, its merged segment found, and the work is
+  -- counted well beyond the cells of the table.
+  proof_rules.work_limit = 1e12
+  local problems = proof_rules.save_problems(lines, { segments = data })
+  local needed = proof_rules.last_run.work
+  expect.equality(proof_rules.last_run.skipped, 0)
+  local says = {}
+  for _, problem in ipairs(problems) do
+    says[problem.at] = problem.rule
+  end
+  expect.equality(says["12:30"], "merged_segment_without_words")
+  expect.equality(needed > 1.5 * cells, true)
+  -- With room for the table and some of the diff, the row is left out whole: no partial
+  -- result, and the work stays at the limit (up to the steps of one word of the diff).
+  proof_rules.work_limit = cells + 1000000
+  problems = proof_rules.save_problems(lines, { segments = data })
+  proof_rules.work_limit = saved
+  expect.equality(#problems, 0)
+  expect.equality(proof_rules.last_run.skipped, 1)
+  expect.equality(proof_rules.last_run.work >= cells + 1000000, true)
+  expect.equality(proof_rules.last_run.work <= cells + 1000000 + 4000, true)
+end
+
+T["when no row is left out the result is the one a limit with room for everything gives"] = function()
+  local saved = proof_rules.work_limit
+  local function pair(lines, data)
+    proof_rules.work_limit = saved
+    local limited = proof_rules.save_problems(lines, { segments = data })
+    local skipped = proof_rules.last_run.skipped
+    local work = proof_rules.last_run.work
+    proof_rules.work_limit = 1e12
+    local reference = proof_rules.save_problems(lines, { segments = data })
+    proof_rules.work_limit = saved
+    return limited, reference, skipped, work
+  end
+  local compared, with_problems, with_work = 0, 0, 0
+  local function check(lines, data)
+    local limited, reference, skipped, work = pair(lines, data)
+    expect.equality(skipped, 0)
+    expect.equality(limited, reference)
+    compared = compared + 1
+    if #limited > 0 then
+      with_problems = with_problems + 1
+    end
+    if work > 0 then
+      with_work = with_work + 1
+    end
+  end
+  -- The fixture with a timestamp removed, a line deleted or text rewritten, line by line.
+  for number = 1, #base do
+    local text = base[number]:gsub("^%[[^%]]*%] ", "")
+    check(edit(base, number, text), machine)
+    check(edit(base, number, { text, "SPEAKER_01: Mm." }), machine)
+    check(edit(base, number, "Helt annat."), machine)
+  end
+  -- Small random files: merged segments, second speakers, missed replies, rewritten words.
+  local draw = lcg(7)
+  local pool = { "ja", "nej", "och", "men", "jo", "alltså", "kanske", "visst", "okej" }
+  for _ = 1, 40 do
+    local segments, lines = {}, {}
+    for index = 1, 12 do
+      local words = {}
+      for word = 1, 1 + draw(5) do
+        words[word] = pool[draw(#pool)]
+      end
+      segments[index] = machine_seg(index * 5, table.concat(words, " "), "SPEAKER_0" .. draw(2) - 1)
+      local shown = draw(6) == 1 and "helt annat" or table.concat(words, " ")
+      local label = draw(3) == 1 and "SPEAKER_0" .. draw(2) - 1 or segments[index].speaker
+      local stamped = draw(3) ~= 1
+      lines[#lines + 1] = (stamped and stamp(index * 5) or "") .. label .. ": " .. shown
+      if draw(8) == 1 then
+        lines[#lines + 1] = "SPEAKER_0" .. draw(2) - 1 .. ": Mm."
+      end
+    end
+    if not lines[1]:find("^%[") then
+      lines[1] = stamp(5) .. lines[1]
+    end
+    check(lines, proof_rules.machine_segments({ segments = segments }))
+  end
+  -- The comparison must have seen what it is about: problems, and rows that needed a table.
+  expect.equality(with_problems > 10, true)
+  expect.equality(with_work > 20, true)
+  expect.equality(compared, 3 * #base + 40)
+end
+
+--- Rows of merged segments, as in the review of hljod.nvim#47: each spec is { count, speakers,
+--- vocabulary, change }, one row of `count` segments (the first line stamped, the labels of one
+--- speaker or alternating between two), the machine's words `ord1`..`ord<vocabulary>` drawn
+--- evenly, `change` tenths of the words of the file changed. The last segment of each row has
+--- words of its own that the file does not keep. A second to a segment, so that no time column
+--- needs an hour. Returns the machine data, the lines and the time column of the last segment
+--- of each row.
+local function merged_rows(specs, seed)
+  local draw = lcg(seed)
+  local segments, lines, last_times = {}, {}, {}
+  local index = 0
+  for _, spec in ipairs(specs) do
+    local count, speakers, vocabulary, change = unpack(spec)
+    for member = 1, count do
+      index = index + 1
+      local words, shown = {}, {}
+      for word = 1, 10 do
+        words[word] = member == count and "bort" .. index .. "x" .. word or "ord" .. draw(vocabulary)
+        shown[word] = draw(10) <= change and "ord" .. draw(vocabulary) or words[word]
+      end
+      local speaker = speakers == 1 and "SPEAKER_00" or (index % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
+      segments[index] = machine_seg(index, table.concat(words, " "), speaker)
+      local text = table.concat(shown, " ")
+      if member == count then
+        text = "helt annat ord"
+        last_times[#last_times + 1] = string.format("%02d:%02d", math.floor(index / 60), index % 60)
+      end
+      lines[#lines + 1] = (member == 1 and stamp(index) or "") .. speaker .. ": " .. text
+    end
+  end
+  return proof_rules.machine_segments({ segments = segments }), lines, last_times
+end
+
+--- The `at` of the merged_segment_without_words problems, as a set.
+local function words_gone_at(problems)
+  local at = {}
+  for _, problem in ipairs(problems) do
+    if problem.rule == "merged_segment_without_words" then
+      at[problem.at] = true
+    end
+  end
+  return at
+end
+
+T["a row of one speaker is not charged for a table it does not build (hljod.nvim#47)"] = function()
+  -- Timestamps removed inside one person's long turn: one run, so no alignment table, only the
+  -- word diff. The row of 540 segments is 29 million cells, but the diff is a few thousand units.
+  local data, lines, last_times = merged_rows({ { 540, 1, 2000, 1 } }, 3)
+  local found_at = words_gone_at(proof_rules.save_problems(lines, { segments = data }))
+  expect.equality(proof_rules.last_run.skipped, 0)
+  expect.equality(found_at[last_times[1]], true)
+  expect.equality(proof_rules.last_run.work < 2000000, true)
+end
+
+T["rows of one speaker do not silence a row of two (hljod.nvim#47)"] = function()
+  -- Seven rows of 200 segments of one speaker, then one of 210 with two: the first seven cost
+  -- little, and the last needs a table of 4.4 million cells that fits.
+  local specs = {}
+  for row = 1, 7 do
+    specs[row] = { 200, 1, 400, 1 }
+  end
+  specs[8] = { 210, 2, 20, 1 }
+  local data, lines, last_times = merged_rows(specs, 4)
+  local found_at = words_gone_at(proof_rules.save_problems(lines, { segments = data }))
+  expect.equality(proof_rules.last_run.rows, 8)
+  expect.equality(proof_rules.last_run.skipped, 0)
+  for _, time in ipairs(last_times) do
+    expect.equality(found_at[time], true)
+  end
+end
+
+T["many rows of one speaker are all judged (hljod.nvim#47)"] = function()
+  local specs = {}
+  for row = 1, 15 do
+    specs[row] = { 200, 1, 2000, 1 }
+  end
+  local data, lines, last_times = merged_rows(specs, 6)
+  local found_at = words_gone_at(proof_rules.save_problems(lines, { segments = data }))
+  expect.equality(proof_rules.last_run.rows, 15)
+  expect.equality(proof_rules.last_run.skipped, 0)
+  for _, time in ipairs(last_times) do
+    expect.equality(found_at[time], true)
+  end
+  expect.equality(proof_rules.last_run.work < 2000000, true)
+end
+
+--- One row of 40 segments of `ja` and `nej` of one speaker with a tenth of the words changed
+--- and a note on the part "ja nej ja" of the first segment, the case of the review: the diffs
+--- that place the note look at every place `ja` and `nej` stand.
+local function noted_row()
+  local draw = lcg(10)
+  local segments, lines = {}, {}
+  for index = 1, 40 do
+    local words, shown = {}, {}
+    for word = 1, 10 do
+      words[word] = draw(2) == 1 and "ja" or "nej"
+      shown[word] = draw(10) == 1 and (words[word] == "ja" and "nej" or "ja") or words[word]
+    end
+    segments[index] = machine_seg(index * 5, table.concat(words, " "))
+    lines[index] = (index == 1 and stamp(5) or "") .. "SPEAKER_00: " .. table.concat(shown, " ")
+  end
+  lines[40] = "SPEAKER_00: " .. segments[40].text
+  local corrections = {
+    segments = {
+      ["00:05"] = {
+        parts = {
+          { speaker = "SPEAKER_00", words = { 0, 10 }, old = segments[1].text, text = "ja nej ja", note = "n" },
+        },
+      },
+    },
+  }
+  return proof_rules.machine_segments({ segments = segments }), lines, corrections
+end
+
+T["the diffs that place a note are counted, and a spent limit there says nothing (hljod.nvim#47)"] = function()
+  local data, lines, corrections = noted_row()
+  local saved = proof_rules.work_limit
+  proof_rules.work_limit = 1e12
+  local reference = proof_rules.save_problems(lines, { segments = data, corrections = corrections })
+  local needed = proof_rules.last_run.work
+  expect.equality(proof_rules.last_run.notes_left_out, false)
+  expect.equality(#reference, 1)
+  expect.equality(reference[1].rule, "corrections_orphan_part_note")
+  -- The diffs of the note are the most of it: the rows alone are a few hundred thousand units.
+  expect.equality(needed > 4000000, true)
+  proof_rules.work_limit = 1500000
+  local problems = proof_rules.save_problems(lines, { segments = data, corrections = corrections })
+  proof_rules.work_limit = saved
+  expect.equality(problems, {})
+  expect.equality(proof_rules.last_run.notes_left_out, true)
+  expect.equality(proof_rules.last_run.skipped, 0)
+  expect.equality(proof_rules.last_run.work >= 1500000, true)
+  expect.equality(proof_rules.last_run.work <= 1500000 + 5000, true)
+end
+
+T["the counted work follows the steps taken, for one run, several and a note (hljod.nvim#47)"] = function()
+  -- The Lua VM's instructions, counted by a hook with the compiler off, per unit of work. A
+  -- loop that is not counted shows as a ratio many times too high: a note whose diffs were not
+  -- counted took 120 to 250 instructions a unit, the kinds of row here 8 to 34. They are within
+  -- a factor of 6 of each other, not a smaller one: the diff's loop is cheap per instruction when
+  -- compiled and the table's is not, which is why a step is a third of a unit.
+  local function per_unit(data, lines, corrections)
+    local saved = proof_rules.work_limit
+    proof_rules.work_limit = 1e12
+    local steps = 0
+    jit.off()
+    jit.flush()
+    debug.sethook(function()
+      steps = steps + 1000
+    end, "", 1000)
+    proof_rules.save_problems(lines, { segments = data, corrections = corrections })
+    debug.sethook(nil, "")
+    jit.on()
+    proof_rules.work_limit = saved
+    return steps / proof_rules.last_run.work, proof_rules.last_run.work
+  end
+  local ratios = {}
+  local function add(name, data, lines, corrections)
+    local ratio, work = per_unit(data, lines, corrections)
+    -- Enough work that the rest of the save (reading the lines) does not count.
+    expect.equality(work > 300000, true)
+    ratios[name] = ratio
+  end
+  local data, lines = merged_rows({ { 100, 1, 2, 1 } }, 21)
+  add("one run", data, lines)
+  data, lines = merged_rows({ { 60, 2, 2, 1 } }, 22)
+  add("several runs", data, lines)
+  data, lines = merged_rows({ { 60, 2, 400, 1 } }, 23)
+  add("several runs, many words", data, lines)
+  local noted_data, noted_lines, corrections = noted_row()
+  add("a note", noted_data, noted_lines, corrections)
+  local low, high = math.huge, 0
+  for _, ratio in pairs(ratios) do
+    low, high = math.min(low, ratio), math.max(high, ratio)
+  end
+  expect.equality(high / low < 6, true)
+end
+
+T["a noted text longer than the runs gives no units back (hljod.nvim#47)"] = function()
+  -- An old corrections.json that merged 100 segments of ten words and has a note on the whole
+  -- text, and a file with the segments as rows of their own: the note's text is longer than any
+  -- run, and the scan for it once charged a negative amount for each run.
+  local segments, lines, words = {}, {}, {}
+  local corrections = { segments = {} }
+  for index = 1, 100 do
+    local row = {}
+    for word = 1, 10 do
+      row[word] = "ord" .. index .. "x" .. word
+      words[#words + 1] = row[word]
+    end
+    segments[index] = machine_seg(index * 2, table.concat(row, " "))
+    lines[index] = stamp(index * 2) .. "SPEAKER_00: " .. segments[index].text
+    if index > 1 then
+      corrections.segments[string.format("%02d:%02d", math.floor(index * 2 / 60), index * 2 % 60)] =
+        { merge = "previous" }
+    end
+  end
+  corrections.segments["00:02"] =
+    { parts = { { speaker = "SPEAKER_00", words = { 0, 1000 }, text = table.concat(words, " "), note = "n" } } }
+  local data = proof_rules.machine_segments({ segments = segments })
+  local problems = proof_rules.save_problems(lines, { segments = data, corrections = corrections })
+  expect.equality(proof_rules.last_run.skipped, 0)
+  expect.equality(proof_rules.last_run.notes_left_out, false)
+  -- The note has no place (its text is in no run), which is said; and the work is counted up.
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "corrections_orphan_part_note")
+  -- Work is only ever added: every word of the file is looked at at least once, and spend
+  -- refuses a negative amount with an error, which would show here as a failed save.
+  expect.equality(proof_rules.last_run.work >= #words, true)
+end
+
+T["equal replies at one place are charged for what is done (hljod.nvim#47)"] = function()
+  -- 400 equal untimed replies after one segment, of two speakers in turn, one with a note: each
+  -- used to meet every other one, a table and a sort for each, for a few units.
+  local reply_count = 400
+  local segments = { machine_seg(5, "ett tu tre.") }
+  local lines = { stamp(5) .. "SPEAKER_00: ett tu fyra." }
+  local inserts = {}
+  for index = 1, reply_count do
+    inserts[index] = {
+      after = "00:05",
+      untimed = true,
+      speaker = "SPEAKER_0" .. index % 2 + 1,
+      text = "Mm jo.",
+      note = index == 1 and "n" or nil,
+    }
+    lines[#lines + 1] = "SPEAKER_0" .. index % 2 + 1 .. ": Mm jo."
+  end
+  local data = proof_rules.machine_segments({ segments = segments })
+  local problems = proof_rules.save_problems(lines, { segments = data, corrections = { insert = inserts } })
+  expect.equality(problems, {})
+  expect.equality(proof_rules.last_run.notes_left_out, false)
+  expect.equality(proof_rules.last_run.work < 300000, true)
+  -- With a limit that is spent in the middle of it, the stage says nothing.
+  local saved = proof_rules.work_limit
+  proof_rules.work_limit = 20000
+  problems = proof_rules.save_problems(lines, { segments = data, corrections = { insert = inserts } })
+  proof_rules.work_limit = saved
+  expect.equality(problems, {})
+  expect.equality(proof_rules.last_run.notes_left_out, true)
 end
 
 return T
