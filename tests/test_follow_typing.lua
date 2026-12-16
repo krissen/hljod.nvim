@@ -175,8 +175,8 @@ T["entering insert mode with a visual block I and A turns follow off"] = functio
     { "A", { LINES[1], LINES[2] .. "X", LINES[3] .. "X" } },
   }) do
     local child = open_following()
-    -- The block is made with the events held back (follow also moves the cursor in visual mode).
-    type_from(child, { 2, 0 }, { "<C-v>j$", case[1] }, "X", "<Esc>")
+    -- The block is made with the events arriving: follow holds the cursor in visual mode.
+    type_from(child, { 2, 0 }, "<C-v>", "j$", case[1], "X", "<Esc>")
     wait_mode(child, "n")
     eq(lines_of(child), case[2])
     eq(follow_state(child), { false, false })
@@ -269,7 +269,7 @@ T["a second insert after the first says nothing more"] = function()
   eq(follow_off_notes(child), 1)
 end
 
-T["the winbar-visible state is the buffer choice, as with the key"] = function()
+T["typing sets the buffer choice to off, as the follow key does"] = function()
   local child = open_following()
   type_slowly(child, "iX", "<Esc>")
   wait_mode(child, "n")
@@ -501,14 +501,15 @@ T["a dot repeat and a macro that enter insert mode: follow is turned off and tex
     wait_mode(child, "n")
     child.lua("require('hljod.player').toggle_follow(0)")
     eq(follow_state(child), { true, true })
+    child.lua("_G.notes = {}")
     type_from(child, { 2, 23 }, case == "dot" and "." or "@q")
     wait_mode(child, "n")
     local lines = lines_of(child)
     eq(lines[1], LINES[1])
     eq(lines[3], LINES[3])
     eq(lines[2], "[00:05.00] SPEAKER_01: XXTack så mycket.", { fail_reason = case })
-    child.lua("_G.state = { _G.session.follow_cursor }")
-    -- Whether follow is on afterwards is reported, not asserted: see the report of #38.
+    eq(follow_state(child), { false, false }, { fail_reason = case })
+    eq(follow_off_notes(child), 1, { fail_reason = case })
   end
 end
 
@@ -562,7 +563,7 @@ end
 
 -- loop and the keys that move the cursor on purpose
 
-T["the loop keys still place the cursor, with follow off after typing"] = function()
+T["while the loop is on, follow does not move the cursor, also when turned on again after typing"] = function()
   local child = open_following()
   type_from(child, { 2, 23 }, "iX", "<Esc>")
   wait_mode(child, "n")
@@ -570,13 +571,12 @@ T["the loop keys still place the cursor, with follow off after typing"] = functi
     _G.session.loop_on = true
     _G.session.loop_a = 0
     _G.session.loop_b = 12
+    require("hljod.player").toggle_follow(0)
   ]])
-  child.type_keys("2G")
-  eq(cursor_of(child)[1], 2)
+  eq(follow_state(child), { true, true })
   local before = events_since(child, 0)
   events_since(child, before)
   eq(cursor_of(child)[1], 2)
-  eq(follow_state(child), { false, false })
 end
 
 -- insert mode that was carried into the buffer
