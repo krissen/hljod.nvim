@@ -40,7 +40,7 @@ end
 --- A child for the engine; `jump()` goes to the text after the label, and keys are typed with
 --- pcall for LuaSnip (it leaves E490 in v:errmsg, which type_keys reports).
 local function child_for(engine, stem)
-  local open = { config = { snippet_engine = engine } }
+  local open = { config = { snippet_engine = engine, save_warnings = "messages" } }
   if engine == "luasnip" then
     local dir = luasnip_dir()
     if not dir then

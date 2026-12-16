@@ -3,7 +3,8 @@
 -- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-proof-rules.lua [segments=3000] [max_seconds] [vocabulary] [work_limit] [repeats=1] [replies=1000]
 -- Prints one line per vocabulary and scenario: lines, CPU seconds, problems, the rows of the file
 -- (those with more than one line or merged segment are judged, or left out when the save's
--- limit of counted work is spent) and the counted work in millions of units. With max_seconds
+-- limit of counted work is spent), the counted work in millions of units, and the seconds it takes
+-- to show the problems as diagnostics and to move them when a line is put in above them all. With max_seconds
 -- the exit status is 1 when any scenario is slower. `vocabulary` is one of bench, prose,
 -- distinct, yesno, ten (default: all five). With `repeats` every scenario runs that many times
 -- and the lowest time is printed (the counted work does not change), so that other work on the
@@ -45,6 +46,8 @@
 local here = debug.getinfo(1, "S").source:sub(2)
 package.path = vim.fn.fnamemodify(here, ":p:h:h") .. "/lua/?.lua;" .. package.path
 local rules = require("hljod.proof_rules")
+-- (An older checkout has no display to time.)
+local has_display, diagnostics = pcall(require, "hljod.diagnostics")
 
 local count = tonumber(arg[1]) or 3000
 local limit = tonumber(arg[2])
@@ -474,10 +477,24 @@ for _, vocabulary in ipairs(VOCABULARIES) do
         problems = rules.save_problems(lines, { segments = machine, corrections = corrections_of[name] })
         seconds = math.min(seconds or math.huge, os.clock() - started)
       end
+      local shown, moved = 0, 0
+      if has_display then
+        local all = vim.list_extend(vim.deepcopy(problems), rules.unchecked())
+        local bufnr = vim.api.nvim_create_buf(true, false)
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+        local started = os.clock()
+        diagnostics.show(bufnr, all)
+        shown = os.clock() - started
+        vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "" })
+        started = os.clock()
+        diagnostics.follow_text(bufnr)
+        moved = os.clock() - started
+        vim.api.nvim_buf_delete(bufnr, { force = true })
+      end
       local run = rules.last_run or { rows = 0, skipped = 0, work = 0 }
       print(
         string.format(
-          "%-8s %-26s %5d lines %7.3f s %5d problems  rows %4d, not judged %4d, work %7.3f M",
+          "%-8s %-26s %5d lines %7.3f s %5d problems  rows %4d, not judged %4d, work %7.3f M, shown %.3f s, moved %.3f s",
           vocabulary.name,
           name,
           #lines,
@@ -485,7 +502,9 @@ for _, vocabulary in ipairs(VOCABULARIES) do
           #problems,
           run.rows,
           run.skipped,
-          run.work / 1e6
+          run.work / 1e6,
+          shown,
+          moved
         )
       )
       if limit and seconds > limit then
