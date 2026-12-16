@@ -610,6 +610,34 @@ function M.known_labels(machine, corrections)
   return known
 end
 
+-- A text that begins with one of these begins with a damaged SPEAKER_nn label: no sentence does.
+-- `SPEAKER_` in any case, whatever follows (`SPEAKER_:`, `SPEAKER_O1:`, `speaker_01:`,
+-- `SPEAKER_01 Ja`); a word, an underscore and a number before a colon (`SPEAKR_01:`); and SPEAKER in
+-- capitals before a colon, with or without a number (`SPEAKER:`, `SPEAKER 01:`, `SPEAKER-01:`).
+-- `Speaker: Anna` and `Speaker 1 ...` may be speech. "#" stands for a number, where O, o, l and I
+-- may have been typed for a digit. The colon's end is the end of what is shown.
+local DAMAGED_LABELS = {
+  "^[Ss][Pp][Ee][Aa][Kk][Ee][Rr]_[^%s:]*%s*:?()",
+  "^%a*_#%s*:()",
+  "^SPEAKER[%s%-]*#%s*:()",
+  "^SPEAKER%s*:()",
+}
+for index, pattern in ipairs(DAMAGED_LABELS) do
+  DAMAGED_LABELS[index] = pattern:gsub("#", "[OolI]*%%d[OolI%%d]*")
+end
+
+--- The damaged speaker label a text begins with, or nil.
+local function damaged_label(text)
+  local flat = parser.flat_spaces(text)
+  for _, pattern in ipairs(DAMAGED_LABELS) do
+    local after = flat:match(pattern)
+    if after then
+      return parser.strip(text:sub(1, after - 1))
+    end
+  end
+  return nil
+end
+
 -- hljod: _scan_proof_lines. Segments as { lnum, start, parts = { { lnum, speaker,
 -- text } }, broken } and the problems found, none of which stops the scan. A segment
 -- with a line that cannot be read has broken = true, so the rest of the file can be
@@ -617,6 +645,8 @@ end
 -- labels the conversion accepts; SPEAKER_00-style labels always count. With `strict`
 -- unset the label set is only a lower bound (no machine JSON), so an unknown label
 -- on a timestamped line is taken as a speaker rather than reported.
+-- The third result is not hljod's: the lines whose text begins with a damaged speaker label, which
+-- hljod reads as text (krissen/hljod#50). They are read as text here too, and only warned about.
 local function parse_proof(lines, known, strict)
   local function is_label(label)
     return known[label] == true or label:match("^SPEAKER_%d+$") ~= nil
@@ -642,6 +672,17 @@ local function parse_proof(lines, known, strict)
   end
 
   local segments, problems = {}, {}
+  local damaged = {}
+  local stamped = {} -- the labels of the timestamped lines, which the reader takes for speakers
+
+  local function look_for_damage(lnum, text, speaker, timed)
+    local label = damaged_label(text)
+    if label then
+      local name = parser.split_label(text) or parser.empty_label(text)
+      damaged[#damaged + 1] =
+        { lnum = lnum, rule = "damaged_label", label = label, speaker = speaker, name = name, timed = timed }
+    end
+  end
 
   -- hljod: _scan_proof_lines.broken_line. A problem on a timestamped line keeps the line as
   -- a segment (so it still matches the transcript); one on another line marks the
@@ -672,6 +713,9 @@ local function parse_proof(lines, known, strict)
         local empty = parser.empty_label(rest)
         local speaker
         local problem
+        if label and label ~= "" then
+          stamped[label] = true
+        end
         if label and label == "" then
           speaker = ""
         elseif label and (is_label(label) or not strict) then
@@ -694,6 +738,10 @@ local function parse_proof(lines, known, strict)
             start = start,
             parts = { { lnum = lnum, speaker = speaker, text = parser.strip(text) } },
           }
+          -- (An explicit empty label, "[mm:ss.cc] : ...", says that what follows is text.)
+          if label ~= "" then
+            look_for_damage(lnum, text, speaker, true)
+          end
         end
       else
         local empty = parser.empty_label(line)
@@ -717,12 +765,17 @@ local function parse_proof(lines, known, strict)
             broken_line(problem)
           else
             parts[#parts + 1] = { lnum = lnum, speaker = speaker, text = parser.strip(text) }
+            look_for_damage(lnum, parser.strip(text), speaker)
           end
         end
       end
     end
   end
-  return segments, problems
+  -- A name that a timestamped line has is a speaker to the reader, wherever that line stands.
+  damaged = vim.tbl_filter(function(entry)
+    return not (entry.name and stamped[entry.name])
+  end, damaged)
+  return segments, problems, damaged
 end
 
 --- hljod: _proof_runs. Consecutive parts with the same speaker joined; a part
@@ -2515,7 +2568,7 @@ function M.save_problems(lines, ctx)
     found[#found + 1] = { rule = "corrections_global_insert" }
   end
 
-  local proofs, unreadable = parse_proof(lines, known, machine ~= nil)
+  local proofs, unreadable, damaged = parse_proof(lines, known, machine ~= nil)
   if #unreadable > 0 then
     local reported = {}
     for _, entry in ipairs(parser.unparsed_lines(lines, known)) do
@@ -2541,6 +2594,10 @@ function M.save_problems(lines, ctx)
 
   local orphans = {}
   local dropped = {}
+  -- The segments each timestamped line stands for, as the matching below has paired them: the
+  -- line's lnum -> the segment it matched and those merged into its row. A line the matching has
+  -- no row for (the file does not match, or it is right above a line that did not) is not here.
+  local row_of = {}
   if machine and started then
     local pending = {}
     for _, seg in ipairs(machine) do
@@ -2554,6 +2611,13 @@ function M.save_problems(lines, ctx)
         found[#found + 1] = problem
       end
       triples = usable
+    end
+    for _, triple in ipairs(triples) do
+      local row = { triple.seg }
+      for _, member in ipairs(triple.merged) do
+        row[#row + 1] = member
+      end
+      row_of[triple.proof.lnum] = row
     end
 
     -- hljod: corrections_from_proof, the existing file's own keys: one that names several
@@ -2784,6 +2848,30 @@ function M.save_problems(lines, ctx)
   end
 
   M.last_run.work = M.work_limit - work_left
+  -- Last, so that they stop none of the checks that run only when nothing else is found: to hljod
+  -- they are no problems.
+  -- Nor is it damage when the machine wrote it: an untouched file gives no warning. That holds for
+  -- the line whose own segment (or, in a row that merges several, any of its segments) begins with
+  -- that label, so the same label written by hand on another line is warned about. A line with no
+  -- row (the file does not match its transcript there) is judged against every segment of the
+  -- transcript: what cannot be placed is not warned about.
+  local function begins_with(segment, label)
+    return damaged_label(parser.strip(segment.text or "")) == label
+  end
+  local function machine_wrote(entry)
+    local row = row_of[entry.lnum]
+    for _, segment in ipairs(row or machine or {}) do
+      if begins_with(segment, entry.label) then
+        return true
+      end
+    end
+    return false
+  end
+  for _, entry in ipairs(damaged) do
+    if not (entry.timed and machine_wrote(entry)) then
+      found[#found + 1] = entry
+    end
+  end
   table.sort(found, function(a, b)
     if (a.lnum or 0) ~= (b.lnum or 0) then
       return (a.lnum or 0) < (b.lnum or 0)
@@ -2823,7 +2911,13 @@ end
 --- One-line wording for a save_problems entry (without its line number).
 function M.save_problem_text(problem)
   local rule = problem.rule
+  local whose = (problem.speaker or "") ~= "" and problem.speaker or "the speaker of this segment"
   local texts = {
+    damaged_label = "'"
+      .. tostring(problem.label)
+      .. "' looks like a damaged speaker label and is read as words of "
+      .. whose
+      .. ", like the rest of the line; write SPEAKER_nn: with the number, the colon and a space, or remove it",
     inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line before it, or remove the timestamp",
     inline_label = "a speaker label ("
       .. tostring(problem.label)

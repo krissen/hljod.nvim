@@ -172,7 +172,7 @@ end
 
 -- A name typed over the field that nobody knows is text of the speaker above, for hljod and for
 -- every reader here alike. The notice at the end of insert mode says so (test_speaker_notice.lua);
--- the save has nothing to add. The advice in that notice is true: with the name in `speakers` of
+-- the save has nothing to add, except that SPEAKER_Zed looks like a damaged label. The advice in that notice is true: with the name in `speakers` of
 -- corrections.json the same line is a speaker change (scripts/crosscheck-proof.py has the case for
 -- hljod itself). Over the number of a SPEAKER_nn label a name makes SPEAKER_Zed, which is no label
 -- either.
@@ -191,13 +191,16 @@ for index, written in ipairs({ "SPEAKER_Zed: Mm.", "Zed: Mm." }) do
     eq(#child.lua_get("_G.notes"), 1)
     child.lua("_G.notes = {}")
     child.lua('require("hljod.subs").warn_proof_problems(require("hljod.player").get_session_for_buffer(0), 0)')
-    eq(child.lua_get("#_G.notes"), 0)
+    eq(child.lua_get("#_G.notes"), index == 1 and 1 or 0)
     -- The advice: the name in corrections.json, read again on return to the window.
     local label = written:match("^([^:]+):")
     vim.fn.writefile({ vim.json.encode({ speakers = { [label] = label } }) }, stem .. "_corrections.json")
     child.cmd("doautocmd FocusGained")
     parts = first_parts(child)
     eq(parts[#parts], { label, "Mm." })
+    child.lua("_G.notes = {}")
+    child.lua('require("hljod.subs").warn_proof_problems(require("hljod.player").get_session_for_buffer(0), 0)')
+    eq(child.lua_get("#_G.notes"), 0)
   end
 end
 
