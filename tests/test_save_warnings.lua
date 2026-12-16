@@ -1139,6 +1139,7 @@ T["every rule has wording"] = function()
   local rules = {
     "inline_timestamp",
     "inline_label",
+    "strong_emphasis",
     "unknown_label",
     "malformed_timestamp",
     "orphan_line",
@@ -1736,6 +1737,293 @@ T["equal replies at one place are charged for what is done (hljod.nvim#47)"] = f
   proof_rules.work_limit = saved
   expect.equality(problems, {})
   expect.equality(proof_rules.last_run.notes_left_out, true)
+end
+
+-- The transcription marks (hljod#43, krissen/hljod@cc36388). The cases are those of hljod's
+-- tests/test_transcription_marks.py that go through --proof; scripts/crosscheck-proof.py
+-- (mark_cases, --marks) runs the same and random ones through hljod itself.
+
+--- The words of a text without marks, and those that run on with a "+".
+local function spoken(text, heard)
+  local words, runs_on = proof_rules.read_marks(text, heard)
+  for index in pairs(runs_on) do
+    words[index] = words[index] .. "+"
+  end
+  return table.concat(words, " ")
+end
+
+T["marks are not words"] = function()
+  for text, want in pairs({
+    ["*så* bra"] = "så bra",
+    ["(*helt otroligt*, ja)"] = "helt otroligt, ja",
+    ["*o*trolig"] = "otrolig",
+    ["<skrattar> ja"] = "ja",
+    ["ja [skrattar högt]"] = "ja",
+    ["templet.. men .. ja"] = "templet+ men+ ja",
+    ["ja (2,5 s) nej (2s)"] = "ja+ nej+",
+    ["ja... nej..... jo"] = "ja+ nej+ jo",
+    ["(*hej* [skrattar])"] = "hej",
+    ["huset= Alltså"] = "huset+ Alltså",
+    ["↑så↑ ↓nej↓"] = "så nej",
+    ["*↑så↑*"] = "så",
+    ["ja (..) ([skrattar]) *..* ↑[skrattar]↑ = .. nej"] = "ja+ nej",
+    ["ja ( ohörbart ) <Ohörbart> (OHÖRBART) ( ) nej"] = "ja (ohörbart) <Ohörbart> (OHÖRBART) () nej",
+  }) do
+    expect.equality(spoken(text), want)
+  end
+end
+
+T["what is not a mark is text"] = function()
+  local texts =
+    { "*så", "så*", "* så *", "a * b * c", "5*3*2", "**så**", "***så***", "a < b och c > d", "2 s)", "(", ":)" }
+  vim.list_extend(texts, { "<3>", "</b>", "<a href=x>", "[så!]", "(2 S)", "5 = 3", "a=b" })
+  for _, text in ipairs(texts) do
+    expect.equality(spoken(text), text == "5 = 3" and "5+ 3" or text)
+  end
+end
+
+T["the classes of the marks are Python's: digits, letters and spaces of every script"] = function()
+  expect.equality(spoken("٢*så* [Ölet] [٢a] [a٢] (٢ s) så"), "٢*så* [٢a]+ så")
+  -- A no-break space just inside is a space; in a sound only the ASCII space counts.
+  expect.equality(spoken("*\194\160så* [a\194\160b]"), "* så* [a b]")
+  -- Characters hljod reads with are text when the file has them.
+  expect.equality(spoken("ja \238\128\128 ( ) \238\128\129 nej"), "ja \239\191\189 () \239\191\189 nej")
+end
+
+T["the signs the machine wrote itself stay words when a text is compared with it"] = function()
+  expect.equality(spoken("Nja... [Musik] (2 s) *ja* x..", "Nja... [Musik] (2 s) ja"), "Nja... [Musik] (2 s) ja x+")
+end
+
+T["a long line is read in one pass whatever signs it has"] = function()
+  -- Each text would cost the square of its length to a reader that looks for the end of every mark.
+  for _, piece in ipairs({ "[", "(", "*", "<a ", "(a ", "*a ", "( ", "(1", "(ohörbart ", ".", "=", "[å" }) do
+    local text = piece:rep(60000)
+    local started = os.clock()
+    proof_rules.read_marks(text, text)
+    expect.equality(os.clock() - started < 3, true)
+  end
+end
+
+T["two asterisks in a row are refused, last of the line's problems and once a line"] = function()
+  local data = { segments = { machine_seg(0, "Det var så bra."), machine_seg(5, "Ja.") } }
+  for _, text in ipairs({ "**så** bra", "***så*** bra", "så ** bra", "så** bra" }) do
+    local lines = { "[00:00.00] SPEAKER_00: Det var " .. text, "", "[00:05.00] SPEAKER_00: Ja.", "Jo, " .. text }
+    expect.equality(all_problems(lines, data), { "strong_emphasis@1", "strong_emphasis@4" })
+    -- The file decides it on its own.
+    expect.equality(found(lines, {}), { "strong_emphasis@1", "strong_emphasis@4" })
+  end
+  local head = "[00:00.00] SPEAKER_00: Det **var** så bra. "
+  expect.equality(all_problems({ head .. "[00:05.00] SPEAKER_00: Ja." }, data), { "inline_timestamp@1" })
+  expect.equality(all_problems({ head .. "SPEAKER_00: Ja." }, data), { "inline_label@1" })
+  expect.equality(
+    all_problems({ "[00:00.00] Bo: Det **var** så bra.", "[00:05.00] SPEAKER_00: Ja." }, data),
+    { "unknown_label@1" }
+  )
+end
+
+T["advice: two asterisks become one"] = function()
+  local text = proof_rules.save_problem_text({ rule = "strong_emphasis", lnum = 1 })
+  expect.equality(text, "** is not used; write emphasis with one asterisk, *so*")
+  expect.equality(
+    one_row("Det var så bra.", { "[00:00.00] SPEAKER_00: Det var **så** bra." }),
+    { "strong_emphasis@1" }
+  )
+  expect.equality(one_row("Det var så bra.", { "[00:00.00] SPEAKER_00: Det var *så* bra." }), {})
+end
+
+local KYRKA = "[00:00.00] SPEAKER_00: Det var en gammal kyrka."
+local HEM = "[00:10.00] SPEAKER_00: Och sedan for vi hem."
+
+--- The problems when a segment `heard` stands between two others and the file has `lines` for it.
+local function between(heard, lines)
+  local data = {
+    segments = {
+      machine_seg(0, "Det var en gammal kyrka."),
+      machine_seg(5, heard),
+      machine_seg(10, "Och sedan for vi hem."),
+    },
+  }
+  return all_problems(lines, data)
+end
+
+T["the machine's text keeps its own spaces, which its marks and replacements need"] = function()
+  local segments = proof_rules.machine_segments({ { start = 0, text = "\194\160Ja\226\128\131visst. \28" } })
+  expect.equality(segments[1].text, "Ja\226\128\131visst.")
+  -- "(2,5 s)" with an em space is no pause the machine wrote, so the reply has no machine words:
+  -- it is a new reply, and its note is carried.
+  local data = { segments = { machine_seg(0, "Hej x (2,5\226\128\131s)") } }
+  local corrections = {
+    insert = { { after = "00:00", untimed = true, speaker = "SPEAKER_01", text = "(2,5 s)", note = "i" } },
+  }
+  local lines = { "[00:00.00] SPEAKER_00: Hej x", "SPEAKER_01: (2,5 s)" }
+  expect.equality(all_problems(lines, data, corrections), {})
+end
+
+T["a space around a number of a decimal key in corrections.json does not count"] = function()
+  -- hljod: float(), which takes every space but the control characters 0x1c-0x1f.
+  local data = { segments = { machine_seg(0, "Hej."), machine_seg(5, "Ja.") } }
+  local lines = { "[00:00.00] SPEAKER_00: Hej.", "[00:05.00] SPEAKER_00: Ja." }
+  for _, space in ipairs({ " ", "\226\128\131", "\194\160", "\227\128\128" }) do
+    for _, form in ipairs({ "00:_05.0", "00_:05.0", "_00_:_05.0_" }) do
+      expect.equality(all_problems(lines, data, { segments = { [form:gsub("_", space)] = { note = "n" } } }), {})
+    end
+    -- A key without decimals is compared with the time column as it is written.
+    expect.equality(
+      all_problems(lines, data, { segments = { ["00:" .. space .. "05"] = { note = "n" } } }),
+      { "corrections_orphan_note" }
+    )
+  end
+  expect.equality(all_problems(lines, data, { segments = { ["\31" .. "00:05.0\31"] = { note = "n" } } }), {})
+  expect.equality(
+    all_problems(lines, data, { segments = { ["00:\31" .. "05.0"] = { note = "n" } } }),
+    { "corrections_orphan_note" }
+  )
+end
+
+T["a Unicode space inside a text counts as it does in hljod, in the file and in the machine's text"] = function()
+  -- The verdicts are hljod's (the space matrix of scripts/crosscheck-proof.py has more of them).
+  -- In the file every space ends up as an ASCII one, so the pause is a pause.
+  for _, space in ipairs({ " ", "\226\128\131", "\194\160", "\227\128\128", "\31" }) do
+    local pause = "(2" .. space .. "s)"
+    expect.equality(between("Ja.", { KYRKA .. " Ja " .. pause, HEM }), {})
+    expect.equality(between("Ja.", { KYRKA, "Ja " .. pause, HEM }), {})
+    expect.equality(between("Ja.", { KYRKA, "SPEAKER_01: Ja " .. pause, HEM }), {})
+    expect.equality(between("Ja.", { KYRKA .. " *" .. space .. "Ja.*", HEM }), { "merged_segment_without_words@1" })
+    expect.equality(between("Ja.", { KYRKA .. space .. "Ja." .. space, HEM }), {})
+    -- A replacement finds its text in the machine's only with the same space.
+    local data = { segments = { machine_seg(0, "Hej. Ja " .. pause .. " Vi ses.") } }
+    local lines = { "[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Jo.", "SPEAKER_00: Vi ses." }
+    local function replaced(old)
+      local rule = { replace = { { old, "Jo." } }, split = { { text = "Jo.", note = "n" } } }
+      return all_problems(lines, data, { segments = { ["00:00"] = rule } })
+    end
+    expect.equality(replaced("Ja " .. pause), {})
+    expect.equality(replaced("Ja (2 s)"), space == " " and {} or { "corrections_orphan_part_note" })
+  end
+end
+
+T["a removed timestamp is known by a word with marks"] = function()
+  for _, word in ipairs({ "Ja.", "*Ja.*", "*Ja*.", "↑Ja.↑", "(Ja.)", "Ja..", "Ja= och", "[skrattar] *Ja*... (2s)" }) do
+    expect.equality(between("Ja.", { KYRKA .. " " .. word, HEM }), {})
+  end
+  -- Case and punctuation still count.
+  for _, word in ipairs({ "[skrattar] *nej*", "ja", "ja,", "Ja!", "(2s)", "*Jaså.*" }) do
+    expect.equality(between("Ja.", { KYRKA .. " " .. word, HEM }), { "merged_segment_without_words@1" })
+  end
+end
+
+T["a line with the machine's own signs can be joined unchanged, and is missed when deleted"] = function()
+  for _, text in ipairs({ "Nja...", "(Ja)", "*Ja*", "Nej... Ja...", "x=", "[Musik]", "så...att", "..." }) do
+    expect.equality(between(text, { KYRKA .. " " .. text, HEM }), {})
+    expect.equality(between(text, { KYRKA, "SPEAKER_01: " .. text, HEM }), {})
+    expect.equality(between(text, { KYRKA, HEM }), { "merged_segment_without_words@1" })
+  end
+end
+
+T["a pair of signs across two segments can be joined unchanged"] = function()
+  for above, below in pairs({ ["Han sa (det"] = "var)", ["Han sa *det"] = "var*", ["Det var [hans"] = "bror]" }) do
+    local data =
+      { segments = { machine_seg(0, above), machine_seg(5, below), machine_seg(10, "Och sedan for vi hem.") } }
+    expect.equality(all_problems({ "[00:00.00] SPEAKER_00: " .. above .. " " .. below, HEM }, data), {})
+  end
+end
+
+T["a mark on the line above does not stand for a deleted line"] = function()
+  for _, deleted in ipairs({ "hem.", "ja hem", "hem" }) do
+    for _, last in ipairs({ "hem..", "hem=", "hem (2s)", "*hem*=" }) do
+      local data = { segments = { machine_seg(0, "Vi for hem,"), machine_seg(5, deleted), machine_seg(10, "Sov vi.") } }
+      local lines = { "[00:00.00] SPEAKER_00: Vi for " .. last, "[00:10.00] SPEAKER_00: Sov vi." }
+      expect.equality(all_problems(lines, data), { "merged_segment_without_words@1" })
+    end
+  end
+end
+
+--- The machine words that each run stands for, as "0-5 5-5".
+local function ranges(heard, runs)
+  local out = {}
+  for _, range in ipairs((proof_rules.row_reading({ heard }, runs, table.concat(runs, " ")))) do
+    out[#out + 1] = range[1] .. "-" .. range[2]
+  end
+  return table.concat(out, " ")
+end
+
+T["a mark takes no words of the machine's, and a mark after a full stop moves no speaker change"] = function()
+  for _, sound in ipairs({ "[skrattar]", "<skrattar högt>", "(2 s)", "(2s)" }) do
+    local runs = { "Det var en bra dag", sound, "tycker jag." }
+    expect.equality(ranges("Det var en bra dag tycker jag.", runs), "0-5 5-5 5-7")
+  end
+  for _, reply in ipairs({ "( )", "(mm)", "[ohörbart]" }) do
+    local runs = { "Det var en bra dag.", reply, "Tycker jag." }
+    expect.equality(ranges("Det var en bra dag. Mm. Tycker jag.", runs), "0-5 5-6 6-8")
+  end
+  for _, first in ipairs({
+    "mm.",
+    "*mm*.",
+    "(mm.)",
+    "mm..",
+    "↑mm.↑",
+    "mm.=",
+    "mm=",
+    "mm (2s)",
+    "mm ..=",
+    "<skrattar> mm.",
+  }) do
+    expect.equality(ranges("mm. for sen. en så huset", { first, "Mm for sen.", "en så huset" }), "0-1 1-3 3-6")
+  end
+  expect.equality(ranges("Vi for dit ... ja och sen hem", { "Vi for dit", "... ja", "och sen hem" }), "0-3 3-5 5-8")
+end
+
+T["a mark on a noted word keeps the note, another word does not"] = function()
+  local data = { segments = { machine_seg(0, "Det var en bra dag tycker jag.") } }
+  local first = "[00:00.00] SPEAKER_00: Det var en bra"
+  local whole = first .. " dag tycker jag."
+  local part = {
+    segments = {
+      ["00:00"] = {
+        parts = {
+          { speaker = "SPEAKER_00", words = { 0, 4 }, text = "Det var en bra" },
+          { speaker = "SPEAKER_01", words = { 4, 7 }, text = "dag tycker jag.", note = "n" },
+        },
+      },
+    },
+  }
+  local insert = { insert = { { after = "00:00", untimed = true, speaker = "SPEAKER_01", text = "Mm", note = "n" } } }
+  for _, mark in ipairs({ "*%s*", "↑%s↑", "(%s)", "%s=" }) do
+    expect.equality(all_problems({ first, "SPEAKER_01: " .. mark:format("dag") .. " tycker jag." }, data, part), {})
+    expect.equality(all_problems({ whole, "SPEAKER_01: " .. mark:format("Mm") }, data, insert), {})
+  end
+  expect.equality(
+    all_problems({ first, "SPEAKER_01: *kväll* tycker jag." }, data, part),
+    { "corrections_orphan_part_note" }
+  )
+  expect.equality(
+    all_problems({ whole, "SPEAKER_01: [skrattar] Mm" }, data, insert),
+    { "corrections_orphan_insert_note" }
+  )
+end
+
+T["a row with many runs of nothing but marks is counted, and marks cost work only where they are"] = function()
+  local segments, lines, plain = {}, {}, {}
+  for index = 1, 60 do
+    segments[index] = machine_seg(index * 5, "ett två tre fyra fem.")
+    local line = (index == 1 and "[00:05.00] " or "") .. "SPEAKER_00: ett två tre fyra fem."
+    plain[#plain + 1] = line
+    lines[#lines + 1] = line
+    lines[#lines + 1] = "SPEAKER_01: [skrattar]"
+  end
+  local data = proof_rules.machine_segments({ segments = segments })
+  expect.equality(proof_rules.save_problems(lines, { segments = data }), {})
+  -- 300 words of the machine's against 300 of the file's and one for each of 60 sounds.
+  expect.equality(proof_rules.last_run.work > 300 * 360, true)
+  proof_rules.save_problems(plain, { segments = data })
+  expect.equality(proof_rules.last_run.work < 300 * 300, true)
+  -- With a limit that is spent by the marks nothing is judged and nothing is said.
+  local saved = proof_rules.work_limit
+  proof_rules.work_limit = 5000
+  local problems = proof_rules.save_problems(lines, { segments = data })
+  proof_rules.work_limit = saved
+  expect.equality(problems, {})
+  expect.equality(proof_rules.last_run.skipped, 1)
 end
 
 return T

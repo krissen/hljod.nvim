@@ -38,7 +38,10 @@
 -- vocabulary); one row of 300 segments of one speaker with the same changes (no table, only
 -- the diff; 3000 segments of one speaker is a row too); and a row of 40 segments of one speaker
 -- with a fiftieth of the words changed and a note on a part in corrections.json (the diffs that
--- place the note).
+-- place the note). Last, transcription marks (hljod#43): a mark on every third word of the file
+-- and on every ninth of the machine's, in rows of two and of 50 with the labels kept, in one row of
+-- 300 segments of one speaker (up to three word diffs) and in all segments as one row of one
+-- speaker; and a row of 100 segments with a run of nothing but a sound after every segment.
 local here = debug.getinfo(1, "S").source:sub(2)
 package.path = vim.fn.fnamemodify(here, ":p:h:h") .. "/lua/?.lua;" .. package.path
 local rules = require("hljod.proof_rules")
@@ -238,6 +241,11 @@ local names = {
   "one speaker, row of 300",
   "one speaker, noted part, 40",
   "equal replies at one place",
+  "marks, rows of 2",
+  "marks, rows of 50",
+  "marks, one speaker, 300",
+  "marks, one speaker, all",
+  "marks, a sound per segment",
 }
 
 -- The segments of the long row that the scenarios above put among rows of two.
@@ -245,8 +253,35 @@ local LONG_ROW = 500
 local CHANGED_ROW = 200
 local ONE_SPEAKER_ROW = 300
 local NOTED_ROW = 40
+local SOUND_ROW = 100
 
-local function build(draw)
+-- The marks of the last scenarios, put on words in turn.
+local MARKS = {
+  "*%s*",
+  "%s..",
+  "%s (2 s)",
+  "(%s)",
+  "%s=",
+  "<skrattar> %s",
+  "\226\134\145%s\226\134\145",
+  "%s ( )",
+  "%s [a b c]",
+}
+
+--- `text` with a mark on every `step`th word, the marks in turn from number `from`.
+local function with_marks(text, step, from)
+  local words, number = {}, from
+  for word in text:gmatch("%S+") do
+    if (#words + 1) % step == 0 then
+      number = number % #MARKS + 1
+      word = MARKS[number]:format(word)
+    end
+    words[#words + 1] = word
+  end
+  return table.concat(words, " ")
+end
+
+local function build(draw, machine_marks)
   local segs = {}
   local at = 0
   for i = 1, count do
@@ -258,6 +293,9 @@ local function build(draw)
     end
     words[10] = words[10] .. "."
     segs[i] = { start = at, ["end"] = at + 0.2, text = table.concat(words, " "), speaker = "SPEAKER_0" .. (i % 2) }
+    if machine_marks then
+      segs[i].text = with_marks(segs[i].text, 9, i)
+    end
   end
 
   local function line(i, stamped, label, shift)
@@ -366,6 +404,21 @@ local function build(draw)
     corrections_of["equal replies at one place"] = { insert = inserts }
   end
   for i = 1, count do
+    local marked = with_marks(segs[i].text, 3, i)
+    local stamp = line(i, true):match("^%[[^%]]*%] ")
+    local function marked_line(stamped, label)
+      return (stamped and stamp or "") .. (label or segs[i].speaker) .. ": " .. marked
+    end
+    scenarios["marks, rows of 2"][i] = marked_line(i % 2 == 1)
+    scenarios["marks, rows of 50"][i] = marked_line(i % 50 == 1)
+    scenarios["marks, one speaker, 300"][i] =
+      marked_line(i == 1 or i > ONE_SPEAKER_ROW, i <= ONE_SPEAKER_ROW and segs[1].speaker)
+    scenarios["marks, one speaker, all"][i] = marked_line(i == 1, segs[1].speaker)
+    local sounds = scenarios["marks, a sound per segment"]
+    sounds[#sounds + 1] = line(i, i == 1 or i > SOUND_ROW)
+    if i <= SOUND_ROW then
+      sounds[#sounds + 1] = "SPEAKER_02: [skrattar]"
+    end
     scenarios.clean[i] = line(i, true)
     scenarios["relabel every other line"][i] = line(i, true, i % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
     scenarios["merge all but the first"][i] = i == 1 and line(i, true) or segs[i].text
@@ -383,7 +436,13 @@ for _, vocabulary in ipairs(VOCABULARIES) do
   if not only or only == vocabulary.name then
     math.randomseed(3)
     local machine, scenarios, corrections_of = build(vocabulary.make())
+    -- The scenarios with marks have their own transcript, so that the others stay comparable.
+    math.randomseed(3)
+    local marked_machine, marked_scenarios = build(vocabulary.make(), true)
     for _, name in ipairs(names) do
+      if name:find("^marks") then
+        machine, scenarios = marked_machine, marked_scenarios
+      end
       local lines = scenarios[name]
       local problems, seconds
       for _ = 1, repeats do
