@@ -1305,8 +1305,10 @@ T["saving warns without blocking, and an orphan line is warned about once"] = fu
   vim.cmd("bwipeout! " .. bufnr)
 end
 
--- The order of judgement (krissen/hljod.nvim#40). A row of many words must not use up the
--- counted work that the short rows after it need.
+-- The order of judgement and the cost of the word diff (krissen/hljod.nvim#40). A row of many
+-- words must not use up the counted work that the short rows after it need, and the word diff
+-- is counted by its steps (it looks at every place a common word stands, again at each level
+-- of its recursion), not by the one pass of cells that the table of the row is charged.
 
 --- "[MM:SS.00] " for a time in whole seconds.
 local function stamp(seconds)
@@ -1380,6 +1382,53 @@ local function lcg(seed)
     state = bit.bxor(state, bit.lshift(state, 5))
     return bit.band(state, 0x7fffffff) % limit + 1
   end
+end
+
+T["the word diff is counted by its steps (hljod.nvim#40)"] = function()
+  -- One row of 300 segments of `ja` and `nej`, a tenth of the words changed, one segment (the
+  -- 150th, at 12:30) of other words that the file does not keep. The table of the row is 9 million cells;
+  -- the diff of a vocabulary of two words looks at far more places than that.
+  local draw = lcg(40)
+  local segments, lines = {}, {}
+  for index = 1, 300 do
+    local words, shown = {}, {}
+    for word = 1, 10 do
+      words[word] = draw(2) == 1 and "ja" or "nej"
+      shown[word] = draw(10) == 1 and (words[word] == "ja" and "nej" or "ja") or words[word]
+    end
+    local text = table.concat(words, " ")
+    local file_text = table.concat(shown, " ")
+    if index == 150 then
+      text = "kanske vilket kanske vilket kanske vilket kanske vilket kanske vilket"
+      file_text = "ja ja ja ja ja ja ja ja ja ja"
+    end
+    segments[index] = machine_seg(index * 5, text, index % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
+    lines[index] = (index == 1 and stamp(5) or "") .. segments[index].speaker .. ": " .. file_text
+  end
+  local data = proof_rules.machine_segments({ segments = segments })
+  local cells = 3000 * 3000
+  local saved = proof_rules.work_limit
+  -- With room for everything the row is judged, its merged segment found, and the work is
+  -- counted far beyond the cells of the table.
+  proof_rules.work_limit = 1e12
+  local problems = proof_rules.save_problems(lines, { segments = data })
+  local needed = proof_rules.last_run.work
+  expect.equality(proof_rules.last_run.skipped, 0)
+  local says = {}
+  for _, problem in ipairs(problems) do
+    says[problem.at] = problem.rule
+  end
+  expect.equality(says["12:30"], "merged_segment_without_words")
+  expect.equality(needed > 2 * cells, true)
+  -- With room for the table and some of the diff, the row is left out whole: no partial
+  -- result, and the work stays at the limit (up to the steps of one word of the diff).
+  proof_rules.work_limit = cells + 1000000
+  problems = proof_rules.save_problems(lines, { segments = data })
+  proof_rules.work_limit = saved
+  expect.equality(#problems, 0)
+  expect.equality(proof_rules.last_run.skipped, 1)
+  expect.equality(proof_rules.last_run.work >= cells + 1000000, true)
+  expect.equality(proof_rules.last_run.work <= cells + 1000000 + 4000, true)
 end
 
 T["when no row is left out the result is the one a limit with room for everything gives"] = function()

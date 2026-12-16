@@ -595,9 +595,37 @@ local function match_with_offset(proofs, pending)
   return nil, plain, plain_usable
 end
 
+-- The work of one save is counted, not timed, so that the same file always gives the same
+-- warnings: a unit is about the cost of one cell of the alignment table (a word of the machine
+-- text against a word of the file), and a pair of words that meets for the first time costs more
+-- the more of the comparison it takes (see word_change_cost). When the units of a save are
+-- spent, the row that is being judged is left out, and so are the rows after it, which are the
+-- larger ones, since the rows are judged smallest first (see docs/design.md, Speed).
+M.work_limit = 28000000
+local work_left = M.work_limit
+local OVER_LIMIT = {}
+
+local function spend(units)
+  work_left = work_left - units
+  if work_left < 0 then
+    error(OVER_LIMIT, 0)
+  end
+end
+
+-- The units one step of the word diff costs: an entry of b2j looked at, or a word of the machine's
+-- text taken up. Measured with the limit lifted (nvim 0.13, Apple M2), a step took 15 ns with two
+-- words in the vocabulary (nearly every entry skipped), 27 to 30 ns with ten, and a cell of the
+-- alignment table, pairs included, 16 to 22 ns: the same unit for both is right to within a
+-- factor of 1.5 where the diff is a large part of the work.
+local DIFF_STEP = 1
+
 --- difflib.SequenceMatcher(autojunk=False).get_matching_blocks() for two word
---- lists: { { a_index, b_index, size } } with 0-based indices.
-local function matching_blocks(a, b)
+--- lists: { { a_index, b_index, size } } with 0-based indices. With `counted` the steps are
+--- charged to the work of the save (see work_limit) once for each word of `a`, and the diff
+--- ends with OVER_LIMIT when they are spent: a word that is common in `b` makes the diff
+--- look at every place it stands in each time a stretch is searched again, which is more than
+--- the one pass of cells that the table of the row is charged.
+local function matching_blocks(a, b, counted)
   local b2j = {}
   for j, word in ipairs(b) do
     local list = b2j[word]
@@ -612,16 +640,28 @@ local function matching_blocks(a, b)
     local j2len = {}
     for i = alo, ahi - 1 do
       local newj2len = {}
-      for _, j in ipairs(b2j[a[i + 1]] or {}) do
-        if j >= blo then
-          if j >= bhi then
-            break
+      local list = b2j[a[i + 1]]
+      local steps = 1
+      if list then
+        for index = 1, #list do
+          local j = list[index]
+          steps = steps + 1
+          if j >= blo then
+            if j >= bhi then
+              break
+            end
+            local k = (j2len[j - 1] or 0) + 1
+            newj2len[j] = k
+            if k > bestsize then
+              besti, bestj, bestsize = i - k + 1, j - k + 1, k
+            end
           end
-          local k = (j2len[j - 1] or 0) + 1
-          newj2len[j] = k
-          if k > bestsize then
-            besti, bestj, bestsize = i - k + 1, j - k + 1, k
-          end
+        end
+      end
+      if counted then
+        work_left = work_left - steps * DIFF_STEP
+        if work_left < 0 then
+          error(OVER_LIMIT, 0)
         end
       end
       j2len = newj2len
@@ -653,7 +693,7 @@ local function deleted_members(row)
     return {}
   end
   local old_words = py_split(row.base)
-  local blocks = matching_blocks(old_words, py_split(row.new_text))
+  local blocks = matching_blocks(old_words, py_split(row.new_text), true)
   local missing = {}
   local start = 0
   for index, member in ipairs(row.group) do
@@ -692,23 +732,6 @@ local ALIGN_WORD = 100
 local ALIGN_ALIKE = 60
 local ALIGN_SENTENCE = 10
 local ALIGN_MISSED = 5
-
--- The work of one save is counted, not timed, so that the same file always gives the same
--- warnings: a unit is about the cost of one cell of the alignment table (a word of the machine
--- text against a word of the file), and a pair of words that meets for the first time costs more
--- the more of the comparison it takes (see word_change_cost). When the units of a save are
--- spent, the row that is being judged is left out, and so are the rows after it that need more
--- than what is left (see docs/design.md, Speed).
-M.work_limit = 32000000
-local work_left = M.work_limit
-local OVER_LIMIT = {}
-
-local function spend(units)
-  work_left = work_left - units
-  if work_left < 0 then
-    error(OVER_LIMIT, 0)
-  end
-end
 
 local char_info_cache, change_cost_cache = {}, {}
 
@@ -1873,7 +1896,8 @@ end
 --- machine's, then, for merged segments, the word diff that says which of them keep none of their
 --- words. Returns the row and the time columns of the merged segments that keep none, or nil when
 --- the row is too much work to judge in time (see work_limit): nothing of it is kept then.
---- The table is charged when the row starts.
+--- The table is charged when the row starts, so it is not charged again by the alignment; the word
+--- diff is charged by its steps (matching_blocks), since what it does depends on the words.
 local function prepare_row(plan)
   local proof, seg, group = plan.proof, plan.seg, plan.group
   local base, all_runs, base_words = plan.base, plan.all_runs, plan.base_words
