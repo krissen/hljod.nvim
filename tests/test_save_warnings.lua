@@ -205,7 +205,7 @@ T["a deleted first line is refused when the rest lines up with a shift (hljod#18
   expect.equality(with_machine({ "[00:05.00] SPEAKER_01: Ja visst." }, two), { "leading_segment_missing@1" })
 end
 
-T["a deleted first line before an empty segment gets no text-added advice"] = function()
+T["a first segment without text needs no line (hljod#13)"] = function()
   local three = {
     segments = {
       { start = 1.0, text = "", speaker = "SPEAKER_00" },
@@ -214,7 +214,7 @@ T["a deleted first line before an empty segment gets no text-added advice"] = fu
     },
   }
   local lines = { "[00:03.00] SPEAKER_01: Ja visst.", "[00:05.00] SPEAKER_00: Bra." }
-  expect.equality(with_machine(lines, three), { "leading_segment_missing@1" })
+  expect.equality(with_machine(lines, three), {})
 end
 
 T["without the JSON a word before a colon on a timestamped line is not a speaker"] = function()
@@ -1739,7 +1739,7 @@ T["equal replies at one place are charged for what is done (hljod.nvim#47)"] = f
   expect.equality(proof_rules.last_run.notes_left_out, true)
 end
 
--- The transcription marks (hljod#43, krissen/hljod@cc36388). The cases are those of hljod's
+-- The transcription marks (hljod#43, krissen/hljod@6d338d3). The cases are those of hljod's
 -- tests/test_transcription_marks.py that go through --proof; scripts/crosscheck-proof.py
 -- (mark_cases, --marks) runs the same and random ones through hljod itself.
 
@@ -2024,6 +2024,102 @@ T["a row with many runs of nothing but marks is counted, and marks cost work onl
   proof_rules.work_limit = saved
   expect.equality(problems, {})
   expect.equality(proof_rules.last_run.skipped, 1)
+end
+
+-- The pauses that hljod writes from the word times (hljod#13, krissen/hljod@6d338d3). The cases are
+-- those of its tests/test_pauses.py that go through --proof; scripts/crosscheck-proof.py has more.
+
+T["a file with written pauses is accepted as it is, and the machine's dots may become anything"] = function()
+  local data = {
+    segments = {
+      machine_seg(0, "Det var... en dag, men huset. Alltså"),
+      machine_seg(20, "Ja...", "SPEAKER_01"),
+      machine_seg(30, "Hur då? Nej, [Musik] så"),
+      { start = 70, ["end"] = 71, text = "Han sa: ja" },
+    },
+  }
+  local lines = {
+    "[00:00.00] SPEAKER_00: Det var en dag, men huset... Alltså",
+    "[00:20.00] SPEAKER_01: Ja.",
+    "[00:30.00] SPEAKER_00: Hur då?.... Nej.... [Musik] [ingen transkription, 18 s] så",
+    "[01:10.00] : Han sa: ja",
+  }
+  expect.equality(all_problems(lines, data), {})
+  for _, said in ipairs({ "Ja", "Ja.", "Ja,", "Ja..", "Ja.....", "Ja (2s)", "Ja=" }) do
+    expect.equality(all_problems({ lines[1] .. " " .. said, lines[3], lines[4] }, data), {})
+  end
+  expect.equality(all_problems({ lines[1], lines[3], lines[4] }, data), { "merged_segment_without_words@1" })
+  expect.equality(
+    all_problems({ lines[1] .. " Jaha.", lines[3], lines[4] }, data),
+    { "merged_segment_without_words@1" }
+  )
+end
+
+T["a deleted line is told from a joined one by the place of the word"] = function()
+  -- { the line above in the file, the machine's text of it, the machine's text of the next line }
+  for _, case in ipairs({
+    { "Det var bra.", "Det var bra...", "Nej, bra." },
+    { "Bra ja.", "Bra ja...", "Bra ja. Mm." },
+    { "Ja.", "Ja...", "Ja." },
+    { "Ja.", "Ja...", "Ja" },
+    { "Ja.", "Ja...", "Ja..." },
+    { "Ja", "Ja", "Ja." },
+  }) do
+    local above, heard, deleted = unpack(case)
+    local data =
+      { segments = { machine_seg(0, heard), machine_seg(10, deleted, "SPEAKER_01"), machine_seg(20, "Sen.") } }
+    local first, last = "[00:00.00] SPEAKER_00: " .. above, "[00:20.00] SPEAKER_00: Sen."
+    expect.equality(all_problems({ first, last }, data), { "merged_segment_without_words@1" })
+    expect.equality(all_problems({ first .. " " .. deleted, last }, data), {})
+    expect.equality(all_problems({ first .. " " .. deleted:gsub("[.]+$", "") .. "..", last }, data), {})
+  end
+end
+
+T["a segment without text needs no line, wherever it stands"] = function()
+  for empty = 1, 4 do
+    local texts = { "Ja då.", "Nej då.", "Jo då." }
+    table.insert(texts, empty, " ")
+    local segments, lines = {}, {}
+    for index, text in ipairs(texts) do
+      segments[index] = machine_seg(5 * index, text)
+      if index ~= empty then
+        lines[#lines + 1] = string.format("[00:%02d.00] SPEAKER_00: %s", 5 * index, text)
+      end
+    end
+    local data = { segments = segments }
+    expect.equality(all_problems(lines, data), {})
+    -- Joined across it, it goes with them; a deleted line is still missed.
+    expect.equality(all_problems({ lines[1] .. " Nej då. Jo då." }, data), {})
+    expect.equality(all_problems({ lines[1], lines[3] }, data), { "merged_segment_without_words@1" })
+    expect.equality(all_problems({ lines[2], lines[3] }, data), { "leading_segment_missing@1" })
+    -- It has no row, so a note under its key has no place, until the file has a line for it.
+    local key = string.format("00:%02d", 5 * empty)
+    local corrections = { segments = { [key] = { note = "n" } } }
+    expect.equality(all_problems(lines, data, corrections), { "corrections_orphan_note" })
+    local with_line = vim.list_slice(lines)
+    table.insert(with_line, empty, "[" .. key .. ".00] SPEAKER_00:")
+    expect.equality(all_problems(with_line, data, corrections), {})
+  end
+end
+
+T["the text for a note under a segment without text says why it has no place"] = function()
+  local data = proof_rules.machine_segments({ segments = { machine_seg(0, "Ja."), machine_seg(5, "") } })
+  local problems = proof_rules.save_problems(
+    { "[00:00.00] SPEAKER_00: Ja." },
+    { segments = data, corrections = { segments = { ["00:05"] = { note = "n" } } } }
+  )
+  expect.equality(#problems, 1)
+  expect.equality(proof_rules.save_problem_text(problems[1]):find("a segment without text", 1, true) ~= nil, true)
+end
+
+T["a clip is placed by its first segment with text, or by the first one"] = function()
+  local data = { segments = { machine_seg(1, ""), machine_seg(5, "Ja"), machine_seg(9, "Nja") } }
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00: Ja", "[00:04.00] SPEAKER_00: Nja" }, data), {})
+  local older = { "[00:00.00] SPEAKER_00:", "[00:04.00] SPEAKER_00: Ja", "[00:08.00] SPEAKER_00: Nja" }
+  expect.equality(all_problems(older, data), {})
+  -- The attempt that comes closest is the one that is told: here the first one's.
+  older[3] = "[00:08.50] SPEAKER_00: Nja"
+  expect.equality(all_problems(older, data), { "unmatched_timestamp@3" })
 end
 
 return T

@@ -10,8 +10,8 @@ local M = {}
 -- Save warnings: edits that transcript2pandoc.py --proof refuses.
 --
 -- This section mirrors hljod's proofreading-file conversion (transcript2pandoc.py
--- as of krissen/hljod@cc36388, the word-parts conversion of hljod#25 and #26 and the
--- transcription marks of hljod#43: _scan_proof_lines, _match_proof_segments,
+-- as of krissen/hljod@6d338d3, the word-parts conversion of hljod#25 and #26, the
+-- transcription marks of hljod#43 and the pauses of hljod#13: _scan_proof_lines, _match_proof_segments,
 -- _match_with_offset, _proof_runs, read_marks, _align_runs, _deleted_members,
 -- _diff_pieces, _segment_key, _stale_parts, _carry_placed_notes, _unmarked_word,
 -- corrections_from_proof). One comment per rule names the function it follows;
@@ -882,15 +882,34 @@ local function proof_runs(segment, speaker)
   return #kept > 0 and kept or { runs[1] }
 end
 
+--- True for a machine segment with text; machine_segments has taken the spaces at its ends.
+local function has_text(seg)
+  return seg.text ~= ""
+end
+
 --- hljod: _match_proof_segments. Pairs each proofreading segment with a machine
 --- segment in order. Returns triples { proof, seg, merged = { ... } } or nil, the
 --- problems and the triples that can still be checked; a machine segment the file
---- leaves out is merged into the line above. A row right above a line that matched
+--- leaves out is merged into the line above. A segment without text needs no line: nothing is
+--- lost with it, and it is merged only when it stands between two segments that are, as the row
+--- spans it (hljod#13). A row right above a line that matched
 --- nothing is left out of the last list: it seems to have taken in that line's segment.
 local function match_segments(proofs, pending, offset)
   local triples, problems = {}, {}
   local unsure = {} -- line numbers of the rows right above a line that matched nothing
   local position = 1
+
+  --- hljod: joined. Merges the segments `first` to `last` of `pending` into the last row.
+  local function join(first, last)
+    while last >= first and not has_text(pending[last]) do
+      last = last - 1
+    end
+    local merged = triples[#triples].merged
+    for index = first, last do
+      merged[#merged + 1] = pending[index]
+    end
+  end
+
   for _, proof in ipairs(proofs) do
     local found
     for index = position, #pending do
@@ -905,18 +924,13 @@ local function match_segments(proofs, pending, offset)
       end
       problems[#problems + 1] = { lnum = proof.lnum, rule = "unmatched_timestamp" }
     else
-      local skipped = {}
-      for index = position, found - 1 do
-        skipped[#skipped + 1] = pending[index]
-      end
       if #triples > 0 then
-        for _, seg in ipairs(skipped) do
-          local merged = triples[#triples].merged
-          merged[#merged + 1] = seg
-        end
+        join(position, found - 1)
       else
-        for _, seg in ipairs(skipped) do
-          problems[#problems + 1] = { lnum = proof.lnum, rule = "leading_segment_missing", at = seg.time }
+        for index = position, found - 1 do
+          if has_text(pending[index]) then
+            problems[#problems + 1] = { lnum = proof.lnum, rule = "leading_segment_missing", at = pending[index].time }
+          end
         end
       end
       triples[#triples + 1] = { proof = proof, seg = pending[found], merged = {} }
@@ -924,10 +938,7 @@ local function match_segments(proofs, pending, offset)
     end
   end
   if #triples > 0 then
-    for index = position, #pending do
-      local merged = triples[#triples].merged
-      merged[#merged + 1] = pending[index]
-    end
+    join(position, #pending)
   elseif #problems == 0 and #pending > 0 then
     problems[1] = { rule = "empty_file", count = #pending }
   end
@@ -944,8 +955,9 @@ local function match_segments(proofs, pending, offset)
 end
 
 --- hljod: _match_with_offset. The file matched at its own times, then at the one
---- constant offset that puts its first line on the first segment (a file made
---- from a clip's srt counts time from the clip's start), unless its first line already
+--- constant offset that puts its first line on the first segment with text (a file made
+--- from a clip's srt counts time from the clip's start), and then on the very first segment, which
+--- an older file may have a line for although it has no text; unless its first line already
 --- names a segment at its own time: then the segments before it are missing, not merged
 --- (hljod#18, closed unchanged: a clip file whose first time coincides with a segment is
 --- refused too). On failure: nil, the problems of the attempt that came closest and its
@@ -955,23 +967,27 @@ local function match_with_offset(proofs, pending)
   if triples then
     return triples
   end
-  local first = pending[1]
-  if not first or #proofs == 0 then
+  if #pending == 0 or #proofs == 0 then
     return nil, plain, plain_usable
   end
+  local with_text
   for _, seg in ipairs(pending) do
     if math.abs(seg.start - proofs[1].start) <= PROOF_TIME_TOLERANCE then
       return nil, plain, plain_usable
     end
+    with_text = with_text or (has_text(seg) and seg or nil)
   end
-  local shifted, shifted_problems, shifted_usable = match_segments(proofs, pending, first.start - proofs[1].start)
-  if shifted then
-    return shifted
+  local closest, usable = plain, plain_usable
+  for _, first in ipairs(with_text ~= pending[1] and { with_text or pending[1], pending[1] } or { pending[1] }) do
+    local shifted, shifted_problems, shifted_usable = match_segments(proofs, pending, first.start - proofs[1].start)
+    if shifted then
+      return shifted
+    end
+    if #shifted_problems < #closest then
+      closest, usable = shifted_problems, shifted_usable
+    end
   end
-  if #shifted_problems < #plain then
-    return nil, shifted_problems, shifted_usable
-  end
-  return nil, plain, plain_usable
+  return nil, closest, usable
 end
 
 -- The work of one save is counted, not timed, so that the same file always gives the same
@@ -1110,18 +1126,25 @@ local function same_list(a, b)
   return true
 end
 
+--- hljod: _same_word. True if two words of read_marks differ at most in a pause: one in the file
+--- takes the place of a comma or full stop, and the machine's own dots (`heard_on`) may have become
+--- one of those, or nothing. The words without their stops are `bare_heard` and `bare_said`.
+local function same_word(heard, heard_on, bare_heard, said, said_on, bare_said)
+  return heard == said or (said_on and bare_heard == said) or (heard_on and bare_said == heard) or false
+end
+
 --- hljod: _deleted_members. Merged segments of a row that keep none of their own words, but for
---- marks (hljod#43), in the word diff against the row's text (the runs before its missed
---- replies); returns the time columns. hljod makes three diffs; here the second and the third are
---- made only when a segment is still without a word and they could give it one, since each can
---- only add to what is kept.
+--- marks (hljod#43) and pauses (hljod#13), in the word diff against the row's text (the runs before
+--- its missed replies); returns the time columns. hljod makes three diffs; here the second and the
+--- third are made only when a segment is still without a word and they could give it one, since
+--- each can only add to what is kept.
 local function deleted_members(row)
   local group = row.group
   if #group < 2 then
     return {}
   end
   -- The machine's words as typed and without marks, and the number of the segment each is from.
-  local typed, typed_member, said, said_member = {}, {}, {}, {}
+  local typed, typed_member, said, said_member, said_on = {}, {}, {}, {}, {}
   local lost, has_words, left = {}, {}, 0
   for number, member in ipairs(group) do
     local words = py_split(member.text)
@@ -1129,9 +1152,11 @@ local function deleted_members(row)
       typed[#typed + 1] = word
       typed_member[#typed] = number
     end
-    for _, word in ipairs((read_marks(member.text))) do
+    local heard, heard_on = read_marks(member.text)
+    for index, word in ipairs(heard) do
       said[#said + 1] = word
       said_member[#said] = number
+      said_on[#said] = heard_on[index]
       has_words[number] = true
     end
     if number > 1 and #words > 0 then
@@ -1148,13 +1173,9 @@ local function deleted_members(row)
     end
   end
 
-  each_kept_word(said, spoken, function(i, j)
-    if not runs_on[j] then
-      found(said_member[i])
-    end
-  end)
-  if left > 0 and next(runs_on) then
-    -- "hem.." may stand for "hem", "hem." or "hem,": the place decides which, not the word.
+  if left > 0 then
+    -- "hem.." may stand for "hem", "hem." or "hem,", and the machine's "hem..." may have become any
+    -- of them: the place decides which, not the word.
     local bare_said, bare_spoken = {}, {}
     for index, word in ipairs(said) do
       bare_said[index] = without_stops(word)
@@ -1162,12 +1183,22 @@ local function deleted_members(row)
     for index, word in ipairs(spoken) do
       bare_spoken[index] = without_stops(word)
     end
+    local placed = {}
     each_kept_word(bare_said, bare_spoken, function(i, j)
-      -- _same_word: the machine's word, but for a comma or full stop that a pause replaced.
-      if runs_on[j] and (said[i] == spoken[j] or bare_said[i] == spoken[j]) then
+      if same_word(said[i], said_on[i], bare_said[i], spoken[j], runs_on[j], bare_spoken[j]) then
+        placed[j] = true
         found(said_member[i])
       end
     end)
+    -- As written, for the words that have no place yet: "ja" may stand where "ja." and "ja," do
+    -- too. Without a stop in either text the diff is the same one.
+    if left > 0 and not (same_list(bare_said, said) and same_list(bare_spoken, spoken)) then
+      each_kept_word(said, spoken, function(i, j)
+        if not runs_on[j] and not placed[j] then
+          found(said_member[i])
+        end
+      end)
+    end
   end
   if left > 0 then
     -- As typed, for a segment that is only a sound or a pause, with no words to find, and for the
@@ -2655,16 +2686,12 @@ function M.save_problems(lines, ctx)
     local unseen = {}
     for _, key in ipairs(keys) do
       local rule = segment_rules[key]
-      local count, speech = 0, 0
+      local count = 0
       local no_start = false
       local named_by_key = segments_named(machine, key)
       for _, seg in ipairs(named_by_key) do
         count = count + 1
-        if seg.start ~= nil then
-          speech = speech + 1
-        else
-          no_start = true
-        end
+        no_start = no_start or seg.start == nil
       end
       if count > 1 then
         -- hljod only says "ange MM:SS.s"; that helps only when the decimal keys differ.
@@ -2688,13 +2715,6 @@ function M.save_problems(lines, ctx)
       else
         if no_start and type(rule) == "table" and rule.merge == "previous" then
           unseen[#unseen + 1] = key
-        end
-        if speech == 0 then
-          -- hljod: corrections_from_proof, a rule whose key names no segment takes its notes with it.
-          local notes = rule_notes(rule)
-          if #notes > 0 then
-            orphans[#orphans + 1] = { rule = "corrections_orphan_note", key = key, note = notes[1] }
-          end
         end
       end
     end
@@ -2749,6 +2769,29 @@ function M.save_problems(lines, ctx)
       end
     end
 
+    -- hljod: corrections_from_proof, a rule whose key names no segment of a row takes its notes
+    -- with it. A segment without text has no row when the file has no line for it.
+    local in_rows = {}
+    for _, row in ipairs(rows) do
+      for _, member in ipairs(row.group) do
+        in_rows[member] = true
+      end
+    end
+    for _, key in ipairs(keys) do
+      local notes = rule_notes(segment_rules[key])
+      if #notes > 0 then
+        local named, without_text = false, false
+        for _, seg in ipairs(segments_named(pending, key)) do
+          named = named or in_rows[seg] == true
+          without_text = without_text or not has_text(seg)
+        end
+        if not named then
+          orphans[#orphans + 1] =
+            { rule = "corrections_orphan_note", key = key, note = notes[1], without_text = without_text }
+        end
+      end
+    end
+
     -- hljod: corrections_from_proof, what the existing file's rules need of the rows: a `parts`
     -- rule must still fit the machine's words, and the notes on a part, a sentence or a missed
     -- reply need a place among the words of the file. They need the final result of the whole
@@ -2770,12 +2813,6 @@ function M.save_problems(lines, ctx)
       local ok, stale, carried = pcall(function()
         local groups = merge_groups(speech, rules)
         local stale_keys = {}
-        local in_rows = {}
-        for _, row in ipairs(rows) do
-          for _, other in ipairs(row.group) do
-            in_rows[other] = true
-          end
-        end
         for _, key in ipairs(keys) do
           local rule = rules[key]
           local member
@@ -2975,7 +3012,7 @@ function M.save_problem_text(problem)
       .. " restore a line with that label, or remove the name from `speakers`",
     corrections_orphan_note = "corrections.json key '"
       .. tostring(problem.key)
-      .. "' names no segment but carries a note ("
+      .. (problem.without_text and "' names a segment without text, which has no line here, but carries a note (" or "' names no segment but carries a note (")
       .. tostring(problem.note)
       .. "); change the key to the start of the segment it belongs to, or remove the note",
   }
