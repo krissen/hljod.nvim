@@ -24,7 +24,7 @@ Small modules under `lua/hljod/`, each with one testable job outside the Neovim 
 - `speaker.lua` owns the speaker-line keys (`speaker_reply`, `speaker_interject`, `speaker_split`, `speaker_switch`): the pure plan (the suggested speaker, the cut of a split, the snippet text, the next speaker of a switch) and the editing in insert mode, see "Speaker lines".
 - `marks.lua` registers the marks around a word (`↑so↑`, `↓so↓`) as surrounds of nvim-surround, when it is there, see "Marks around a word".
 - `status.lua` renders the winbar status.
-- `help.lua` shows the floating key help.
+- `help.lua` shows the floating key help: `GROUPS` (every action of `keys.lua` in exactly one group, with `notes` that a feature adds a line to), the text wrapped to the width of the float, a footer with how to scroll and close and, when not all of it fits, where in the text one is. The height is measured with `nvim_win_text_height` after the text is set (`linebreak` changes the count), and the layout is redone on `VimResized`; `test_help.lua` draws the window for 80x24 and for a large editor. `M.MORE` is the one line that says where to read more (the README until `:help hljod` exists).
 - `subs.lua` writes the revised srt, reloads it in mpv and runs the save warnings.
 - `mark_display.lua` shows the transcription marks in the text; what a mark is, is asked of `proof_rules.marks_in`.
 - `diagnostics.lua` shows what the save check found as Neovim diagnostics, keeps them on their lines and words the one message of a save.
