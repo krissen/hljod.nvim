@@ -208,7 +208,7 @@ for _, engine in ipairs(ENGINES) do
 end
 
 T["o: the empty reply, SPEAKER_01 with nothing after it, gives no notice and the save reports it"] = function()
-  local child = open_child(make_clip(LINES))
+  local child = open_child(make_clip(LINES), { config = { save_warnings = "messages" } })
   child.type_keys("1G", ",o")
   wait_mode(child, "s")
   child.type_keys("<Tab>")
@@ -283,6 +283,267 @@ T["o: the notice comes once, when insert mode is left, not while the line is wri
   -- Leaving insert mode again later says nothing more.
   child.type_keys("A", "!", "<Esc>")
   eq(#notes(child), 1)
+end
+
+-- Emptying the number (hljod.nvim#67)
+--
+-- <BS> and <Del> in the selected number used to leave for normal mode at once, so the next keys
+-- ran as commands and the notice came before the text was written. They empty the number and stay
+-- in insert mode; and a line that is still read as text of the speaker above gets its notice again
+-- when insert mode is left on it a second time.
+
+local JAG = #"[00:00.00] SPEAKER_00: Hej och välkommen. "
+
+local function problems(child)
+  local out = {}
+  for _, note in ipairs(notes(child)) do
+    if contains(note, "is not a speaker the reader knows") then
+      out[#out + 1] = note
+    end
+  end
+  return out
+end
+
+local STARTS = {
+  {
+    name = "o",
+    row = 2,
+    start = function(child)
+      child.type_keys("1G", ",o")
+    end,
+  },
+  {
+    name = "i",
+    row = 2,
+    start = function(child)
+      put_cursor(child, 1, JAG)
+      child.type_keys(",i")
+    end,
+  },
+  {
+    name = "I",
+    row = 2,
+    start = function(child)
+      put_cursor(child, 1, JAG)
+      child.type_keys(",I")
+    end,
+  },
+}
+
+local EMPTYING = {
+  { name = "<BS>", keys = { "<BS>" } },
+  { name = "<Del>", keys = { "<Del>" } },
+  { name = "<C-h>", keys = { "<C-h>" } },
+  { name = "a digit typed and deleted", keys = { "7", "<BS>" } },
+}
+
+for _, engine in ipairs(ENGINES) do
+  for _, start in ipairs(STARTS) do
+    for _, emptying in ipairs(EMPTYING) do
+      local title = start.name .. ", " .. engine .. ", " .. emptying.name .. ": "
+
+      T[title .. "insert mode stays, the notice comes once the text is written"] = function()
+        local child = child_for(engine)
+        start.start(child)
+        wait_mode(child, "s")
+        for _, key in ipairs(emptying.keys) do
+          child.type_keys(key)
+        end
+        eq(child.fn.mode(), "i")
+        eq(lines_of(child)[start.row]:sub(1, #"SPEAKER_: "), "SPEAKER_: ")
+        eq(problems(child), {})
+        child.jump()
+        child.type_keys("Mm.")
+        finish(child)
+        eq(lines_of(child)[start.row]:sub(1, #"SPEAKER_: Mm."), "SPEAKER_: Mm.")
+        eq(#problems(child), 1)
+        eq(contains(problems(child)[1], "line " .. start.row), true)
+        -- Written to again later and still wrong: the notice is given again.
+        put_cursor(child, start.row, 0)
+        child.type_keys("A", "!")
+        finish(child)
+        eq(#problems(child), 2)
+      end
+
+      T[title .. "left at once, the notice comes at <Esc>"] = function()
+        local child = child_for(engine)
+        start.start(child)
+        wait_mode(child, "s")
+        for _, key in ipairs(emptying.keys) do
+          child.type_keys(key)
+        end
+        eq(child.fn.mode(), "i")
+        finish(child)
+        eq(#problems(child), 1)
+      end
+    end
+  end
+
+  T["o, " .. engine .. ": no mapping of ours is left, and the user's own select-mode mappings come back"] = function()
+    local child = child_for(engine)
+    child.lua([[
+      vim.keymap.set("s", "<Del>", "<Cmd>let g:mine = 1<CR>", { buffer = 0 })
+      vim.keymap.set("s", "<C-h>", "<Cmd>let g:global = 1<CR>")
+    ]])
+    local function rhs(lhs)
+      return child.lua_get(string.format("vim.fn.maparg(%q, 's', false, true).rhs or ''", lhs))
+    end
+    eq(rhs("<BS>"), "")
+    child.type_keys("1G", ",o")
+    wait_mode(child, "s")
+    eq(rhs("<BS>") ~= "", true)
+    child.type_keys("<BS>")
+    finish(child)
+    eq(rhs("<BS>"), "")
+    eq(rhs("<Del>"), "<Cmd>let g:mine = 1<CR>")
+    eq(rhs("<C-h>"), "<Cmd>let g:global = 1<CR>")
+    eq(child.lua_get("vim.fn.maparg('<C-h>', 's', false, true).buffer"), 0)
+  end
+end
+
+-- What ends the watch of an unfinished label and what keeps it silent (hljod.nvim#68)
+--
+-- The line `SPEAKER_: Mm.` got its notice and is watched. The notice comes again only when insert
+-- mode is left with the cursor on that line (the line the mark follows, wherever it has moved to),
+-- and only while the label is still not finished: a name that was chosen gets one more notice and
+-- the watch ends. Every cell is the number of notices that insert mode left in that place gives,
+-- after the line was brought into the state of the row.
+
+local WATCHED_STATES = {
+  { name = "left unfinished", set = function() end, on = 1, elsewhere = 0, away = 0 },
+  {
+    name = "mended",
+    set = function(child)
+      child.fn.setline(2, "SPEAKER_01: Mm.")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "made blank",
+    set = function(child)
+      child.fn.setline(2, "")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "deleted",
+    set = function(child)
+      child.api.nvim_buf_set_lines(0, 1, 2, false, {})
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "given a name",
+    set = function(child)
+      child.fn.setline(2, "Zed: Mm.")
+    end,
+    on = 1,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "given a known label",
+    set = function(child)
+      child.fn.setline(2, "SPEAKER_00: Mm.")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+  {
+    name = "undone",
+    set = function(child)
+      child.type_keys("u")
+    end,
+    on = 0,
+    elsewhere = 0,
+    away = 0,
+  },
+}
+
+--- Insert mode left once on a line, with a character typed when `typed` is given; the number of
+--- notices it gave.
+local function append_on(child, row, typed)
+  local before = #notes(child)
+  put_cursor(child, row, 0)
+  child.type_keys("A")
+  if typed then
+    child.type_keys(typed)
+  end
+  finish(child)
+  return #notes(child) - before
+end
+
+for _, engine in ipairs(ENGINES) do
+  for _, state in ipairs(WATCHED_STATES) do
+    local function watched_line()
+      local child = child_for(engine)
+      child.type_keys("1G", ",o")
+      wait_mode(child, "s")
+      child.type_keys("<BS>")
+      child.jump()
+      child.type_keys("Mm.")
+      finish(child)
+      eq(lines_of(child)[2], "SPEAKER_: Mm.")
+      eq(#notes(child), 1)
+      state.set(child)
+      return child
+    end
+
+    T["watch, " .. engine .. ", " .. state.name .. ": insert mode left on the line"] = function()
+      eq(append_on(watched_line(), 2), state.on)
+    end
+
+    T["watch, " .. engine .. ", " .. state.name .. ": insert mode left on another line"] = function()
+      eq(append_on(watched_line(), 1, "!"), state.elsewhere)
+    end
+
+    T["watch, " .. engine .. ", " .. state.name .. ": insert mode left in another buffer and back"] = function()
+      local child = watched_line()
+      child.o.hidden = true
+      child.cmd("enew")
+      child.type_keys("A", "x")
+      finish(child)
+      child.cmd("buffer #")
+      eq(append_on(child, 2), state.away)
+    end
+  end
+
+  T["watch, " .. engine .. ": a name gets one more notice and then none"] = function()
+    local child = child_for(engine)
+    child.type_keys("1G", ",o")
+    wait_mode(child, "s")
+    child.type_keys("<BS>")
+    child.jump()
+    child.type_keys("Mm.")
+    finish(child)
+    child.fn.setline(2, "Zed: Mm.")
+    eq(append_on(child, 2), 1)
+    eq(append_on(child, 2), 0)
+  end
+
+  T["watch, " .. engine .. ": an insert that began on the line and ended on another gives no notice"] = function()
+    local child = child_for(engine)
+    child.type_keys("1G", ",o")
+    wait_mode(child, "s")
+    child.type_keys("<BS>")
+    child.jump()
+    child.type_keys("Mm.")
+    finish(child)
+    local before = #notes(child)
+    put_cursor(child, 2, 0)
+    child.type_keys("A", "!", "<Down>")
+    finish(child)
+    eq(#notes(child) - before, 0)
+    -- The line is still watched: leaving insert mode on it later gives the notice.
+    eq(append_on(child, 2), 1)
+  end
 end
 
 return T

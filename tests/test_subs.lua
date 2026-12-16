@@ -84,6 +84,7 @@ local T = MiniTest.new_set({
         window = false,
         waveform_editor = false,
         mpv_args_extra = { "--ao=null", "--vo=null" },
+        save_warnings = "messages",
       })
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
@@ -355,6 +356,23 @@ T["a comment first on a line is no damaged timestamp and no speaker at save"] = 
   local generated = read_file(fixture_dir .. "/tone_proof.srt")
   local cue = "[SPEAKER_00]: revised segment one [2 people laugh] b [refers to: the headmaster] c\n"
   MiniTest.expect.equality(generated:find(cue, 1, true) ~= nil, true)
+end
+
+T["a damaged speaker label is warned about at save, and not as something --proof refuses"] = function()
+  local messages = {}
+  local original_notify = vim.notify
+  vim.notify = function(msg)
+    messages[#messages + 1] = msg
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 1, 1, false, { "SPEAKER_: Yes, exactly." })
+  vim.cmd.write()
+  vim.notify = original_notify
+  MiniTest.expect.equality(messages, {
+    "hljod: line 2: 'SPEAKER_:' looks like a damaged speaker label and is read as words of SPEAKER_00, like the rest"
+      .. " of the line; write SPEAKER_nn: with the number, the colon and a space, or remove it",
+  })
+  local generated = read_file(fixture_dir .. "/tone_proof.srt")
+  MiniTest.expect.equality(generated:find("segment one SPEAKER_: Yes, exactly.", 1, true) ~= nil, true)
 end
 
 return T

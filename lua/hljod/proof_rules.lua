@@ -141,30 +141,56 @@ end
 -- The signs looked at since the count was last taken (signs_cost).
 local signs_seen = 0
 
---- re.sub with a scan for a pattern: at every character of the set `openers` (a Lua pattern of one
---- byte), `match(at)` gives the byte after the match and what to put in its place, or nil.
-local function replace_marks(text, openers, match)
-  local out, done, from = {}, 1, 1
+--- re.sub with a scan for a pattern: wherever the Lua pattern `openers` is found, `match(at)` gives
+--- the byte after the match and what to put in its place, or nil. Returns the text and how many
+--- places were looked at. `places` (see marks_in) follows the text through the change: the words its
+--- bytes are in, and what was found (not what is only taken away, an arrow).
+local function replace_each(text, openers, match, places)
+  local out, done, from, looked = {}, 1, 1, 0
+  local word_of = {}
+  local function keep_to(last)
+    out[#out + 1] = text:sub(done, last)
+    for byte = done, places and last or 0 do
+      word_of[#word_of + 1] = places.word_of[byte]
+    end
+  end
   while true do
     local at = text:find(openers, from)
     if not at then
       break
     end
-    signs_seen = signs_seen + 1
+    looked = looked + 1
     local after, put = match(at)
     if after then
-      out[#out + 1] = text:sub(done, at - 1)
+      keep_to(at - 1)
       out[#out + 1] = put
+      if places and put ~= "" then
+        places.marks[#places.marks + 1] = { places.word_of[at], places.word_of[after - 1] }
+        -- Where the words inside a mark are put, byte for byte; a sign in its place is no opener.
+        for byte = 1, #put do
+          word_of[#word_of + 1] = places.word_of[math.min(at + byte, after - 1)]
+        end
+      end
       done, from = after, after
     else
       from = at + 1
     end
   end
   if done == 1 then
-    return text
+    return text, looked
   end
-  out[#out + 1] = text:sub(done)
-  return table.concat(out)
+  keep_to(#text)
+  if places then
+    places.word_of = word_of
+  end
+  return table.concat(out), looked
+end
+
+--- `replace_each` for the signs of the marks, which are counted (signs_cost).
+local function replace_marks(text, openers, match, places)
+  local replaced, looked = replace_each(text, openers, match, places)
+  signs_seen = signs_seen + looked
+  return replaced
 end
 
 --- hljod: _TIMED_PAUSE at byte `at`, a "(": digits, a fraction, one space or none, "s". Returns
@@ -189,6 +215,46 @@ end
 --- (parser.flat_spaces). Returns the byte after it, or nil.
 local function inaudible_at(flat, at)
   return flat:match("^.%s*[oO][hH]\195[\150\182][rR][bB][aA][rR][tT]%s*[>%])]()", at) or flat:match("^%(%s*%)()", at)
+end
+
+--- _EMPHASIS at byte `at`, a "*": no digit or asterisk outside it, no space just inside. Returns the
+--- byte after it and the words inside, or nil.
+local function emphasis_at(text, at)
+  local before, first = char_before(text, at), char_at(text, at + 1)
+  if before == "*" or char_kind(before) == "digit" or first == "*" or char_kind(first) == "space" then
+    return nil
+  end
+  local close = text:find("*", at + 1, true)
+  if not close or char_kind(char_before(text, close)) == "space" then
+    return nil
+  end
+  local after = char_at(text, close + 1)
+  if after == "*" or char_kind(after) == "digit" then
+    return nil
+  end
+  return close + 1, text:sub(at + 1, close - 1)
+end
+
+--- _UNCERTAIN at byte `at`, a "(": a pair of round brackets with a word character and no bracket
+--- inside, which is not an inaudible passage or a timed pause (`flat` is the text with flat spaces).
+--- Returns the byte after it and the words inside, or nil.
+local function uncertain_at(text, flat, at)
+  if inaudible_at(flat, at) or timed_pause_at(text, at, true) then
+    return nil
+  end
+  local close = text:find("[()]", at + 1)
+  if not close or text:byte(close) ~= 0x29 then
+    return nil
+  end
+  local inside = text:sub(at + 1, close - 1)
+  if inside:find("[%w_]") then
+    return close + 1, inside
+  end
+  for char in inside:gmatch("[\194-\244][\128-\191]*") do
+    if is_word_kind(char_kind(char)) then
+      return close + 1, inside
+    end
+  end
 end
 
 -- hljod: _HOLE, _PAUSE, _GO_ON. The private-use characters that stand for an inaudible passage, a
@@ -222,6 +288,62 @@ local function machine_signs(text)
   })
 end
 
+-- A raised or a lowered voice, three bytes.
+local ARROW = "\226\134[\145\147]"
+
+--- The first half of read_marks: the text with its marks taken away one kind after the other, so that
+--- a mark may stand around another or across it, and the inaudible passages in it (HOLE), in order.
+--- `keep` is as in read_marks and `places` as in marks_in.
+local function without_marks(text, keep, places)
+  text = text:gsub("\238\128[\128-\130]", "\239\191\189") -- as many bytes
+
+  local holes = {}
+  local flat = parser.flat_spaces(text)
+  text = replace_marks(text, "[<%[(]", function(at)
+    local after = inaudible_at(flat, at)
+    if after then
+      holes[#holes + 1] = table.concat(py_split(text:sub(at, after - 1)))
+    end
+    return after, HOLE
+  end, places)
+
+  -- _EMPHASIS: no digit or asterisk outside it, no space just inside.
+  text = replace_marks(text, "%*", function(at)
+    return emphasis_at(text, at)
+  end, places)
+
+  text = replace_each(text, ARROW, function(at)
+    return at + 3, ""
+  end, places)
+
+  text = replace_marks(text, "[<%[]", function(at)
+    local after = aside_at(text, at)
+    if after then
+      local mark = text:sub(at, after - 1)
+      return after, keep and keep.marks[mark] and mark or " "
+    end
+  end, places)
+  text = replace_marks(text, "%(", function(at)
+    local after = timed_pause_at(text, at)
+    if after then
+      local mark = text:sub(at, after - 1)
+      return after, keep and keep.marks[mark] and mark or (" " .. PAUSE .. " ")
+    end
+  end, places)
+  -- What is left around a sound or a comment.
+  flat = parser.flat_spaces(text)
+  text = replace_marks(text, "%(", function(at)
+    return flat:match("^%(%s*%)()", at), " "
+  end, places)
+
+  -- _UNCERTAIN: a pair of round brackets with a word character and no bracket inside.
+  flat = parser.flat_spaces(text)
+  text = replace_marks(text, "%(", function(at)
+    return uncertain_at(text, flat, at)
+  end, places)
+  return text, holes
+end
+
 --- hljod: read_marks, the words. Returns the words of `text` without marks and a set of the numbers
 --- of those that run on: a pause or "=" follows, which has taken the place of a comma or full stop.
 --- An inaudible passage is one word. `keep` (machine_signs) is the machine's text when `text` is
@@ -238,77 +360,8 @@ local function read_marks(text, keep)
   then
     return py_split(text), runs_on
   end
-  text = text:gsub("\238\128[\128-\130]", "\239\191\189")
-
-  local holes = {}
-  local flat = parser.flat_spaces(text)
-  text = replace_marks(text, "[<%[(]", function(at)
-    local after = inaudible_at(flat, at)
-    if after then
-      holes[#holes + 1] = table.concat(py_split(text:sub(at, after - 1)))
-    end
-    return after, HOLE
-  end)
-
-  -- _EMPHASIS: no digit or asterisk outside it, no space just inside.
-  text = replace_marks(text, "%*", function(at)
-    local before, first = char_before(text, at), char_at(text, at + 1)
-    if before == "*" or char_kind(before) == "digit" or first == "*" or char_kind(first) == "space" then
-      return nil
-    end
-    local close = text:find("*", at + 1, true)
-    if not close or char_kind(char_before(text, close)) == "space" then
-      return nil
-    end
-    local after = char_at(text, close + 1)
-    if after == "*" or char_kind(after) == "digit" then
-      return nil
-    end
-    return close + 1, text:sub(at + 1, close - 1)
-  end)
-
-  text = text:gsub("\226\134[\145\147]", "") -- the arrows
-
-  text = replace_marks(text, "[<%[]", function(at)
-    local after = aside_at(text, at)
-    if after then
-      local mark = text:sub(at, after - 1)
-      return after, keep and keep.marks[mark] and mark or " "
-    end
-  end)
-  text = replace_marks(text, "%(", function(at)
-    local after = timed_pause_at(text, at)
-    if after then
-      local mark = text:sub(at, after - 1)
-      return after, keep and keep.marks[mark] and mark or (" " .. PAUSE .. " ")
-    end
-  end)
-  -- What is left around a sound or a comment.
-  flat = parser.flat_spaces(text)
-  text = replace_marks(text, "%(", function(at)
-    return flat:match("^%(%s*%)()", at), " "
-  end)
-
-  -- _UNCERTAIN: a pair of round brackets with a word character and no bracket inside.
-  flat = parser.flat_spaces(text)
-  text = replace_marks(text, "%(", function(at)
-    if inaudible_at(flat, at) or timed_pause_at(text, at, true) then
-      return nil
-    end
-    local close = text:find("[()]", at + 1)
-    if not close or text:byte(close) ~= 0x29 then
-      return nil
-    end
-    local inside = text:sub(at + 1, close - 1)
-    if inside:find("[%w_]") then
-      return close + 1, inside
-    end
-    for char in inside:gmatch("[\194-\244][\128-\191]*") do
-      if is_word_kind(char_kind(char)) then
-        return close + 1, inside
-      end
-    end
-  end)
+  local holes
+  text, holes = without_marks(text, keep)
 
   local taken = 0
   local function add(token)
@@ -363,6 +416,34 @@ end
 --- and scripts/crosscheck-proof.py --marks. `machine` is the machine's text it is compared with.
 function M.read_marks(text, machine)
   return read_marks(text, machine and machine_signs(machine) or nil)
+end
+
+--- The marks in a text given as its words, as a list of { first, last }: the numbers of the words a
+--- mark begins and ends in. Every mark read_marks takes away is there, in no order, also one inside
+--- another or across one, and the raised and lowered voice, an arrow to the next one of the same kind
+--- (read_marks takes each arrow away by itself). A sign that is not closed is no mark.
+function M.marks_in(words)
+  local text = table.concat(words, " ")
+  local word_of = {} -- the number of the word each byte is in; a space counts to the word before it
+  for number, word in ipairs(words) do
+    for _ = 1, #word + 1 do
+      word_of[#word_of + 1] = number
+    end
+  end
+  local marks = {}
+  local open = {}
+  for at, arrow in text:gmatch("()(" .. ARROW .. ")") do
+    if open[arrow] then
+      marks[#marks + 1] = { open[arrow], word_of[at] }
+      open[arrow] = nil
+    else
+      open[arrow] = word_of[at]
+    end
+  end
+  local seen = signs_seen
+  without_marks(text, nil, { word_of = word_of, marks = marks })
+  signs_seen = seen -- no part of a save (signs_cost)
+  return marks
 end
 
 --- hljod: _unmarked_word. `word` as written but without marks, for finding a noted text again. One
@@ -552,6 +633,34 @@ function M.known_labels(machine, corrections)
   return known
 end
 
+-- A text that begins with one of these begins with a damaged SPEAKER_nn label: no sentence does.
+-- `SPEAKER_` in any case, whatever follows (`SPEAKER_:`, `SPEAKER_O1:`, `speaker_01:`,
+-- `SPEAKER_01 Ja`); a word, an underscore and a number before a colon (`SPEAKR_01:`); and SPEAKER in
+-- capitals before a colon, with or without a number (`SPEAKER:`, `SPEAKER 01:`, `SPEAKER-01:`).
+-- `Speaker: Anna` and `Speaker 1 ...` may be speech. "#" stands for a number, where O, o, l and I
+-- may have been typed for a digit. The colon's end is the end of what is shown.
+local DAMAGED_LABELS = {
+  "^[Ss][Pp][Ee][Aa][Kk][Ee][Rr]_[^%s:]*%s*:?()",
+  "^%a*_#%s*:()",
+  "^SPEAKER[%s%-]*#%s*:()",
+  "^SPEAKER%s*:()",
+}
+for index, pattern in ipairs(DAMAGED_LABELS) do
+  DAMAGED_LABELS[index] = pattern:gsub("#", "[OolI]*%%d[OolI%%d]*")
+end
+
+--- The damaged speaker label a text begins with, or nil.
+local function damaged_label(text)
+  local flat = parser.flat_spaces(text)
+  for _, pattern in ipairs(DAMAGED_LABELS) do
+    local after = flat:match(pattern)
+    if after then
+      return parser.strip(text:sub(1, after - 1))
+    end
+  end
+  return nil
+end
+
 -- hljod: _scan_proof_lines. Segments as { lnum, start, parts = { { lnum, speaker,
 -- text } }, broken } and the problems found, none of which stops the scan. A segment
 -- with a line that cannot be read has broken = true, so the rest of the file can be
@@ -559,31 +668,54 @@ end
 -- labels the conversion accepts; SPEAKER_00-style labels always count. With `strict`
 -- unset the label set is only a lower bound (no machine JSON), so an unknown label
 -- on a timestamped line is taken as a speaker rather than reported.
+-- The third result is not hljod's: the lines whose text begins with a damaged speaker label, which
+-- hljod reads as text (krissen/hljod#50). They are read as text here too, and only warned about.
 local function parse_proof(lines, known, strict)
   local function is_label(label)
     return known[label] == true or label:match("^SPEAKER_%d+$") ~= nil
   end
 
   -- hljod: _scan_proof_lines.inline_syntax: two lines joined with J, or a mark that is not used.
-  -- The first that is found is the line's one problem.
-  local function inline_problem(lnum, text)
-    if text:find("%[%d+:%d+%.%d+%]") then
-      return { lnum = lnum, rule = "inline_timestamp", category = "inline" }
+  -- The first that is found is the line's one problem. `before` is the number of bytes of the line
+  -- before `text`, for the place on the line (`range`, as problem_range returns it).
+  local function inline_problem(lnum, text, before)
+    local first, last = text:find("%[%d+:%d+%.%d+%]")
+    if first then
+      local range = { before + first - 1, before + last }
+      return { lnum = lnum, rule = "inline_timestamp", category = "inline", range = range }
     end
     for pos, token in parser.flat_spaces(parser.without_comment_colons(text)):gmatch("()(%S+)") do
       local label = token:match("^([^:]+):$")
       if pos > 1 and label and is_label(label) then
-        return { lnum = lnum, rule = "inline_label", category = "inline", label = label }
+        local range = { before + pos - 1, before + pos - 1 + #token }
+        return { lnum = lnum, rule = "inline_label", category = "inline", label = label, range = range }
       end
     end
     -- One level of emphasis (hljod#43): strong emphasis is put right, not guessed.
-    if text:find("**", 1, true) then
-      return { lnum = lnum, rule = "strong_emphasis", category = "inline" }
+    first, last = text:find("%*%*+[^*]+%*%*+")
+    if not first then
+      first, last = text:find("%*%*+")
+    end
+    if first then
+      local range = { before + first - 1, before + last }
+      return { lnum = lnum, rule = "strong_emphasis", category = "inline", range = range }
     end
     return nil
   end
 
   local segments, problems = {}, {}
+  local damaged = {}
+  local stamped = {} -- the labels of the timestamped lines, which the reader takes for speakers
+
+  local function look_for_damage(lnum, text, speaker, before, timed)
+    local label = damaged_label(text)
+    if label then
+      local name = parser.split_label(text) or parser.empty_label(text)
+      damaged[#damaged + 1] =
+        { lnum = lnum, rule = "damaged_label", label = label, speaker = speaker, name = name, timed = timed }
+      damaged[#damaged].range = { before, before + #label }
+    end
+  end
 
   -- hljod: _scan_proof_lines.broken_line. A problem on a timestamped line keeps the line as
   -- a segment (so it still matches the transcript); one on another line marks the
@@ -614,6 +746,9 @@ local function parse_proof(lines, known, strict)
         local empty = parser.empty_label(rest)
         local speaker
         local problem
+        if label and label ~= "" then
+          stamped[label] = true
+        end
         if label and label == "" then
           speaker = ""
         elseif label and (is_label(label) or not strict) then
@@ -622,11 +757,12 @@ local function parse_proof(lines, known, strict)
           speaker, text = empty, ""
         elseif label then
           problem = { lnum = lnum, rule = "unknown_label", category = "label", label = label }
+          problem.range = { #line - #rest, #line - #rest + #label + 1 }
         else
           speaker, text = "", rest
         end
         if not problem then
-          problem = inline_problem(lnum, text)
+          problem = inline_problem(lnum, text, #line - #text)
         end
         if problem then
           broken_line(problem, start, lnum)
@@ -636,6 +772,10 @@ local function parse_proof(lines, known, strict)
             start = start,
             parts = { { lnum = lnum, speaker = speaker, text = parser.strip(text) } },
           }
+          -- (An explicit empty label, "[mm:ss.cc] : ...", says that what follows is text.)
+          if label ~= "" then
+            look_for_damage(lnum, text, speaker, #line - #text, true)
+          end
         end
       else
         local empty = parser.empty_label(line)
@@ -654,17 +794,23 @@ local function parse_proof(lines, known, strict)
           else
             speaker, text = parts[#parts].speaker, line
           end
-          local problem = inline_problem(lnum, text)
+          local problem = inline_problem(lnum, text, #line - #text)
           if problem then
             broken_line(problem)
           else
             parts[#parts + 1] = { lnum = lnum, speaker = speaker, text = parser.strip(text) }
+            local spaces = parser.flat_spaces(text):match("^%s*")
+            look_for_damage(lnum, parser.strip(text), speaker, #line - #text + #spaces)
           end
         end
       end
     end
   end
-  return segments, problems
+  -- A name that a timestamped line has is a speaker to the reader, wherever that line stands.
+  damaged = vim.tbl_filter(function(entry)
+    return not (entry.name and stamped[entry.name])
+  end, damaged)
+  return segments, problems, damaged
 end
 
 --- hljod: _proof_runs. Consecutive parts with the same speaker joined; a part
@@ -1553,6 +1699,48 @@ local function rule_notes(rule)
   return notes
 end
 
+-- Every rule a problem can have, and how severe it is: ERROR is what --proof refuses, WARN is what
+-- it accepts but reads in another way than was meant, or what keeps the check from running, and INFO
+-- is what was not checked. This is the only place that says so: the diagnostics and the wording of
+-- the messages go by it. (When hljod refuses a damaged label itself, krissen/hljod#50, that is
+-- "ERROR" here, and the known difference of scripts/crosscheck-proof.py is taken out.)
+M.SEVERITY = {
+  inline_timestamp = "ERROR",
+  inline_label = "ERROR",
+  strong_emphasis = "ERROR",
+  unknown_label = "ERROR",
+  malformed_timestamp = "ERROR",
+  orphan_line = "ERROR",
+  empty_label = "ERROR",
+  unmatched_timestamp = "ERROR",
+  leading_segment_missing = "ERROR",
+  empty_file = "ERROR",
+  merged_segment_without_words = "ERROR",
+  text_added_to_empty = "ERROR",
+  ambiguous_key = "ERROR",
+  corrections_invalid_parts = "ERROR",
+  corrections_global_insert = "ERROR",
+  corrections_ambiguous_key = "ERROR",
+  corrections_merge_without_start = "ERROR",
+  corrections_stale_parts = "ERROR",
+  corrections_orphan_note = "ERROR",
+  corrections_orphan_insert_note = "ERROR",
+  corrections_orphan_part_note = "ERROR",
+  corrections_unknown_speaker = "ERROR",
+  damaged_label = "WARN",
+  -- Not of save_problems: what the reader leaves out of the subtitles though hljod accepts it, and
+  -- what could not be checked (M.unchecked and subs.lua).
+  skipped_label = "WARN",
+  corrections_unreadable = "WARN",
+  check_failed = "WARN",
+  row_not_checked = "INFO",
+  notes_not_checked = "INFO",
+}
+
+function M.severity(rule)
+  return M.SEVERITY[rule] or "ERROR"
+end
+
 -- Rules whose line is already reported by unparsed_lines (the categories map to
 -- its orphan, malformed and empty entries); they are not reported twice.
 local UNPARSED_CATEGORY = { orphan = true, malformed = true, empty = true }
@@ -2407,7 +2595,8 @@ end
 --- Problems the conversion `transcript2pandoc.py --proof` would refuse, for
 --- proofreading lines and, when known, the machine transcript and the corrections
 --- file. ctx = { segments = machine_segments(...) or nil, corrections = decoded
---- corrections.json or nil, include_reported = true to keep what unparsed_lines reports }.
+--- corrections.json or nil, include_reported = true to keep what unparsed_lines reports (those
+--- have `reported` set) }. An entry may have a `range`; see problem_range.
 --- Returns a list of { lnum, rule, ... } sorted by line; without ctx.segments only the
 --- lines that cannot be read are checked, since everything else needs the machine's text.
 ---
@@ -2429,7 +2618,7 @@ function M.save_problems(lines, ctx)
     end
   end
   work_left = M.work_limit
-  M.last_run = { rows = 0, skipped = 0, work = 0, notes_left_out = false }
+  M.last_run = { rows = 0, skipped = 0, work = 0, notes_left_out = false, left_out = {} }
   local machine = ctx.segments
   local corrections = type(ctx.corrections) == "table" and ctx.corrections or nil
   local found = {}
@@ -2457,14 +2646,15 @@ function M.save_problems(lines, ctx)
     found[#found + 1] = { rule = "corrections_global_insert" }
   end
 
-  local proofs, unreadable = parse_proof(lines, known, machine ~= nil)
+  local proofs, unreadable, damaged = parse_proof(lines, known, machine ~= nil)
   if #unreadable > 0 then
     local reported = {}
     for _, entry in ipairs(parser.unparsed_lines(lines, known)) do
       reported[entry.lnum] = true
     end
     for _, problem in ipairs(unreadable) do
-      if ctx.include_reported or not (UNPARSED_CATEGORY[problem.category] and reported[problem.lnum]) then
+      problem.reported = UNPARSED_CATEGORY[problem.category] and reported[problem.lnum] or nil
+      if ctx.include_reported or not problem.reported then
         found[#found + 1] = problem
       end
     end
@@ -2483,6 +2673,10 @@ function M.save_problems(lines, ctx)
 
   local orphans = {}
   local dropped = {}
+  -- The segments each timestamped line stands for, as the matching below has paired them: the
+  -- line's lnum -> the segment it matched and those merged into its row. A line the matching has
+  -- no row for (the file does not match, or it is right above a line that did not) is not here.
+  local row_of = {}
   if machine and started then
     local pending = {}
     for _, seg in ipairs(machine) do
@@ -2496,6 +2690,13 @@ function M.save_problems(lines, ctx)
         found[#found + 1] = problem
       end
       triples = usable
+    end
+    for _, triple in ipairs(triples) do
+      local row = { triple.seg }
+      for _, member in ipairs(triple.merged) do
+        row[#row + 1] = member
+      end
+      row_of[triple.proof.lnum] = row
     end
 
     -- hljod: corrections_from_proof, the existing file's own keys: one that names several
@@ -2577,6 +2778,7 @@ function M.save_problems(lines, ctx)
       local result = judged[index]
       if not result then
         M.last_run.skipped = M.last_run.skipped + 1
+        M.last_run.left_out[M.last_run.skipped] = plan.proof.lnum
         -- Too much work to judge in time (see work_limit).
         judged_all = false
       elseif #result.missing > 0 then
@@ -2726,6 +2928,30 @@ function M.save_problems(lines, ctx)
   end
 
   M.last_run.work = M.work_limit - work_left
+  -- Last, so that they stop none of the checks that run only when nothing else is found: to hljod
+  -- they are no problems.
+  -- Nor is it damage when the machine wrote it: an untouched file gives no warning. That holds for
+  -- the line whose own segment (or, in a row that merges several, any of its segments) begins with
+  -- that label, so the same label written by hand on another line is warned about. A line with no
+  -- row (the file does not match its transcript there) is judged against every segment of the
+  -- transcript: what cannot be placed is not warned about.
+  local function begins_with(segment, label)
+    return damaged_label(parser.strip(segment.text or "")) == label
+  end
+  local function machine_wrote(entry)
+    local row = row_of[entry.lnum]
+    for _, segment in ipairs(row or machine or {}) do
+      if begins_with(segment, entry.label) then
+        return true
+      end
+    end
+    return false
+  end
+  for _, entry in ipairs(damaged) do
+    if not (entry.timed and machine_wrote(entry)) then
+      found[#found + 1] = entry
+    end
+  end
   table.sort(found, function(a, b)
     if (a.lnum or 0) ~= (b.lnum or 0) then
       return (a.lnum or 0) < (b.lnum or 0)
@@ -2733,6 +2959,47 @@ function M.save_problems(lines, ctx)
     return a.rule < b.rule
   end)
   return found
+end
+
+--- What the last save_problems left unchecked, as entries like those it returns: the rows that were
+--- too much work, and the notes of the corrections file.
+function M.unchecked()
+  local entries = {}
+  for _, lnum in ipairs(M.last_run.left_out) do
+    entries[#entries + 1] = { lnum = lnum, rule = "row_not_checked" }
+  end
+  if M.last_run.notes_left_out then
+    entries[#entries + 1] = { rule = "notes_not_checked" }
+  end
+  return entries
+end
+
+-- The rules that are about the time of their line.
+local ABOUT_TIMESTAMP = { unmatched_timestamp = true, leading_segment_missing = true, ambiguous_key = true }
+
+--- Where on its line a problem stands: the first byte (from 0) and the byte after the last, as
+--- vim.diagnostic counts. What is wrong where the rule knows it, otherwise the text of the line.
+function M.problem_range(problem, raw)
+  local line = parser.normalize_line(raw)
+  local shift = raw:sub(1, 3) == "\239\187\191" and 3 or 0 -- a byte order mark, which the rules do not see
+  if problem.range then
+    return problem.range[1] + shift, problem.range[2] + shift
+  end
+  local flat = parser.flat_spaces(line)
+  local first, last = flat:match("^%s*()"), flat:match("()%s*$")
+  if ABOUT_TIMESTAMP[problem.rule] then
+    last = flat:match("^%[[^%]]*%]()") or last
+  elseif problem.rule == "malformed_timestamp" then
+    last = flat:match("^%[[%d%s:;.,]*%]?()") or last
+    last = flat:sub(1, last - 1):match("()%s*$")
+  elseif problem.rule == "text_added_to_empty" then
+    local _, _, _, rest, at = parser.split_timestamp(line)
+    if at then
+      local _, _, after = parser.split_label(rest)
+      first = at + (after and after - 1 or 0)
+    end
+  end
+  return math.min(first, last) - 1 + shift, last - 1 + shift
 end
 
 local function ambiguous_key_text(problem)
@@ -2765,7 +3032,22 @@ end
 --- One-line wording for a save_problems entry (without its line number).
 function M.save_problem_text(problem)
   local rule = problem.rule
+  local whose = (problem.speaker or "") ~= "" and problem.speaker or "the speaker of this segment"
   local texts = {
+    skipped_label = "a speaker label without text is left out of the revised subtitle; add the text or remove the label",
+    corrections_unreadable = tostring(problem.file)
+      .. " cannot be read; what depends on it is not checked until it can be",
+    check_failed = "the save check failed ("
+      .. tostring(problem.detail)
+      .. "), so no problem in the file is shown; saving is not affected",
+    row_not_checked = "not checked: too many segments without a timestamp of their own are joined in this line;"
+      .. " restore some of the timestamps to have it checked",
+    notes_not_checked = "the notes in corrections.json were not checked against the text: the file is too much work",
+    damaged_label = "'"
+      .. tostring(problem.label)
+      .. "' looks like a damaged speaker label and is read as words of "
+      .. whose
+      .. ", like the rest of the line; write SPEAKER_nn: with the number, the colon and a space, or remove it",
     inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line before it, or remove the timestamp",
     inline_label = "a speaker label ("
       .. tostring(problem.label)
