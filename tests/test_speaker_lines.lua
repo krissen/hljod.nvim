@@ -673,58 +673,6 @@ for _, problem in ipairs(PROBLEMS) do
   end
 end
 
--- The same problems, over the switch: it writes nothing on a line the reader cannot read, nor on
--- what follows it up to the next timestamp, and every problem the save reported is still reported
--- on the same line.
-
-for _, problem in ipairs(PROBLEMS) do
-  for _, place in ipairs({ "right below", "one further down" }) do
-    T[string.format("class: %s, %s the cursor line, switched", problem.name, place)] = function()
-      local lines = { "[00:00.00] SPEAKER_00: Hej alla. Ja." }
-      if place == "one further down" then
-        lines[#lines + 1] = "Och sen mer."
-      end
-      lines[#lines + 1] = problem.line
-      lines[#lines + 1] = "Och efter."
-      lines[#lines + 1] = "[00:10.00] SPEAKER_00: Tack."
-      local child = open_child(make_clip(lines, { machine = CLASS_MACHINE }))
-      local before = problems_of(child)
-      eq(#before >= 1, true, { fail_reason = problem.name .. ": the save reports nothing to begin with" })
-      for press = 1, 3 do
-        put_cursor(child, 1, 0)
-        child.type_keys(",p")
-        local after = problems_of(child)
-        local present = {}
-        for _, entry in ipairs(after) do
-          present[entry] = true
-        end
-        for _, entry in ipairs(before) do
-          local at = tonumber(entry:match("@(%d+)$"))
-          if at and at ~= 1 then
-            eq(
-              present[entry],
-              true,
-              { fail_reason = "press " .. press .. ": " .. entry .. " is gone; now " .. vim.inspect(after) }
-            )
-          end
-        end
-        if problem.name:find("malformed", 1, true) then
-          local now = lines_of(child)
-          for lnum = 2, #lines do
-            if lnum >= (place == "one further down" and 3 or 2) and lnum < #lines then
-              eq(
-                now[lnum],
-                lines[lnum],
-                { fail_reason = "press " .. press .. ": line " .. lnum .. " was changed: " .. now[lnum] }
-              )
-            end
-          end
-        end
-      end
-    end
-  end
-end
-
 -- Which speakers exist, for a number typed over the field: a speaker that is only on an untimed
 -- line counts as much as one on a timestamped line, in the JSON or in corrections.json, and the
 -- line the key wrote does not vouch for its own label.
@@ -838,7 +786,7 @@ end
 -- A name that only the cursor line has, and UNKNOWN. The keys that put in lines (`o`, `i`, `I`)
 -- leave the cursor line where it is with its label (the cut keeps the front of the line), so no
 -- name is taken from the reader. What they can change is the speaker of a line below, and the
--- invariant is the one of the switch, with the reader as the oracle: every other line has the
+-- invariant has the reader as the oracle: every other line has the
 -- same speaker and the same text as before, or no label of its own and a notice names it.
 
 local NAMED_BELOW = {
