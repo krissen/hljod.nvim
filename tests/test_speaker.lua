@@ -153,6 +153,13 @@ end
 
 -- the plan for a new reply
 
+T["suggest: UNKNOWN is never suggested, wherever it is"] = function()
+  eq(speaker.suggest({ "UNKNOWN", "SPEAKER_00" }, {}, {}), "SPEAKER_01")
+  eq(speaker.suggest({ "SPEAKER_00", "UNKNOWN" }, { "UNKNOWN" }, { "UNKNOWN" }), "SPEAKER_00")
+  eq(speaker.suggest({ "SPEAKER_00" }, { "UNKNOWN", "SPEAKER_01" }, {}), "SPEAKER_01")
+  eq(speaker.suggest({ "SPEAKER_00" }, {}, { "UNKNOWN" }), "SPEAKER_01")
+end
+
 T["plan_reply: a reply below the cursor line, whatever the column"] = function()
   local plan = speaker.plan_reply(LINES, 1)
   eq({ plan.kind, plan.lnum, plan.label }, { "reply", 1, "SPEAKER_01" })

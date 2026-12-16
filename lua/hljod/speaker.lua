@@ -133,14 +133,16 @@ end
 --- when nobody is known.
 function M.suggest(before, after, others)
   local current = before[#before]
+  -- UNKNOWN is the transcript's name for a voice it could not place, not a speaker to give a
+  -- line to, whoever has it in the buffer.
   for index = #before - 1, 1, -1 do
-    if before[index] ~= current then
+    if before[index] ~= current and before[index] ~= "UNKNOWN" then
       return before[index]
     end
   end
   for _, list in ipairs({ after, others or {} }) do
     for _, speaker in ipairs(list) do
-      if speaker ~= current then
+      if speaker ~= current and speaker ~= "UNKNOWN" then
         return speaker
       end
     end
