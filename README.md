@@ -105,6 +105,14 @@ Malformed timestamps, lines before the first timestamp and empty speaker labels 
 
 The checks that need the machine transcript use `<clip>_raw.json` or `<clip>.json` next to the file, the one `--proof` reads. Without it only the rules that the file decides on its own run (a timestamp, a speaker label or `**` inside a line); a speaker change is not judged, since the line may be a new reply. The `corrections.json` is read when exactly one of `<clip>_corrections.json` and `corrections.json` sits next to the clip; a missing file skips the rules that need it, and an unreadable one gives a message once and a warning on the first line until it can be read. An edit that `--proof` cannot pin down because the same words recur in one speaker's part of a segment is not checked; `docs/design.md` lists them. `scripts/crosscheck-proof.py` runs the same files through hljod's own conversion (krissen/hljod@50379e9 or later) and compares the verdicts.
 
+### Marks in the text
+
+The transcription marks are shown as you type them: emphasis is underlined, and the asterisks round it, the arrows of a raised or lowered voice, sounds, comments, pauses, the `=` of a speaker who goes straight on, inaudible passages and the brackets round an uncertain hearing are toned down, so that what was said stands out from what you wrote about it. The reading is that of the save check, so what is not shown is not a mark: an asterisk or a bracket that is not closed shows nothing, and neither does `**so**`. A mark that runs over two lines of one reply is shown on both. Only the text of a line is looked at, never the timestamp or the label, and nothing is hidden or changed.
+
+The colours are the highlight groups `HljodEmphasis` (underlined) and `HljodNote` (linked to `Comment`); a colour scheme or your own `:highlight` goes before them. The marks lie under the other highlights, so the line that is heard, the problems of the save check and the compare overlay are seen as before. `marks_display = false` turns them off.
+
+In mpv's window (`window = true`) the revised subtitles have the marks as you typed them. mpv would take `<laughs>` and `{...}` for markup and leave them out, so in `<clip>_proof.srt`, which is written for mpv, such a sign is followed by a character that cannot be seen. The proofreading file is not touched. The machine's own transcript, the other subtitle, is loaded as it is.
+
 ## Coverage
 
 While you listen, hljod.nvim logs which parts of the recording were played, so that a long transcript can show how much of it has actually been heard. The log is a sidecar file next to the proofreading file, `<clip>_coverage.jsonl` (JSON Lines, one object per played span, appended and never rewritten):
@@ -233,6 +241,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `diff_overlay` | `true` | allow the mini.diff compare overlay; `false` disables it entirely (needs mini.diff set up) |
 | `notify` | `true` | short action notifications (speed, loop, seek, follow, compare); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true, compare = true }`) to disable selectively |
 | `save_warnings` | `"diagnostics"` | how the save check tells what it found: `"diagnostics"` (and one short message), `"messages"` (one per problem) or `"both"` |
+| `marks_display` | `true` | show the transcription marks in the text (see [Marks in the text](#marks-in-the-text)); `false` for off |
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
 | `keys_prefix` | `"<localleader>"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
