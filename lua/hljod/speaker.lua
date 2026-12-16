@@ -8,6 +8,7 @@
 --
 -- The first half of this file is pure (lines in, plan out); the second half does the editing.
 local config = require("hljod.config")
+local maps = require("hljod.maps")
 local parser = require("hljod.parser")
 local proof_rules = require("hljod.proof_rules")
 
@@ -1113,7 +1114,12 @@ end
 -- written they are mapped to the same thing typing does: change the selection to nothing. bufnr ->
 -- { [lhs] = the buffer's own select-mode mapping of the user's (a maparg dict) or false }.
 local EMPTYING_KEYS = { "<BS>", "<Del>", "<C-h>" }
+local EMPTYING_DESC = "hljod: empty the selected number"
 local emptying = {}
+
+local function is_emptying_map(found)
+  return found.desc == EMPTYING_DESC
+end
 
 local function map_emptying(bufnr)
   if emptying[bufnr] then
@@ -1126,7 +1132,13 @@ local function map_emptying(bufnr)
       local old = vim.fn.maparg(lhs, "s", false, true)
       -- Only a mapping of this buffer is taken away and put back; a global one is only hidden.
       saved[lhs] = type(old) == "table" and old.buffer == 1 and next(old) ~= nil and old or false
-      pcall(vim.keymap.set, "s", lhs, '<C-g>"_c', { buffer = bufnr, noremap = true, silent = true, nowait = true })
+      pcall(vim.keymap.set, "s", lhs, '<C-g>"_c', {
+        buffer = bufnr,
+        noremap = true,
+        silent = true,
+        nowait = true,
+        desc = EMPTYING_DESC,
+      })
     end
   end)
 end
@@ -1138,9 +1150,11 @@ local function unmap_emptying(bufnr)
     return
   end
   for _, lhs in ipairs(EMPTYING_KEYS) do
-    pcall(vim.keymap.del, "s", lhs, { buffer = bufnr })
+    -- only our own mapping is taken away, and what was there before comes back only then: a
+    -- mapping put on the key since is the user's and stays
+    local result = maps.delete_ours(bufnr, "s", lhs, is_emptying_map)
     local old = saved[lhs]
-    if old then
+    if old and result ~= "theirs" then
       pcall(vim.fn.mapset, "s", false, old)
     end
   end
