@@ -12,8 +12,9 @@ local M = {}
 -- Save warnings: edits that transcript2pandoc.py --proof refuses.
 --
 -- This section mirrors hljod's proofreading-file conversion (transcript2pandoc.py
--- as of krissen/hljod@50379e9, the word-parts conversion of hljod#25 and #26, the
--- transcription marks of hljod#43 and #46 and the pauses of hljod#13: _scan_proof_lines, _match_proof_segments,
+-- as of krissen/hljod@65df291, the word-parts conversion of hljod#25 and #26, the
+-- transcription marks of hljod#43 and #46, the pauses of hljod#13, the segments that start together
+-- of hljod#51 and the damaged speaker labels of hljod#50: _scan_proof_lines, _damage_by_hand, _match_proof_segments,
 -- _match_with_offset, _proof_runs, read_marks, _align_runs, _deleted_members,
 -- _diff_pieces, _segment_key, _stale_parts, _carry_placed_notes, _unmarked_word,
 -- corrections_from_proof). One comment per rule names the function it follows;
@@ -558,8 +559,9 @@ local function number_or_nil(value)
   return nil
 end
 
-local function round1(value)
-  return tonumber(string.format("%.1f", value))
+--- Python's round() to a number of decimals: both go by the exact value of the number.
+local function round_to(value, decimals)
+  return tonumber(string.format("%." .. decimals .. "f", value))
 end
 
 --- The time between each word of a machine segment and the next, as hljod's text_with_pauses
@@ -633,7 +635,6 @@ function M.machine_segments(data)
         -- corrections.json tell apart.
         text = text,
         start = start,
-        start1 = start and round1(start) or nil, -- the start to 0.1 s, as decimal keys compare it
         gaps = word_gaps(seg, text),
       }
     end
@@ -667,49 +668,59 @@ local function key_seconds(key)
   return hours * 3600 + minutes * 60 + seconds
 end
 
--- Parsed decimal keys (rounded to 0.1 s), by key; cleared per save_problems call.
+-- Parsed decimal keys, by key: { seconds, decimals } or false; cleared per save_problems call.
 local key_cache = {}
 
--- The index behind segments_named, one for each list of segments and save: by the time column and
--- by the start to 0.1 s. Without it the keys of the corrections file and the rows of the file
--- would each go through every segment, which is the square of the segments.
+--- The time a decimal key names, rounded to as many decimals as it is compared with: those it has, 1 to
+--- 3. Nil when it is no time.
+local function decimal_time(key)
+  local wanted = key_cache[key]
+  if wanted == nil then
+    local seconds = key_seconds(key)
+    local written = key:match("[^.]*$"):gsub("[\128-\191]", "") -- one byte for each character
+    local decimals = math.min(math.max(#written, 1), 3)
+    wanted = seconds and { round_to(seconds, decimals), decimals } or false
+    key_cache[key] = wanted
+  end
+  if wanted then
+    return wanted[1], wanted[2]
+  end
+end
+
+-- The index behind segments_named, one for each list of segments and save: by the time column ([0])
+-- and by the start to 1, 2 and 3 decimals. Without it the keys of the corrections file and the rows of
+-- the file would each go through every segment, which is the square of the segments.
 local name_index = {}
 
 --- hljod: _segment_start_matches. The segments of the list `all` that `key` names, in the order
---- of the list: a key with a decimal point (MM:SS.s) names those whose start is that to 0.1 s, any
---- other (MM:SS) those with that time column.
+--- of the list: a key with a decimal point (MM:SS.s) names those whose start is that, to as many
+--- decimals as the key has (0.1 s to 0.001 s), any other (MM:SS) those with that time column.
 local function segments_named(all, key)
-  local index = name_index[all]
-  if not index then
-    index = { time = {}, start1 = {} }
-    for _, seg in ipairs(all) do
-      local at = index.time[seg.time]
-      if not at then
-        at = {}
-        index.time[seg.time] = at
-      end
-      at[#at + 1] = seg
-      if seg.start ~= nil and seg.start1 ~= nil then
-        at = index.start1[seg.start1]
-        if not at then
-          at = {}
-          index.start1[seg.start1] = at
-        end
-        at[#at + 1] = seg
-      end
-    end
-    name_index[all] = index
-  end
+  local wanted, decimals = key, 0
   if key:find(".", 1, true) then
-    local wanted = key_cache[key]
-    if wanted == nil then
-      local seconds = key_seconds(key)
-      wanted = seconds and round1(seconds) or false
-      key_cache[key] = wanted
+    wanted, decimals = decimal_time(key)
+    if not wanted then
+      return {}
     end
-    return wanted ~= false and index.start1[wanted] or {}
   end
-  return index.time[key] or {}
+  local indexes = name_index[all] or {}
+  name_index[all] = indexes
+  local index = indexes[decimals]
+  if not index then
+    index = {}
+    indexes[decimals] = index
+    for _, seg in ipairs(all) do
+      local at = seg.time
+      if decimals > 0 then
+        at = seg.start and round_to(seg.start, decimals)
+      end
+      if at then
+        index[at] = index[at] or {}
+        table.insert(index[at], seg)
+      end
+    end
+  end
+  return index[wanted] or {}
 end
 
 --- The speaker labels the conversion accepts besides SPEAKER_00-style ones, as a set: the
@@ -746,13 +757,20 @@ for index, pattern in ipairs(DAMAGED_LABELS) do
   DAMAGED_LABELS[index] = pattern:gsub("#", "[OolI]*%%d[OolI%%d]*")
 end
 
---- The damaged speaker label a text begins with, or nil.
+--- hljod: _damaged_label. The damaged speaker label a text begins with, or nil.
 local function damaged_label(text)
   local flat = parser.flat_spaces(text)
   for _, pattern in ipairs(DAMAGED_LABELS) do
     local after = flat:match(pattern)
     if after then
-      return parser.strip(text:sub(1, after - 1))
+      local label = text:sub(1, after - 1)
+      while true do
+        local shorter = label:match("^(.*)[ \t.]$") or label:match("^(.*)\226\128\166$") -- "…"
+        if not shorter then
+          return label
+        end
+        label = shorter
+      end
     end
   end
   return nil
@@ -765,8 +783,9 @@ end
 -- labels the conversion accepts; SPEAKER_00-style labels always count. With `strict`
 -- unset the label set is only a lower bound (no machine JSON), so an unknown label
 -- on a timestamped line is taken as a speaker rather than reported.
--- The third result is not hljod's: the lines whose text begins with a damaged speaker label, which
--- hljod reads as text (krissen/hljod#50). They are read as text here too, and only warned about.
+-- A line without a timestamp that begins with a damaged speaker label cannot be read
+-- (krissen/hljod#50). A timestamped one has it in `damaged` and is no problem yet: only the segment
+-- it belongs to can tell whether the machine wrote it (see damage_by_hand).
 local function parse_proof(lines, known, strict)
   local function is_label(label)
     return known[label] == true or label:match("^SPEAKER_%d+$") ~= nil
@@ -801,16 +820,22 @@ local function parse_proof(lines, known, strict)
   end
 
   local segments, problems = {}, {}
-  local damaged = {}
-  local stamped = {} -- the labels of the timestamped lines, which the reader takes for speakers
+  local stamped = {} -- without `strict`: the labels of the timestamped lines, taken for speakers
 
-  local function look_for_damage(lnum, text, speaker, before, timed)
-    local label = damaged_label(text)
+  -- hljod: _scan_proof_lines.damage. The problem of a text that begins with a damaged speaker label.
+  local function damage(lnum, text, before)
+    local label = damaged_label(parser.strip(text))
     if label then
+      local at = before + #parser.flat_spaces(text):match("^%s*")
       local name = parser.split_label(text) or parser.empty_label(text)
-      damaged[#damaged + 1] =
-        { lnum = lnum, rule = "damaged_label", label = label, speaker = speaker, name = name, timed = timed }
-      damaged[#damaged].range = { before, before + #label }
+      return {
+        lnum = lnum,
+        rule = "damaged_label",
+        category = "damaged",
+        label = label,
+        name = name,
+        range = { at, at + #label },
+      }
     end
   end
 
@@ -870,8 +895,11 @@ local function parse_proof(lines, known, strict)
             parts = { { lnum = lnum, speaker = speaker, text = parser.strip(text) } },
           }
           -- (An explicit empty label, "[mm:ss.cc] : ...", says that what follows is text.)
-          if label ~= "" then
-            look_for_damage(lnum, text, speaker, #line - #text, true)
+          local damaged = label ~= "" and damage(lnum, text, #line - #text) or nil
+          if damaged then
+            -- With a label on the line ": " in front would make that label text as well.
+            damaged.way_out = speaker == ""
+            segments[#segments].damaged = damaged
           end
         end
       else
@@ -891,23 +919,46 @@ local function parse_proof(lines, known, strict)
           else
             speaker, text = parts[#parts].speaker, line
           end
-          local problem = inline_problem(lnum, text, #line - #text)
+          local problem = inline_problem(lnum, text, #line - #text) or damage(lnum, text, #line - #text)
           if problem then
             broken_line(problem)
           else
             parts[#parts + 1] = { lnum = lnum, speaker = speaker, text = parser.strip(text) }
-            local spaces = parser.flat_spaces(text):match("^%s*")
-            look_for_damage(lnum, parser.strip(text), speaker, #line - #text + #spaces)
           end
         end
       end
     end
   end
-  -- A name that a timestamped line has is a speaker to the reader, wherever that line stands.
-  damaged = vim.tbl_filter(function(entry)
-    return not (entry.name and stamped[entry.name])
-  end, damaged)
-  return segments, problems, damaged
+  if not strict then
+    -- The speakers of the transcript are not known, and a name that a timestamped line has may be one.
+    problems = vim.tbl_filter(function(problem)
+      return not (problem.rule == "damaged_label" and problem.name and stamped[problem.name])
+    end, problems)
+  end
+  return segments, problems
+end
+
+--- hljod: _damage_by_hand. The problems of the timestamped lines that begin with a damaged speaker
+--- label. Not when the line's own segment begins with the same in the transcript: the machine wrote
+--- it, and an unchanged file is always read. What another segment begins with says nothing about this
+--- line. A line with a problem is marked broken. `paired` is every line that has a segment.
+local function damage_by_hand(proofs, paired)
+  --- A pause that was written out replaces the comma or full stop of a word.
+  local function bare(label)
+    return label and (parser.flat_spaces(label):gsub("[%s.,]", ""):gsub("\226\128\166", ""))
+  end
+  local own = {}
+  for _, triple in ipairs(paired) do
+    own[triple.proof] = bare(damaged_label(parser.strip(triple.seg.text or "")))
+  end
+  local problems = {}
+  for _, proof in ipairs(proofs) do
+    if proof.damaged and own[proof] ~= bare(proof.damaged.label) then
+      proof.broken = true
+      problems[#problems + 1] = proof.damaged
+    end
+  end
+  return problems
 end
 
 --- hljod: _proof_runs. Consecutive parts with the same speaker joined; a part
@@ -949,6 +1000,131 @@ local function has_text(seg)
   return seg.text ~= ""
 end
 
+--- hljod: _match_proof_segments, fitting and place. Returns a function (number, position) that gives the
+--- segments, as indices of `pending`, of line `number` and of those after it that share them, from index
+--- `position` on; false stands last, at a line that has none.
+--- The first one that fits, as a rule. When segments start together a timestamp fits several; then the
+--- lines share them, in order, so that the fewest segments with text are left without a line. One
+--- without text has no line in a new file, but may have one in an older file (hljod#51).
+local function placing(proofs, pending, offset)
+  -- By start time, so that the transcript need not be in order of time.
+  local by_start = {}
+  for index, seg in ipairs(pending) do
+    by_start[index] = { seg.start - offset, index }
+  end
+  table.sort(by_start, function(a, b)
+    if a[1] ~= b[1] then
+      return a[1] < b[1]
+    end
+    return a[2] < b[2]
+  end)
+  -- How many segments with text there are before each index.
+  local texts = { 0 }
+  for index, seg in ipairs(pending) do
+    texts[index + 1] = texts[index] + (has_text(seg) and 1 or 0)
+  end
+  local WORST = #pending + 1 -- no segment left for a line: worse than any other
+
+  --- The first place in a sorted list where `value_of` the entry is not below `value`.
+  local function first_from(list, value, value_of)
+    local low, high = 1, #list + 1
+    while low < high do
+      local middle = math.floor((low + high) / 2)
+      if value_of(list[middle]) < value then
+        low = middle + 1
+      else
+        high = middle
+      end
+    end
+    return low
+  end
+  local function start_of(entry)
+    return entry[1]
+  end
+  local function itself(index)
+    return index
+  end
+
+  --- The segments from `position` on that a line's timestamp fits, in file order.
+  local function fitting(number, position)
+    local start = proofs[number].start
+    local out = {}
+    -- A little wider than the tolerance; the comparison itself decides.
+    for at = first_from(by_start, start - 2 * PROOF_TIME_TOLERANCE, start_of), #by_start do
+      local time, index = by_start[at][1], by_start[at][2]
+      if time > start + 2 * PROOF_TIME_TOLERANCE then
+        break
+      end
+      if index >= position and math.abs(time - start) <= PROOF_TIME_TOLERANCE then
+        out[#out + 1] = index
+      end
+    end
+    table.sort(out)
+    return out
+  end
+
+  return function(number, position)
+    local runs = { fitting(number, position) }
+    if #runs[1] == 0 then
+      return { false }
+    end
+    while number + #runs <= #proofs do
+      local last = runs[#runs]
+      local following = fitting(number + #runs, last[1])
+      if #following == 0 or following[1] > last[#last] then
+        break
+      end
+      runs[#runs + 1] = following
+    end
+    if #runs == 1 and #runs[1] == 1 then
+      return { runs[1][1] }
+    end
+
+    -- From the last line to the first: for each segment that fits a line, how many segments with
+    -- text are left over from there on (`costs`), and whether the line then takes that one or a later
+    -- one (`takes`).
+    local takes = {}
+    local later, later_costs
+    for at = #runs, 1, -1 do
+      local run = runs[at]
+      local costs, take = {}, {}
+      local passed = WORST
+      for i = #run, 1, -1 do
+        local after = run[i] + 1
+        local taken
+        if later then
+          local next_at = first_from(later, after, itself)
+          taken = next_at <= #later and texts[later[next_at]] - texts[after] + later_costs[next_at] or WORST
+        else
+          taken = texts[run[#run] + 1] - texts[after]
+        end
+        take[i] = taken <= passed
+        costs[i] = math.min(taken, passed)
+        passed = i > 1 and costs[i] + texts[run[i]] - texts[run[i - 1]] or 0
+      end
+      takes[at] = take
+      later, later_costs = run, costs
+    end
+
+    local places = {}
+    for at, run in ipairs(runs) do
+      local found = false
+      for i = first_from(run, position, itself), #run do
+        if takes[at][i] then
+          found = run[i]
+          break
+        end
+      end
+      places[at] = found
+      if not found then
+        break
+      end
+      position = found + 1
+    end
+    return places
+  end
+end
+
 --- hljod: _match_proof_segments. Pairs each proofreading segment with a machine
 --- segment in order. Returns triples { proof, seg, merged = { ... } } or nil, the
 --- problems and the triples that can still be checked; a machine segment the file
@@ -972,14 +1148,14 @@ local function match_segments(proofs, pending, offset)
     end
   end
 
-  for _, proof in ipairs(proofs) do
-    local found
-    for index = position, #pending do
-      if math.abs(pending[index].start - offset - proof.start) <= PROOF_TIME_TOLERANCE then
-        found = index
-        break
-      end
+  local place = placing(proofs, pending, offset)
+  local places, taken = {}, 0 -- of the lines that share segments, and how many of them are used
+  for number, proof in ipairs(proofs) do
+    if taken == #places then
+      places, taken = place(number, position), 0
     end
+    taken = taken + 1
+    local found = places[taken]
     if not found then
       if #triples > 0 then
         unsure[triples[#triples].proof.lnum] = true
@@ -1001,8 +1177,12 @@ local function match_segments(proofs, pending, offset)
   end
   if #triples > 0 then
     join(position, #pending)
-  elseif #problems == 0 and #pending > 0 then
-    problems[1] = { rule = "empty_file", count = #pending }
+  elseif #problems == 0 then
+    -- An empty file. A segment without text has no line, so that is the file of a silent recording.
+    local count = #vim.tbl_filter(has_text, pending)
+    if count > 0 then
+      problems[1] = { rule = "empty_file", count = count }
+    end
   end
   if #problems > 0 then
     local usable = {}
@@ -1011,7 +1191,7 @@ local function match_segments(proofs, pending, offset)
         usable[#usable + 1] = triple
       end
     end
-    return nil, problems, usable
+    return nil, problems, usable, triples
   end
   return triples
 end
@@ -1023,33 +1203,34 @@ end
 --- names a segment at its own time: then the segments before it are missing, not merged
 --- (hljod#18, closed unchanged: a clip file whose first time coincides with a segment is
 --- refused too). On failure: nil, the problems of the attempt that came closest and its
---- usable triples.
+--- usable triples, and all of them: every line that has a segment, also the unsure ones.
 local function match_with_offset(proofs, pending)
-  local triples, plain, plain_usable = match_segments(proofs, pending, 0)
+  local triples, plain, plain_usable, plain_paired = match_segments(proofs, pending, 0)
   if triples then
     return triples
   end
   if #pending == 0 or #proofs == 0 then
-    return nil, plain, plain_usable
+    return nil, plain, plain_usable, plain_paired
   end
   local with_text
   for _, seg in ipairs(pending) do
     if math.abs(seg.start - proofs[1].start) <= PROOF_TIME_TOLERANCE then
-      return nil, plain, plain_usable
+      return nil, plain, plain_usable, plain_paired
     end
     with_text = with_text or (has_text(seg) and seg or nil)
   end
-  local closest, usable = plain, plain_usable
+  local closest, usable, paired = plain, plain_usable, plain_paired
   for _, first in ipairs(with_text ~= pending[1] and { with_text or pending[1], pending[1] } or { pending[1] }) do
-    local shifted, shifted_problems, shifted_usable = match_segments(proofs, pending, first.start - proofs[1].start)
+    local shifted, shifted_problems, shifted_usable, shifted_paired =
+      match_segments(proofs, pending, first.start - proofs[1].start)
     if shifted then
       return shifted
     end
     if #shifted_problems < #closest then
-      closest, usable = shifted_problems, shifted_usable
+      closest, usable, paired = shifted_problems, shifted_usable, shifted_paired
     end
   end
-  return nil, closest, usable
+  return nil, closest, usable, paired
 end
 
 -- The work of one save is counted, not timed, so that the same file always gives the same
@@ -1195,9 +1376,11 @@ local function same_word(heard, heard_on, bare_heard, said, said_on, bare_said)
   return heard == said or (said_on and bare_heard == said) or (heard_on and bare_said == heard) or false
 end
 
---- hljod: _deleted_members. Merged segments of a row that keep none of their own words, but for
+--- hljod: _deleted_members. Merged segments of a row that may be deleted lines. That is one that starts
+--- together with the row's own segment: the line's timestamp fits both, and the words cannot tell which
+--- of them it was (hljod#51). And it is one that keeps none of its own words, but for
 --- marks (hljod#43) and pauses (hljod#13), in the word diff against the row's text (the runs before
---- its missed replies); returns the time columns. hljod makes three diffs; here the second and the
+--- its missed replies). Returns { at = the time column, rule } for each. hljod makes three diffs; here the second and the
 --- third are made only when a segment is still without a word and they could give it one, since
 --- each can only add to what is kept.
 local function deleted_members(row)
@@ -1208,6 +1391,7 @@ local function deleted_members(row)
   -- The machine's words as typed and without marks, and the number of the segment each is from.
   local typed, typed_member, said, said_member, said_on = {}, {}, {}, {}, {}
   local lost, has_words, left = {}, {}, 0
+  local together = {}
   for number, member in ipairs(group) do
     local words = py_split(member.text)
     for _, word in ipairs(words) do
@@ -1222,8 +1406,12 @@ local function deleted_members(row)
       has_words[number] = true
     end
     if number > 1 and #words > 0 then
-      lost[number] = true
-      left = left + 1
+      if math.abs(member.start - row.seg.start) <= 2 * PROOF_TIME_TOLERANCE then
+        together[number] = true
+      else
+        lost[number] = true
+        left = left + 1
+      end
     end
   end
   local spoken, runs_on = read_marks(row.new_text)
@@ -1288,8 +1476,10 @@ local function deleted_members(row)
   end
   local missing = {}
   for number, member in ipairs(group) do
-    if lost[number] then
-      missing[#missing + 1] = member.time
+    if together[number] then
+      missing[#missing + 1] = { at = member.time, rule = "segments_start_together" }
+    elseif lost[number] then
+      missing[#missing + 1] = { at = member.time, rule = "merged_segment_without_words" }
     end
   end
   return missing
@@ -1612,26 +1802,27 @@ end
 -- Keys and notes of the existing corrections.json
 -- ---------------------------------------------------------------------------
 
---- hljod: _segment_key. True when no corrections key names `seg` alone: the time
---- column (MM:SS) and the start to 0.1 s (MM:SS.s) both also match another segment.
-local function decimal_key(seg)
-  local hours = math.floor(round1(seg.start) / 3600)
-  local rest = round1(seg.start) - hours * 3600
-  local minutes = math.floor(rest / 60)
-  local seconds = rest - minutes * 60
-  local decimal = string.format("%02d:%04.1f", minutes, seconds)
-  return hours > 0 and string.format("%02d:", hours) .. decimal or decimal
-end
-
-local function key_is_ambiguous(seg, all)
-  local candidates = { seg.time, decimal_key(seg) }
-  for _, key in ipairs(candidates) do
+--- hljod: _segment_key. The corrections key that names `seg` alone, or nil: the time column (MM:SS),
+--- else the start to 0.1 s, and to 0.01 or 0.001 s when segments start closer together than that.
+local function segment_key(seg, all)
+  local key = seg.time
+  for decimals = 0, 3 do
+    if decimals > 0 then
+      -- In whole units, so that 59.96 to 0.1 s is 01:00.0.
+      local unit = 10 ^ decimals
+      local units = math.floor(round_to(seg.start, decimals) * unit + 0.5)
+      local minutes = math.floor(units / (60 * unit))
+      local hours = math.floor(minutes / 60)
+      units = units - minutes * 60 * unit
+      key = string.format("%02d:%02d.%0" .. decimals .. "d", minutes % 60, math.floor(units / unit), units % unit)
+      key = hours ~= 0 and string.format("%02d:", hours) .. key or key
+    end
     local named = segments_named(all, key)
     if #named == 1 and named[1] == seg then
-      return false
+      return key
     end
   end
-  return true
+  return nil
 end
 
 local function nonempty_table(value)
@@ -1799,13 +1990,13 @@ end
 -- Every rule a problem can have, and how severe it is: ERROR is what --proof refuses, WARN is what
 -- it accepts but reads in another way than was meant, or what keeps the check from running, and INFO
 -- is what was not checked. This is the only place that says so: the diagnostics and the wording of
--- the messages go by it. (When hljod refuses a damaged label itself, krissen/hljod#50, that is
--- "ERROR" here, and the known difference of scripts/crosscheck-proof.py is taken out.)
+-- the messages go by it.
 M.SEVERITY = {
   inline_timestamp = "ERROR",
   inline_label = "ERROR",
   strong_emphasis = "ERROR",
   unknown_label = "ERROR",
+  damaged_label = "ERROR",
   malformed_timestamp = "ERROR",
   orphan_line = "ERROR",
   empty_label = "ERROR",
@@ -1813,6 +2004,7 @@ M.SEVERITY = {
   leading_segment_missing = "ERROR",
   empty_file = "ERROR",
   merged_segment_without_words = "ERROR",
+  segments_start_together = "ERROR",
   text_added_to_empty = "ERROR",
   ambiguous_key = "ERROR",
   corrections_invalid_parts = "ERROR",
@@ -1824,7 +2016,6 @@ M.SEVERITY = {
   corrections_orphan_insert_note = "ERROR",
   corrections_orphan_part_note = "ERROR",
   corrections_unknown_speaker = "ERROR",
-  damaged_label = "WARN",
   -- Not of save_problems: what the reader leaves out of the subtitles though hljod accepts it, and
   -- what could not be checked (M.unchecked and subs.lua).
   skipped_label = "WARN",
@@ -2543,7 +2734,7 @@ local function row_problem(row, machine)
     keyed[#keyed + 1] = { seg = row.group[#row.group], kind = "insert" }
   end
   for _, entry in ipairs(keyed) do
-    if key_is_ambiguous(entry.seg, machine) then
+    if not segment_key(entry.seg, machine) then
       return { lnum = row.lnum, rule = "ambiguous_key", at = entry.seg.time, kind = entry.kind }
     end
   end
@@ -2673,7 +2864,7 @@ end
 function M.row_reading(machine_texts, run_texts, new_text)
   local group = {}
   for index, text in ipairs(machine_texts) do
-    group[index] = { text = text, time = index }
+    group[index] = { text = text, time = index, start = index }
   end
   local base = joined_text(group)
   local keep, said = machine_signs(base), {}
@@ -2684,7 +2875,10 @@ function M.row_reading(machine_texts, run_texts, new_text)
   local saved = work_left
   work_left = math.huge
   local ranges = align_ranges(base, said)
-  local missing = deleted_members({ group = group, new_text = new_text })
+  local missing = {}
+  for _, gone in ipairs(deleted_members({ group = group, seg = group[1], new_text = new_text })) do
+    missing[#missing + 1] = gone.at
+  end
   work_left = saved
   return ranges, missing
 end
@@ -2864,7 +3058,7 @@ function M.save_problems(lines, ctx)
     found[#found + 1] = { rule = "corrections_global_insert" }
   end
 
-  local proofs, unreadable, damaged = parse_proof(lines, known, machine ~= nil)
+  local proofs, unreadable = parse_proof(lines, known, machine ~= nil)
   if #unreadable > 0 then
     local reported = {}
     for _, entry in ipairs(parser.unparsed_lines(lines, known)) do
@@ -2891,10 +3085,10 @@ function M.save_problems(lines, ctx)
 
   local orphans = {}
   local dropped = {}
-  -- The segments each timestamped line stands for, as the matching below has paired them: the
-  -- line's lnum -> the segment it matched and those merged into its row. A line the matching has
-  -- no row for (the file does not match, or it is right above a line that did not) is not here.
-  local row_of = {}
+  if not machine then
+    -- No segment to compare with, and no transcript is known to begin a segment so.
+    vim.list_extend(found, damage_by_hand(proofs, {}))
+  end
   if machine and started then
     local pending = {}
     for _, seg in ipairs(machine) do
@@ -2902,20 +3096,15 @@ function M.save_problems(lines, ctx)
         pending[#pending + 1] = seg
       end
     end
-    local triples, mismatches, usable = match_with_offset(proofs, pending)
+    local triples, mismatches, usable, paired = match_with_offset(proofs, pending)
+    paired = triples or paired
     if not triples then
       for _, problem in ipairs(mismatches) do
         found[#found + 1] = problem
       end
       triples = usable
     end
-    for _, triple in ipairs(triples) do
-      local row = { triple.seg }
-      for _, member in ipairs(triple.merged) do
-        row[#row + 1] = member
-      end
-      row_of[triple.proof.lnum] = row
-    end
+    vim.list_extend(found, damage_by_hand(proofs, paired))
 
     -- hljod: corrections_from_proof, the existing file's own keys: one that names several
     -- segments is refused (its notes would land on each), and so is a merge by hand of a
@@ -2932,12 +3121,11 @@ function M.save_problems(lines, ctx)
         no_start = no_start or seg.start == nil
       end
       if count > 1 then
-        -- hljod only says "ange MM:SS.s"; that helps only when the decimal keys differ.
+        -- hljod only says "ange MM:SS.s"; that helps only when a key with decimals names each.
         local decimal_keys, distinct = {}, true
         for _, seg in ipairs(named_by_key) do
-          local decimal = seg.start ~= nil and decimal_key(seg) or nil
-          local named = decimal and #segments_named(machine, decimal) or 0
-          if named == 1 then
+          local decimal = seg.start ~= nil and segment_key(seg, machine) or nil
+          if decimal then
             decimal_keys[#decimal_keys + 1] = decimal
           else
             distinct = false
@@ -3000,8 +3188,8 @@ function M.save_problems(lines, ctx)
         -- Too much work to judge in time (see work_limit).
         judged_all = false
       elseif #result.missing > 0 then
-        for _, time in ipairs(result.missing) do
-          found[#found + 1] = { lnum = plan.proof.lnum, rule = "merged_segment_without_words", at = time }
+        for _, gone in ipairs(result.missing) do
+          found[#found + 1] = { lnum = plan.proof.lnum, rule = gone.rule, at = gone.at }
         end
       else
         rows[#rows + 1] = result.row
@@ -3146,30 +3334,6 @@ function M.save_problems(lines, ctx)
   end
 
   M.last_run.work = M.work_limit - work_left
-  -- Last, so that they stop none of the checks that run only when nothing else is found: to hljod
-  -- they are no problems.
-  -- Nor is it damage when the machine wrote it: an untouched file gives no warning. That holds for
-  -- the line whose own segment (or, in a row that merges several, any of its segments) begins with
-  -- that label, so the same label written by hand on another line is warned about. A line with no
-  -- row (the file does not match its transcript there) is judged against every segment of the
-  -- transcript: what cannot be placed is not warned about.
-  local function begins_with(segment, label)
-    return damaged_label(parser.strip(segment.text or "")) == label
-  end
-  local function machine_wrote(entry)
-    local row = row_of[entry.lnum]
-    for _, segment in ipairs(row or machine or {}) do
-      if begins_with(segment, entry.label) then
-        return true
-      end
-    end
-    return false
-  end
-  for _, entry in ipairs(damaged) do
-    if not (entry.timed and machine_wrote(entry)) then
-      found[#found + 1] = entry
-    end
-  end
   table.sort(found, function(a, b)
     if (a.lnum or 0) ~= (b.lnum or 0) then
       return (a.lnum or 0) < (b.lnum or 0)
@@ -3193,7 +3357,8 @@ function M.unchecked()
 end
 
 -- The rules that are about the time of their line.
-local ABOUT_TIMESTAMP = { unmatched_timestamp = true, leading_segment_missing = true, ambiguous_key = true }
+local ABOUT_TIMESTAMP =
+  { unmatched_timestamp = true, leading_segment_missing = true, ambiguous_key = true, segments_start_together = true }
 
 --- Where on its line a problem stands: the first byte (from 0) and the byte after the last, as
 --- vim.diagnostic counts. What is wrong where the rule knows it, otherwise the text of the line.
@@ -3223,7 +3388,7 @@ end
 local function ambiguous_key_text(problem)
   local named = "the segment at "
     .. tostring(problem.at)
-    .. " cannot be named in corrections.json (another segment starts within 0.1 s); "
+    .. " cannot be named in corrections.json (another segment starts at the same time); "
   if problem.kind == "merged" then
     return named .. "restore its timestamp line and leave its text as it was"
   elseif problem.kind == "insert" then
@@ -3244,13 +3409,12 @@ local function ambiguous_corrections_text(problem)
   if problem.distinct then
     return head .. "use one key per segment: " .. table.concat(problem.decimal_keys, ", ")
   end
-  return head .. "they start within 0.1 s, so no key can name them apart: remove the rule under that key"
+  return head .. "they start at the same time, so no key can name them apart: remove the rule under that key"
 end
 
 --- One-line wording for a save_problems entry (without its line number).
 function M.save_problem_text(problem)
   local rule = problem.rule
-  local whose = (problem.speaker or "") ~= "" and problem.speaker or "the speaker of this segment"
   local texts = {
     skipped_label = "a speaker label without text is left out of the revised subtitle; add the text or remove the label",
     corrections_unreadable = tostring(problem.file)
@@ -3263,9 +3427,9 @@ function M.save_problem_text(problem)
     notes_not_checked = "the notes in corrections.json were not checked against the text: the file is too much work",
     damaged_label = "'"
       .. tostring(problem.label)
-      .. "' looks like a damaged speaker label and is read as words of "
-      .. whose
-      .. ", like the rest of the line; write SPEAKER_nn: with the number, the colon and a space, or remove it",
+      .. "' looks like a damaged speaker label; write SPEAKER_nn: with the number, the colon and a space,"
+      .. " or remove it"
+      .. (problem.way_out and " (if it is text, write ': ' after the timestamp)" or ""),
     inline_timestamp = "a timestamp stands inside the line (two lines joined?); split the line before it, or remove the timestamp",
     inline_label = "a speaker label ("
       .. tostring(problem.label)
@@ -3289,6 +3453,10 @@ function M.save_problem_text(problem)
       .. tostring(problem.at)
       .. " lost its timestamp and none of its words is left under this line, so it cannot be told from a deleted"
       .. " line; restore the line, or keep the timestamp if the text should go or be rewritten completely",
+    segments_start_together = "another segment starts together with this one, at "
+      .. tostring(problem.at)
+      .. ", and there is only one line for the two, so it cannot be told which one is gone; restore the line,"
+      .. " and keep its timestamp if the text should go",
     ambiguous_key = ambiguous_key_text(problem),
     corrections_global_insert = "corrections.json has 'global' rules or 'insert' rules with times, which --proof cannot"
       .. " combine with a proofreading file; make those changes as edits in the proofreading file and remove them"
