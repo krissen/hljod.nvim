@@ -154,7 +154,7 @@ T["80x24: the text does not fit, the footer says so and where one is, and closin
 end
 
 T["a large window shows everything and the footer only says how to close"] = function()
-  size_editor(60, 140)
+  size_editor(90, 140)
   local win = hljod.help()
   eq(vim.api.nvim_win_get_height(win), #all_text(win))
   local drawn = screen(win)
@@ -185,7 +185,7 @@ T["the height is what the window makes of the text, in a narrow editor too"] = f
 end
 
 T["VimResized lays the window out again"] = function()
-  size_editor(60, 140)
+  size_editor(90, 140)
   local win = hljod.help()
   local tall = vim.api.nvim_win_get_height(win)
   eq(tall > 20, true)
@@ -194,7 +194,7 @@ T["VimResized lays the window out again"] = function()
   eq(vim.api.nvim_win_get_height(win), 20)
   eq(vim.api.nvim_win_get_width(win), 76)
   eq(help.footer(win):find("1-20/", 1, true) ~= nil, true, { fail_reason = help.footer(win) })
-  size_editor(60, 140)
+  size_editor(90, 140)
   vim.api.nvim_exec_autocmds("VimResized", {})
   eq(vim.api.nvim_win_get_height(win), tall)
   eq(help.footer(win), " q or Esc closes ")

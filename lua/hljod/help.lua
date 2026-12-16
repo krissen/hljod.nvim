@@ -5,6 +5,7 @@
 -- scrolling, and the footer says so and where in the text one is.
 local config = require("hljod.config")
 local keys = require("hljod.keys")
+local marks = require("hljod.marks")
 
 local M = {}
 
@@ -57,6 +58,19 @@ M.GROUPS = {
     },
   },
   {
+    title = "Marks",
+    actions = {},
+    notes = {
+      function()
+        local lines = marks.help_lines()
+        if #lines > 0 then
+          table.insert(lines, 1, "Around a word, with nvim-surround (yss, visual S, ds and cs work too):")
+        end
+        return lines
+      end,
+    },
+  },
+  {
     title = "Annotations",
     actions = {
       "annotate_bookmark",
@@ -94,8 +108,11 @@ local function text_of(action)
 end
 
 --- `text` broken at spaces into lines of at most `width` columns: the first starts after `first`,
---- the others after `hang`.
+--- the others after `hang`. A text that has room on one line is left as it is, columns and all.
 local function wrap(text, width, first, hang)
+  if vim.fn.strdisplaywidth(first .. text) <= width then
+    return { first .. text }
+  end
   local out = {}
   local line, prefix = nil, first
   for word in text:gmatch("%S+") do
