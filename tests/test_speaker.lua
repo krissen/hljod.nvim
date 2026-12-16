@@ -340,7 +340,7 @@ W["the keys and the commands exist"] = function()
   local bufnr = open_buffer(LINES)
   local effective = require("hljod.keys").effective()
   eq(effective.speaker_reply, "<localleader>o")
-  eq(effective.speaker_split, "<localleader>i")
+  eq(effective.speaker_split, "<localleader>I")
   for _, name in ipairs({ "HljodSpeakerReply", "HljodSpeakerSplit" }) do
     eq(vim.fn.exists(":" .. name), 2)
   end
@@ -352,7 +352,7 @@ W["the keys and the commands exist"] = function()
   eq(mapped["hljod: split the line here; the rest is the other speaker's"], true)
   -- Both are listed in the help.
   local help = table.concat(require("hljod.help").lines(), "\n")
-  eq(help:find("<localleader>o", 1, true) ~= nil and help:find("<localleader>i", 1, true) ~= nil, true)
+  eq(help:find("<localleader>o", 1, true) ~= nil and help:find("<localleader>I", 1, true) ~= nil, true)
   -- A command refuses like the key does.
   vim.bo[bufnr].modifiable = false
   vim.cmd("HljodSpeakerReply")

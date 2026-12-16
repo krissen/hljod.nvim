@@ -105,7 +105,7 @@ local JAG = LINES[1]:find("Jag", 1, true) - 1
 T["i: the word under the cursor and what follows go to the other speaker"] = function()
   local child = open_child(make_clip(LINES))
   put_cursor(child, 1, JAG + 1)
-  child.type_keys(",i")
+  child.type_keys(",I")
   wait_mode(child, "s")
   eq(lines_of(child), {
     "[00:00.00] SPEAKER_00: Hej och välkommen.",
@@ -124,7 +124,7 @@ T["i: inside a word and on a space give the same split"] = function()
   for _, col in ipairs({ JAG, JAG + 1, JAG + 2, JAG - 1 }) do
     local child = open_child(make_clip(LINES))
     put_cursor(child, 1, col)
-    child.type_keys(",i")
+    child.type_keys(",I")
     wait_mode(child, "s")
     eq(lines_of(child)[2], "SPEAKER_01: Jag heter Anna.", { fail_reason = "column " .. col })
     eq(lines_of(child)[1], "[00:00.00] SPEAKER_00: Hej och välkommen.")
@@ -141,7 +141,7 @@ T["i: one u restores the line and the buffer"] = function()
   for index, sequence in ipairs(sequences) do
     local child = open_child(make_clip(LINES))
     put_cursor(child, 1, JAG + 1)
-    child.type_keys(",i")
+    child.type_keys(",I")
     wait_mode(child, "s")
     for _, key in ipairs(sequence) do
       child.type_keys(key)
@@ -162,7 +162,7 @@ T["i: refused where there is nothing to split, with a notice and no change"] = f
   }
   -- The line is split before "Anna." with the cursor on its last word; that one is allowed.
   local child = open_child(make_clip(LINES))
-  child.type_keys("1G$", ",i")
+  child.type_keys("1G$", ",I")
   wait_mode(child, "s")
   eq(lines_of(child)[2], "SPEAKER_01: Anna.")
   finish(child)
@@ -174,7 +174,7 @@ T["i: refused where there is nothing to split, with a notice and no change"] = f
       else
         child.type_keys(case[1])
       end
-      child.type_keys(",i")
+      child.type_keys(",I")
       eq(child.fn.mode(), "n")
       eq(lines_of(child), LINES)
       local notes = child.lua_get("_G.notes")
@@ -192,14 +192,14 @@ T["i: a split of a line without a label, and of a continuation line"] = function
   }
   local child = open_child(make_clip(lines))
   put_cursor(child, 1, #lines[1] - 1)
-  child.type_keys(",i")
+  child.type_keys(",I")
   wait_mode(child, "s")
   eq(lines_of(child)[1], "[00:00.00] Hej och")
   eq(lines_of(child)[2]:find("välkommen.", 1, true) ~= nil, true)
   finish(child)
   child = open_child(make_clip(lines))
   put_cursor(child, 2, #"SPEAKER_01: Ja visst, ")
-  child.type_keys(",i")
+  child.type_keys(",I")
   wait_mode(child, "s")
   eq(lines_of(child)[2], "SPEAKER_01: Ja visst,")
   eq(lines_of(child)[3]:match("^SPEAKER_%d+: (.*)$"), "det går bra.")
@@ -290,7 +290,7 @@ T["annotations stay on the line of their segment"] = function()
   finish(child)
   eq(child.lua_get("_G.sign_lines()"), { 1, 3 })
   put_cursor(child, 1, JAG + 1)
-  child.type_keys(",i")
+  child.type_keys(",I")
   wait_mode(child, "s")
   finish(child)
   eq(child.lua_get("_G.sign_lines()"), { 1, 4 })
@@ -395,7 +395,7 @@ end
 T["save warnings: i at a sentence boundary gives none"] = function()
   local child = open_child(make_clip(SENTENCES, { machine = SENTENCES_MACHINE }))
   eq(problems_of(child), {})
-  child.type_keys("1G", "/Vad<CR>", ",i")
+  child.type_keys("1G", "/Vad<CR>", ",I")
   wait_mode(child, "s")
   finish(child)
   eq(lines_of(child), { "[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", SENTENCES[2] })
@@ -405,7 +405,7 @@ end
 -- krissen/hljod#25 accepts a speaker change anywhere between two words, and so does the save check.
 T["save warnings: i in the middle of a sentence gives none (krissen/hljod#25)"] = function()
   local child = open_child(make_clip(SENTENCES, { machine = SENTENCES_MACHINE }))
-  child.type_keys("1G", "/sa<CR>", ",i")
+  child.type_keys("1G", "/sa<CR>", ",I")
   wait_mode(child, "s")
   finish(child)
   eq(lines_of(child), { "[00:00.00] SPEAKER_00: Hej alla. Vad", "SPEAKER_01: sa du?", SENTENCES[2] })
@@ -492,7 +492,7 @@ T["luasnip chosen and installed: the same field, the same jump, the same undo"] 
   eq(child.lua_get("_G.notes"), {})
   -- And a split.
   put_cursor(child, 1, JAG + 1)
-  type_keys(child, ",i")
+  type_keys(child, ",I")
   wait_mode(child, "s")
   eq(lines_of(child)[2], "SPEAKER_01: Jag heter Anna.")
   child.lua('require("luasnip").jump(1)')

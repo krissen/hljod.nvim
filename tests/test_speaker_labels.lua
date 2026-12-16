@@ -103,7 +103,7 @@ for _, source in ipairs(SOURCES) do
           child.type_keys(",o")
         else
           put_cursor(child, 1, JAG)
-          child.type_keys(",i")
+          child.type_keys(",I")
         end
         wait_mode(child, "s")
         local label = source.suggested

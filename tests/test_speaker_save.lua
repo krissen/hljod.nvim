@@ -78,7 +78,7 @@ local function start(child, action)
     child.keys(",o")
   else
     put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej och välkommen. ")
-    child.keys(",i")
+    child.keys(",I")
   end
   wait_mode(child, "s")
   child.keys("1")

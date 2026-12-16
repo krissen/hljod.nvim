@@ -224,7 +224,7 @@ end
 T["F2: i leaves the moved text with the new speaker and the line below with the old one"] = function()
   local child = open_child(make_clip(UNLABELLED))
   put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej alla. ")
-  child.type_keys(",i")
+  child.type_keys(",I")
   wait_mode(child, "s")
   child.type_keys("<Tab>")
   finish(child)
@@ -380,7 +380,7 @@ for _, kind in ipairs(KINDS) do
             child.type_keys(",o")
           else
             put_cursor(child, 3, #kind.line(FIRST .. " "))
-            child.type_keys(",i")
+            child.type_keys(",I")
           end
           wait_mode(child, "s")
           if typed.keys then
@@ -482,7 +482,7 @@ for _, source in ipairs(GUESSED) do
           child.type_keys(",o")
         else
           put_cursor(child, 3, #"[00:10.00] Hej alla. ")
-          child.type_keys(",i")
+          child.type_keys(",I")
         end
         wait_mode(child, "s")
         child.type_keys("<Tab>")
@@ -587,7 +587,7 @@ for _, problem in ipairs(PROBLEMS) do
           child.type_keys(",o")
         else
           put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej alla. ")
-          child.type_keys(",i")
+          child.type_keys(",I")
         end
         wait_mode(child, "s")
         child.type_keys("<Tab>")
@@ -656,7 +656,7 @@ for _, existing in ipairs(EXISTING) do
           child.type_keys(",o")
         else
           put_cursor(child, cursor, #"[00:10.00] SPEAKER_00: Hej alla. ")
-          child.type_keys(",i")
+          child.type_keys(",I")
         end
         wait_mode(child, "s")
         -- The suggestion is SPEAKER_07 (the other speaker before the line); the digits typed over its

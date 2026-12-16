@@ -127,7 +127,7 @@ for _, engine in ipairs(ENGINES) do
   T["i, " .. engine .. ": the same for a split"] = function()
     local child = child_for(engine)
     put_cursor(child, 1, #"[00:00.00] SPEAKER_00: Hej och välkommen. ")
-    child.type_keys(",i")
+    child.type_keys(",I")
     wait_mode(child, "s")
     child.type_keys("Zed")
     child.jump()

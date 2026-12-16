@@ -210,7 +210,7 @@ local function luasnip_dir()
 end
 
 for _, engine in ipairs({ "builtin", "luasnip" }) do
-  for _, key in ipairs({ ",o", ",i" }) do
+  for _, key in ipairs({ ",o", ",I" }) do
     T["the speaker key " .. key .. " turns follow off (" .. engine .. " snippet)"] = function()
       local open = { config = { snippet_engine = engine } }
       if engine == "luasnip" then
