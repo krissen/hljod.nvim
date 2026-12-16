@@ -411,7 +411,11 @@ local function plan_sentence(key)
   end
   local spec = { back = key == "(", empty = true }
   if operator and not spec.back and col > 0 and col >= #view.lines[row] then
-    return { kind = "go", row = row, col = col, inclusive = false } -- see plan_word
+    -- see plan_word; a count of more than one fails in Vim, where the last sentence ends
+    if count > 1 then
+      return { kind = "cancel" }
+    end
+    return { kind = "go", row = row, col = col, inclusive = false }
   end
   local function list_of(lnum)
     local starts = {}
