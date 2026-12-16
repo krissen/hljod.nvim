@@ -1839,10 +1839,12 @@ local function row_problem(row, machine)
   return nil
 end
 
---- The row of a matched line: the machine segments it covers, the speaker runs of the file (cut
---- into the runs that have machine words and the replies after them, _align_runs) and the text.
---- Nil when the row is too much work to judge in time (see work_limit).
-local function prepare_row(proof, seg, merged)
+--- What a matched line needs before it is judged: the machine segments it covers, the speaker runs
+--- of the file (cut into the runs that have machine words and the replies after them, _align_runs),
+--- the text, and `size`, the units of the alignment table (the machine's words times the words of
+--- the file's row, one a cell). A row with one run and one segment needs no table: its size is 0.
+--- Counts nothing against the limit, so that every row can be sized before the first is judged.
+local function plan_row(proof, seg, merged)
   local speaker = proof.parts[1].speaker ~= "" and proof.parts[1].speaker or seg.speaker
   local group = { seg }
   for _, member in ipairs(merged) do
@@ -1855,14 +1857,31 @@ local function prepare_row(proof, seg, merged)
   for _, run in ipairs(all_runs) do
     row_words = row_words + #py_split(run.text)
   end
+  local size = (#all_runs > 1 or #group > 1) and base_words * row_words or 0
+  return {
+    proof = proof,
+    seg = seg,
+    group = group,
+    base = base,
+    all_runs = all_runs,
+    base_words = base_words,
+    size = size,
+  }
+end
+
+--- The row of a planned line (see plan_row), judged: the alignment of the file's words with the
+--- machine's, then, for merged segments, the word diff that says which of them keep none of their
+--- words. Returns the row and the time columns of the merged segments that keep none, or nil when
+--- the row is too much work to judge in time (see work_limit): nothing of it is kept then.
+--- The table is charged when the row starts.
+local function prepare_row(plan)
+  local proof, seg, group = plan.proof, plan.seg, plan.group
+  local base, all_runs, base_words = plan.base, plan.all_runs, plan.base_words
   local ranges, heard = {}, #all_runs
-  if (#all_runs > 1 or #group > 1) and base_words * row_words > work_left then
+  if plan.size > 0 and plan.size > work_left then
     return nil
   end
-  if #all_runs > 1 or #group > 1 then
-    -- The alignment table and the word diff of the row: a cell each.
-    work_left = work_left - base_words * row_words
-  end
+  work_left = work_left - plan.size
   if base_words > 0 then
     local ok, aligned = pcall(align_ranges, base, all_runs)
     if not ok then
@@ -1893,7 +1912,7 @@ local function prepare_row(proof, seg, merged)
       replies[#replies + 1] = run
     end
   end
-  return {
+  local row = {
     lnum = proof.lnum,
     seg = seg,
     group = group,
@@ -1907,6 +1926,14 @@ local function prepare_row(proof, seg, merged)
     noted = {},
     reply_notes = {},
   }
+  local ok, missing = pcall(deleted_members, row)
+  if not ok then
+    if missing == OVER_LIMIT then
+      return nil
+    end
+    error(missing, 0)
+  end
+  return row, missing
 end
 
 --- Problems the conversion `transcript2pandoc.py --proof` would refuse, for
@@ -2064,26 +2091,47 @@ function M.save_problems(lines, ctx)
       found[#found + 1] = { rule = "corrections_merge_without_start", keys = unseen }
     end
 
+    -- The rows are judged smallest first (by the units of their alignment table, ties in file
+    -- order), so that one very long row cannot spend the units that short rows need: a row
+    -- that is left out is then at least as large as each one that was judged. What follows is
+    -- told in file order, whatever the order of judgement was.
+    local plans = {}
     for _, triple in ipairs(triples) do
-      local proof, seg = triple.proof, triple.seg
       -- The segment of a line that could not be read is not judged either.
-      if not proof.broken then
-        local row = prepare_row(proof, seg, triple.merged)
-        M.last_run.rows = M.last_run.rows + 1
-        if not row then
-          M.last_run.skipped = M.last_run.skipped + 1
-          -- Too much work to judge in time (see work_limit).
-          judged_all = false
-        else
-          local missing = deleted_members(row)
-          if #missing > 0 then
-            for _, time in ipairs(missing) do
-              found[#found + 1] = { lnum = proof.lnum, rule = "merged_segment_without_words", at = time }
-            end
-          else
-            rows[#rows + 1] = row
-          end
+      if not triple.proof.broken then
+        plans[#plans + 1] = plan_row(triple.proof, triple.seg, triple.merged)
+      end
+    end
+    local order = {}
+    for index = 1, #plans do
+      order[index] = index
+    end
+    table.sort(order, function(x, y)
+      if plans[x].size ~= plans[y].size then
+        return plans[x].size < plans[y].size
+      end
+      return x < y
+    end)
+    local judged = {}
+    for _, index in ipairs(order) do
+      local row, missing = prepare_row(plans[index])
+      if row then
+        judged[index] = { row = row, missing = missing }
+      end
+    end
+    for index, plan in ipairs(plans) do
+      M.last_run.rows = M.last_run.rows + 1
+      local result = judged[index]
+      if not result then
+        M.last_run.skipped = M.last_run.skipped + 1
+        -- Too much work to judge in time (see work_limit).
+        judged_all = false
+      elseif #result.missing > 0 then
+        for _, time in ipairs(result.missing) do
+          found[#found + 1] = { lnum = plan.proof.lnum, rule = "merged_segment_without_words", at = time }
         end
+      else
+        rows[#rows + 1] = result.row
       end
     end
 

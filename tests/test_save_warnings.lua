@@ -4,6 +4,7 @@
 -- hljod's own conversion; the expectations here are what that script records for hljod.
 -- No mpv: the checks are pure.
 
+local bit = require("bit")
 local proof_rules = require("hljod.proof_rules")
 local subs = require("hljod.subs")
 local config = require("hljod.config")
@@ -1302,6 +1303,145 @@ T["saving warns without blocking, and an orphan line is warned about once"] = fu
   expect.equality(label, 1)
   expect.equality(vim.fn.filereadable(session.revised_srt), 1)
   vim.cmd("bwipeout! " .. bufnr)
+end
+
+-- The order of judgement (krissen/hljod.nvim#40). A row of many words must not use up the
+-- counted work that the short rows after it need.
+
+--- "[MM:SS.00] " for a time in whole seconds.
+local function stamp(seconds)
+  return string.format("[%02d:%02d.00] ", math.floor(seconds / 60), seconds % 60)
+end
+
+--- A file of rows after the issue's case 1: a row of `long` segments of ten words each with the
+--- labels kept (the first line stamped), a row of two segments, and a row of two whose second
+--- segment keeps none of its words. `at` is where the long row stands among the three: "first",
+--- "middle" or "last". Returns the machine data, the lines, the line of the third row and the
+--- time column of its second segment.
+local function long_row_file(long, at)
+  local segments = {}
+  local order =
+    { first = { "long", "pair", "gone" }, middle = { "pair", "long", "gone" }, last = { "pair", "gone", "long" } }
+  local lines, index, target = {}, 0, nil
+  local target_time
+  for _, kind in ipairs(order[at]) do
+    local count = kind == "long" and long or 2
+    local first_line = #lines + 1
+    for member = 1, count do
+      index = index + 1
+      local words = {}
+      for word = 1, 10 do
+        words[word] = "w" .. index .. "x" .. word
+      end
+      local text = table.concat(words, " ") .. "."
+      segments[index] = machine_seg(index * 5, text, index % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
+      local shown = text
+      if kind == "gone" and member == 2 then
+        shown = "helt annat ord"
+        target, target_time = first_line, string.format("%02d:%02d", math.floor(index * 5 / 60), index * 5 % 60)
+      end
+      lines[#lines + 1] = (member == 1 and stamp(index * 5) or "") .. segments[index].speaker .. ": " .. shown
+    end
+  end
+  return proof_rules.machine_segments({ segments = segments }), lines, target, target_time
+end
+
+for _, at in ipairs({ "first", "middle", "last" }) do
+  T["a long row " .. at .. " does not silence the short rows (hljod.nvim#40)"] = function()
+    local data, lines, target, target_time = long_row_file(500, at)
+    local problems = proof_rules.save_problems(lines, { segments = data })
+    expect.equality(#problems, 1)
+    expect.equality(problems[1].rule, "merged_segment_without_words")
+    expect.equality(problems[1].lnum, target)
+    expect.equality(problems[1].at, target_time)
+    -- Only the long row is left out.
+    expect.equality(proof_rules.last_run.rows, 3)
+    expect.equality(proof_rules.last_run.skipped, 1)
+  end
+end
+
+T["the rows left out and the problems are the same on every run"] = function()
+  local data, lines = long_row_file(500, "middle")
+  local first = proof_rules.save_problems(lines, { segments = data })
+  local run = vim.deepcopy(proof_rules.last_run)
+  local again = proof_rules.save_problems(lines, { segments = data })
+  expect.equality(again, first)
+  expect.equality(proof_rules.last_run, run)
+  expect.equality(run.skipped, 1)
+end
+
+--- A deterministic pseudo-random number from 1 to `limit` (xorshift32, so that the same files
+--- are made on every run and every machine).
+local function lcg(seed)
+  local state = seed
+  return function(limit)
+    state = bit.bxor(state, bit.lshift(state, 13))
+    state = bit.bxor(state, bit.rshift(state, 17))
+    state = bit.bxor(state, bit.lshift(state, 5))
+    return bit.band(state, 0x7fffffff) % limit + 1
+  end
+end
+
+T["when no row is left out the result is the one a limit with room for everything gives"] = function()
+  local saved = proof_rules.work_limit
+  local function pair(lines, data)
+    proof_rules.work_limit = saved
+    local limited = proof_rules.save_problems(lines, { segments = data })
+    local skipped = proof_rules.last_run.skipped
+    local work = proof_rules.last_run.work
+    proof_rules.work_limit = 1e12
+    local reference = proof_rules.save_problems(lines, { segments = data })
+    proof_rules.work_limit = saved
+    return limited, reference, skipped, work
+  end
+  local compared, with_problems, with_work = 0, 0, 0
+  local function check(lines, data)
+    local limited, reference, skipped, work = pair(lines, data)
+    expect.equality(skipped, 0)
+    expect.equality(limited, reference)
+    compared = compared + 1
+    if #limited > 0 then
+      with_problems = with_problems + 1
+    end
+    if work > 0 then
+      with_work = with_work + 1
+    end
+  end
+  -- The fixture with a timestamp removed, a line deleted or text rewritten, line by line.
+  for number = 1, #base do
+    local text = base[number]:gsub("^%[[^%]]*%] ", "")
+    check(edit(base, number, text), machine)
+    check(edit(base, number, { text, "SPEAKER_01: Mm." }), machine)
+    check(edit(base, number, "Helt annat."), machine)
+  end
+  -- Small random files: merged segments, second speakers, missed replies, rewritten words.
+  local draw = lcg(7)
+  local pool = { "ja", "nej", "och", "men", "jo", "alltså", "kanske", "visst", "okej" }
+  for _ = 1, 40 do
+    local segments, lines = {}, {}
+    for index = 1, 12 do
+      local words = {}
+      for word = 1, 1 + draw(5) do
+        words[word] = pool[draw(#pool)]
+      end
+      segments[index] = machine_seg(index * 5, table.concat(words, " "), "SPEAKER_0" .. draw(2) - 1)
+      local shown = draw(6) == 1 and "helt annat" or table.concat(words, " ")
+      local label = draw(3) == 1 and "SPEAKER_0" .. draw(2) - 1 or segments[index].speaker
+      local stamped = draw(3) ~= 1
+      lines[#lines + 1] = (stamped and stamp(index * 5) or "") .. label .. ": " .. shown
+      if draw(8) == 1 then
+        lines[#lines + 1] = "SPEAKER_0" .. draw(2) - 1 .. ": Mm."
+      end
+    end
+    if not lines[1]:find("^%[") then
+      lines[1] = stamp(5) .. lines[1]
+    end
+    check(lines, proof_rules.machine_segments({ segments = segments }))
+  end
+  -- The comparison must have seen what it is about: problems, and rows that needed a table.
+  expect.equality(with_problems > 10, true)
+  expect.equality(with_work > 20, true)
+  expect.equality(compared, 3 * #base + 40)
 end
 
 return T
