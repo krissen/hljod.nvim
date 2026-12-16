@@ -305,7 +305,10 @@ local function plan_word(key)
   if operator and vim.v.operator == "c" and (key == "w" or key == "W") then
     -- :help cw: on a word, change up to its end, not the blanks after it.
     local line = view.lines[row]
-    if line:sub(col + 1, col + 1) ~= "" and vim.fn.charclass(line:sub(char_start(line, col) + 1, col + 1)) ~= 0 then
+    -- Vim asks whether the character is a space or a tab (a no-break space is not), and a
+    -- byte of a multibyte character is never one
+    local byte = line:sub(col + 1, col + 1)
+    if byte ~= "" and byte ~= " " and byte ~= "\t" then
       kind, inclusive, here = "ends", true, true
       spec = vim.tbl_extend("force", spec, { kind = "ends", empty = false })
     end

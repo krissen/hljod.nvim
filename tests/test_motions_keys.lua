@@ -177,6 +177,27 @@ T["operators: in the label Vim's own keys take what they take"] = function()
   eq(lines_now()[1], "[00:01.00] : Ja, den första var jag med på. Ja, precis. Det tyckte jag var kul.")
 end
 
+T["operators: cw asks about the whole character under the cursor (a ring, a quote, a no-break space)"] = function()
+  local text = "åter ”hej” a\194\160b ö"
+  local prefix = "[00:01.00] SPEAKER_00: "
+  local failures = {}
+  local col = 0
+  while col < #text do
+    for _, keys in ipairs({ "cwX<Esc>", "cWX<Esc>", "dw", "cw<Esc>" }) do
+      open({ text }, false)
+      type_at(1, col, keys)
+      local native = lines_now()[1]
+      open({ prefix .. text }, true)
+      type_at(1, #prefix + col, keys)
+      if lines_now()[1] ~= prefix .. native then
+        failures[#failures + 1] = keys .. " at " .. col
+      end
+    end
+    col = col + #vim.fn.strpart(text, col, 1, true)
+  end
+  eq(failures, {})
+end
+
 T["operators: dVw takes the line, d<C-v>w a block, as in Vim"] = function()
   open(LINES)
   type_at(2, at(2, "sen"), "dVw")
