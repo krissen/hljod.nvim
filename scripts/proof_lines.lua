@@ -4,10 +4,8 @@
 --   nvim --headless --noplugin -u NONE -l scripts/proof_lines.lua <manifest.json>
 -- The manifest is a JSON list of { name, json } with file paths; the output is a JSON
 -- object name -> list of lines (parser.json_to_proof_lines).
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(here, ":p:h:h")
-package.path = root .. "/lua/?.lua;" .. package.path
-local parser = require("hljod.parser")
+local harness = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/harness.lua")
+local parser = harness.load("parser")
 
 local manifest_path = arg[1]
 if not manifest_path then
