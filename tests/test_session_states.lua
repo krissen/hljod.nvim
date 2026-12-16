@@ -363,6 +363,34 @@ T["connecting: actions queue in order and succeed on connect"] = function()
   MiniTest.expect.equality(session.loop_b - session.loop_a, 30)
 end
 
+T["connected: a rewound resume calls back once;"] = function()
+  MiniTest.expect.equality(hljod.start(bufnr), true)
+  wait_until(function()
+    session = hljod.get_session(bufnr)
+    return session ~= nil and session.state == "connected" and session.last_time_pos ~= nil
+  end)
+  helpers.wait_ready(player, session)
+  helpers.seek_confirmed(player, session, 20, "seek to 20")
+  player.set_pause(session, false)
+  wait_until(function()
+    return session.paused == false and session.last_time_pos >= 21
+  end, "playing")
+  player.set_pause(session, true)
+  wait_until(function()
+    return session.paused == true and session.pause_note ~= nil
+  end, "pause noted")
+  local calls = {}
+  player.toggle_pause(session, function(err)
+    calls[#calls + 1] = err == nil and "ok" or err
+  end)
+  wait_until(function()
+    return #calls > 0
+  end, "resume called back")
+  vim.wait(300)
+  MiniTest.expect.equality(calls, { "ok" })
+  MiniTest.expect.equality(session.paused, false)
+end
+
 T["connecting then stop: queued actions fail via callback, no process left"] = function()
   set_path_mode("delay")
   MiniTest.expect.equality(hljod.start(bufnr), true)

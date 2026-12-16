@@ -68,6 +68,11 @@ M.GROUPS = {
         end
         return lines
       end,
+      function()
+        if config.current.marks_display then
+          return "Marks show as you type them. One that does not show is not closed, or not a mark."
+        end
+      end,
     },
   },
   {

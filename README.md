@@ -105,6 +105,14 @@ Malformed timestamps, lines before the first timestamp and empty speaker labels 
 
 The checks that need the machine transcript use `<clip>_raw.json` or `<clip>.json` next to the file, the one `--proof` reads. Without it only the rules that the file decides on its own run (a timestamp, a speaker label or `**` inside a line); a speaker change is not judged, since the line may be a new reply. The `corrections.json` is read when exactly one of `<clip>_corrections.json` and `corrections.json` sits next to the clip; a missing file skips the rules that need it, and an unreadable one gives a message once and a warning on the first line until it can be read. An edit that `--proof` cannot pin down because the same words recur in one speaker's part of a segment is not checked; `docs/design.md` lists them. `scripts/crosscheck-proof.py` runs the same files through hljod's own conversion (krissen/hljod@50379e9 or later) and compares the verdicts.
 
+### Marks in the text
+
+The transcription marks are shown as you type them: emphasis is underlined, and the asterisks round it, the arrows of a raised or lowered voice, sounds, comments, pauses, the `=` of a speaker who goes straight on, inaudible passages and the brackets round an uncertain hearing are toned down, so that what was said stands out from what you wrote about it. The reading is that of the save check, so what is not shown is not a mark: an asterisk or a bracket that is not closed shows nothing, and neither does `**so**`. A mark that runs over two lines of one reply is shown on both. Only the text of a line is looked at, never the timestamp or the label, and nothing is hidden or changed.
+
+The colours are the highlight groups `HljodEmphasis` (underlined) and `HljodNote` (linked to `Comment`); a colour scheme or your own `:highlight` goes before them. The marks lie under the other highlights, so the line that is heard, the problems of the save check and the compare overlay are seen as before. `marks_display = false` turns them off.
+
+In mpv's window (`window = true`) the revised subtitles have the marks as you typed them. mpv would take `<laughs>` and `{...}` for markup and leave them out, so in `<clip>_proof.srt`, which is written for mpv, such a sign is followed by a character that cannot be seen. The proofreading file is not touched. The machine's own transcript, the other subtitle, is loaded as it is.
+
 ## Coverage
 
 While you listen, hljod.nvim logs which parts of the recording were played, so that a long transcript can show how much of it has actually been heard. The log is a sidecar file next to the proofreading file, `<clip>_coverage.jsonl` (JSON Lines, one object per played span, appended and never rewritten):
@@ -118,6 +126,8 @@ While you listen, hljod.nvim logs which parts of the recording were played, so t
 A segment (a timestamped line up to the next one) counts as listened when played spans at or below `coverage_max_speed` (default `1.5`, that is 150 %; `false` counts every speed) cover it completely, with 0.05 s of slack at each edge; otherwise it is unreviewed. Faster spans are still written with their speed, so the threshold can be changed later without losing data. How fast a passage may be played and still count as checked against the recording is a question of method, not of the tool: set the limit your method calls for, or none. The winbar shows the share of the spoken time that has been listened to, for example `listened 42 %`; the total is the sum of the segment durations. The coverage report in hljod (`transcript2pandoc`) counts the same way, except that it ends the last segment at its own end time rather than at the recording's duration, so the two shares can differ slightly on the last line.
 
 To find what is left, `<localleader>n` and `<localleader>N` (or `:HljodNextUnreviewed` and `:HljodPrevUnreviewed`, which take an optional count argument, and `<localleader>n` a count prefix, as `n` and `N` do in Vim) move the cursor to the timestamp line of the next or previous unreviewed segment, counted from the segment the cursor is in (continuation lines belong to their segment). Past the last (first) one the search continues from the top (bottom) with a notice, as Vim's search does; when every segment is listened to, the cursor stays and a notice says so. Only the cursor moves: playback is not touched. The status is the one behind the winbar share, so the jump and the percentage agree; the span being played counts once it is closed, as it does for the share. In a buffer that is not attached to a recording there is no coverage: a notice, no movement.
+
+The seconds heard again after a resume rewind count like any other playback: they are logged as a span of their own, and the jump back is not logged as listened time.
 
 Coverage is measured from playback only. An unchanged line is not a reviewed line (a correct line needs no edit), and an edited line is not necessarily heard, so the text of the proofreading file plays no part in it.
 
@@ -179,7 +189,7 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 
 | Action | Keys |
 |---|---|
-| Play/pause | `<localleader><Space>` |
+| Play/pause (a resume after a pause starts a little earlier, see `resume_rewind_seconds`) | `<localleader><Space>` |
 | Play from cursor line (visual: play the selected lines once) | `<localleader><CR>` |
 | Seek back / forward (exact; default 3 s each, see `seek_back_seconds`, `seek_forward_seconds`) | `<localleader>h` / `<localleader>l` |
 | Speed presets (default 70 / 100 / 140 %, see `speed_presets`) | `<localleader>7` / `<localleader>0` / `<localleader>8` |
@@ -235,6 +245,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `follow_cursor` | `false` | move the cursor with the audio (toggle also at runtime); entering insert or replace mode turns it off, and the follow key turns it on again; the cursor is not moved in visual, operator-pending or command-line mode either, and goes to the heard line when that mode is left |
 | `srt_last_seconds` | `10` | fallback end for the last segment before duration is known |
 | `seek_back_seconds` / `seek_forward_seconds` | `3` / `3` | length of the exact seek keys, backwards and forwards separately |
+| `resume_rewind_seconds` | `5` | playback resumed with the play/pause key starts this many seconds before the place of the pause, so the thread is not lost; a fraction is allowed and `0` turns it off. The waveform and the heard line stay where you stopped until you resume. Every resume goes back the full length, also past the place where you started listening, so short pauses one after the other walk the position back by one length each time. The limits are the start of the file, the start of the loop span in loop mode and, after a visual play from line, the start of the played lines. There is no rewind when the position was moved while paused (a seek key, play from line, a loop switched on or shifted, a seek in mpv's own window; turning the loop off moves nothing), at the end of the file, or at the first start. A plain `set_pause(session, false)` from a mapping of your own does not rewind |
 | `speed_presets` | `{ 70, 100, 140 }` | percent set by the three preset keys (`speed_70`, `speed_100`, `speed_140`) |
 | `speed_step_percent` | `3` | additive percentage points of the speed step keys |
 | `coverage_max_speed` | `1.5` | playback at or below this speed counts as listened, `false` for no limit (see [Coverage](#coverage)); faster spans are logged but not counted |
@@ -245,6 +256,7 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `diff_overlay` | `true` | allow the mini.diff compare overlay; `false` disables it entirely (needs mini.diff set up) |
 | `notify` | `true` | short action notifications (speed, loop, seek, follow, compare); `false` or a per-action table with those keys (`{ speed = true, loop = false, seek = true, follow = true, compare = true }`) to disable selectively |
 | `save_warnings` | `"diagnostics"` | how the save check tells what it found: `"diagnostics"` (and one short message), `"messages"` (one per problem) or `"both"` |
+| `marks_display` | `true` | show the transcription marks in the text (see [Marks in the text](#marks-in-the-text)); `false` for off |
 | `subs_original` | `true` | load the machine srt as mpv's secondary track |
 | `keys_prefix` | `"<localleader>"` | common key prefix for every action |
 | `keys` | `{}` | per-action complete-lhs overrides (or `false` to disable) |
@@ -281,7 +293,7 @@ Ideas borrowed (no code copied; subed, tsv_edl.vim and transcribe.nvim are GPL a
 
 ## Limitations
 
-Exact seeking is verified for CBR mp3. Typing does not pause playback automatically, and resuming does not rewind. The machine original is visible in the editor with the compare key (mini.diff overlay); with `window = true` mpv also shows it as a secondary subtitle during continuous listening. The waveform in Neovim is the top band; mpv's own window shows the full showwaves display when `window = true`. Waveform peaks are computed once per attach (about 0.7 s per 10 minutes of audio, async).
+Exact seeking is verified for CBR mp3. Typing does not pause playback automatically, and a resume with the play/pause key starts `resume_rewind_seconds` earlier. The machine original is visible in the editor with the compare key (mini.diff overlay); with `window = true` mpv also shows it as a secondary subtitle during continuous listening. The waveform in Neovim is the top band; mpv's own window shows the full showwaves display when `window = true`. Waveform peaks are computed once per attach (about 0.7 s per 10 minutes of audio, async).
 
 ## License
 
