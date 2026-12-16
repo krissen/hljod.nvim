@@ -184,6 +184,25 @@ T["the height is what the window makes of the text, in a narrow editor too"] = f
   end
 end
 
+T["the footer has room in the border, and always says how to close"] = function()
+  for _, lines in ipairs({ 24, 90 }) do
+    for columns = 12, 80 do
+      size_editor(lines, columns)
+      local win = hljod.help()
+      local footer = help.footer(win)
+      local reason = { fail_reason = columns .. " columns, " .. lines .. " lines: " .. footer }
+      eq(vim.fn.strdisplaywidth(footer) <= vim.api.nvim_win_get_width(win), true, reason)
+      eq(footer:find("q close", 1, true) ~= nil or footer:find("Esc closes", 1, true) ~= nil, true, reason)
+      local drawn = screen(win)
+      eq(drawn[#drawn]:find("close", 1, true) ~= nil, true, reason)
+      if vim.api.nvim_win_text_height(win, {}).all > vim.api.nvim_win_get_height(win) and columns >= 24 then
+        eq(footer:find("j/k scroll", 1, true) ~= nil or footer:find("C-u scroll", 1, true) ~= nil, true, reason)
+      end
+      vim.api.nvim_win_close(win, true)
+    end
+  end
+end
+
 T["VimResized lays the window out again"] = function()
   size_editor(90, 140)
   local win = hljod.help()

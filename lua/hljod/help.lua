@@ -204,6 +204,18 @@ local function float_width()
   return math.max(1, math.min(MAX_WIDTH, math.max(MIN_WIDTH, room), vim.o.columns - 2))
 end
 
+--- The first of `texts` that has room in the border of the window; Neovim cuts a longer one off at
+--- the end, where it says how to close. The last one is the shortest.
+local function fitting(win, texts)
+  local width = vim.api.nvim_win_get_width(win)
+  for _, text in ipairs(texts) do
+    if vim.fn.strdisplaywidth(text) <= width then
+      return text
+    end
+  end
+  return texts[#texts]
+end
+
 --- The footer: how to scroll and close, and where in the text one is when not all of it fits.
 local function footer_text(win)
   local info = vim.fn.getwininfo(win)[1]
@@ -211,9 +223,16 @@ local function footer_text(win)
   local height = vim.api.nvim_win_get_height(win)
   local all = vim.api.nvim_win_text_height(win, {}).all
   if info and all > height then
-    return string.format(" %d-%d/%d  j/k C-d/C-u scroll  q close ", info.topline, math.min(info.botline, total), total)
+    local place = string.format(" %d-%d/%d  ", info.topline, math.min(info.botline, total), total)
+    return fitting(win, {
+      place .. "j/k C-d/C-u scroll  q close ",
+      place .. "j/k scroll  q close ",
+      " j/k scroll  q close ",
+      " j/k  q close ",
+      " q close ",
+    })
   end
-  return " q or Esc closes "
+  return fitting(win, { " q or Esc closes ", " q closes " })
 end
 
 local function refresh_footer(win)

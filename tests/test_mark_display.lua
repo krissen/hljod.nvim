@@ -380,7 +380,7 @@ T["the help window has a line on the marks, unless they are turned off"] = funct
   local help, config = require("hljod.help"), require("hljod.config")
   local before = config.current
   local function says()
-    return table.concat(help.lines(), "\n"):find("HljodEmphasis", 1, true) ~= nil
+    return table.concat(help.lines(), "\n"):find("Marks show as you type", 1, true) ~= nil
   end
   config.current = vim.tbl_extend("force", config.defaults, {})
   local on = says()
