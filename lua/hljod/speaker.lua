@@ -349,8 +349,8 @@ local function editing_mode()
 end
 
 --- True from the moment a speaker line is put in until insert mode is left. The handler that
---- turns cursor following off when typing starts (player.lua) reads it: a speaker line in
---- progress is typing that has already begun.
+--- turns cursor following off when typing starts (player.lua) reads it: the keys pass through
+--- normal mode on the way to the field, and that is not the end of the typing.
 function M.active(bufnr)
   return armed[bufnr] ~= nil
 end
