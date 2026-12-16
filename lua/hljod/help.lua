@@ -55,6 +55,8 @@ function M.lines()
   lines[#lines + 1] = "A SPEAKER_xx: line inside a segment marks a speaker change; a plain line continues the segment."
   lines[#lines + 1] =
     "New reply, interjection and split put SPEAKER_nn: in as a snippet: type a number to change the speaker, Tab jumps to the text (for an interjection: the reply, then the moved text); not in a macro."
+  lines[#lines + 1] =
+    "w b e ge W B E gE, ) ( and is as skip the timestamp and the label: a count walks from text to text over the line ends, an operator stops at the end of the text of its line (db, d( at the first character take nothing)."
   lines[#lines + 1] = "In visual mode, play from line plays the selected lines' segments once and loop loops them."
   lines[#lines + 1] =
     "Bookmark, tag and comment take the cursor line's segment, the loop span or the selected lines (visual mode)."
