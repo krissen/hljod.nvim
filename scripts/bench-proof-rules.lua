@@ -246,6 +246,10 @@ local names = {
   "marks, one speaker, 300",
   "marks, one speaker, all",
   "marks, a sound per segment",
+  "pauses, rows of 2",
+  "pauses, rows of 50",
+  "pauses, one speaker, 300",
+  "pauses, one speaker, all",
 }
 
 -- The segments of the long row that the scenarios above put among rows of two.
@@ -267,6 +271,18 @@ local MARKS = {
   "%s ( )",
   "%s [a b c]",
 }
+
+--- `text` as hljod's --write-proof gives it with a pause at every third word: dots in the place of
+--- its comma or full stop, from one to four of them after the first in turn.
+local function with_pauses(text, from)
+  local number = 0
+  return (
+    text:gsub("%S+", function(word)
+      number = number + 1
+      return number % 3 == 0 and word:gsub("[.,]+$", "") .. ("."):rep(2 + (number + from) % 4) or word
+    end)
+  )
+end
 
 --- `text` with a mark on every `step`th word, the marks in turn from number `from`.
 local function with_marks(text, step, from)
@@ -414,6 +430,14 @@ local function build(draw, machine_marks)
     scenarios["marks, one speaker, 300"][i] =
       marked_line(i == 1 or i > ONE_SPEAKER_ROW, i <= ONE_SPEAKER_ROW and segs[1].speaker)
     scenarios["marks, one speaker, all"][i] = marked_line(i == 1, segs[1].speaker)
+    local function paused_line(stamped, label)
+      return (stamped and stamp or "") .. (label or segs[i].speaker) .. ": " .. with_pauses(segs[i].text, i)
+    end
+    scenarios["pauses, rows of 2"][i] = paused_line(i % 2 == 1)
+    scenarios["pauses, rows of 50"][i] = paused_line(i % 50 == 1)
+    scenarios["pauses, one speaker, 300"][i] =
+      paused_line(i == 1 or i > ONE_SPEAKER_ROW, i <= ONE_SPEAKER_ROW and segs[1].speaker)
+    scenarios["pauses, one speaker, all"][i] = paused_line(i == 1, segs[1].speaker)
     local sounds = scenarios["marks, a sound per segment"]
     sounds[#sounds + 1] = line(i, i == 1 or i > SOUND_ROW)
     if i <= SOUND_ROW then
@@ -440,7 +464,7 @@ for _, vocabulary in ipairs(VOCABULARIES) do
     math.randomseed(3)
     local marked_machine, marked_scenarios = build(vocabulary.make(), true)
     for _, name in ipairs(names) do
-      if name:find("^marks") then
+      if name:find("^marks") or name:find("^pauses") then
         machine, scenarios = marked_machine, marked_scenarios
       end
       local lines = scenarios[name]
