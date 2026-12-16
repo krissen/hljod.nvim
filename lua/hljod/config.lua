@@ -41,6 +41,7 @@ M.defaults = {
   keys = {},
   keys_modes = { "n" },
   snippet_engine = "builtin",
+  motions = { words = true, sentences = true },
 }
 
 M.current = vim.deepcopy(M.defaults)
@@ -151,6 +152,14 @@ local function validate(config)
   end
   if type(config.keys_modes) ~= "table" then
     fail("keys_modes must be a table")
+  end
+  if type(config.motions) ~= "table" then
+    fail("motions must be a table: { words = true, sentences = true }")
+  end
+  for key, value in pairs(config.motions) do
+    if (key ~= "words" and key ~= "sentences") or type(value) ~= "boolean" then
+      fail("motions has only words and sentences, each true or false")
+    end
   end
   if config.snippet_engine ~= "builtin" and config.snippet_engine ~= "luasnip" then
     fail('snippet_engine must be "builtin" or "luasnip"')
