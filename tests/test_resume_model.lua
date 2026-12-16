@@ -208,7 +208,9 @@ local function run_sequence(seed)
       )
     end
     checked = checked + 1
-    m.paused, m.note, m.moved, m.start = false, false, false, target
+    -- After a pair of presses too quick to tell, where the listening began
+    -- stays unknown until something sets it.
+    m.paused, m.note, m.moved, m.start = false, false, false, m.start == "unknown" and "unknown" or target
   end
 
   local function pause()
