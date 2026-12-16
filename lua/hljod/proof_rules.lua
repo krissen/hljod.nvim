@@ -617,11 +617,12 @@ local function parse_proof(lines, known, strict)
   local damaged = {}
   local stamped = {} -- the labels of the timestamped lines, which the reader takes for speakers
 
-  local function look_for_damage(lnum, text, speaker)
+  local function look_for_damage(lnum, text, speaker, timed)
     local label = damaged_label(text)
     if label then
       local name = parser.split_label(text) or parser.empty_label(text)
-      damaged[#damaged + 1] = { lnum = lnum, rule = "damaged_label", label = label, speaker = speaker, name = name }
+      damaged[#damaged + 1] =
+        { lnum = lnum, rule = "damaged_label", label = label, speaker = speaker, name = name, timed = timed }
     end
   end
 
@@ -681,7 +682,7 @@ local function parse_proof(lines, known, strict)
           }
           -- (An explicit empty label, "[mm:ss.cc] : ...", says that what follows is text.)
           if label ~= "" then
-            look_for_damage(lnum, text, speaker)
+            look_for_damage(lnum, text, speaker, true)
           end
         end
       else
@@ -2780,7 +2781,19 @@ function M.save_problems(lines, ctx)
   M.last_run.work = M.work_limit - work_left
   -- Last, so that they stop none of the checks that run only when nothing else is found: to hljod
   -- they are no problems.
-  vim.list_extend(found, damaged)
+  -- Nor is it damage when the machine wrote it: an untouched file gives no warning.
+  local heard = {}
+  for _, segment in ipairs(machine or {}) do
+    local label = damaged_label(parser.strip(segment.text or ""))
+    if label then
+      heard[label] = true
+    end
+  end
+  for _, entry in ipairs(damaged) do
+    if not (entry.timed and heard[entry.label]) then
+      found[#found + 1] = entry
+    end
+  end
   table.sort(found, function(a, b)
     if (a.lnum or 0) ~= (b.lnum or 0) then
       return (a.lnum or 0) < (b.lnum or 0)

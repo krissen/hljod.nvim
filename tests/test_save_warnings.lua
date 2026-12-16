@@ -2272,6 +2272,13 @@ T["what may be speech, a comment or a name is no damaged label"] = function()
   expect.equality(found({ BRA_FIRST, lines[2], "[00:05.00] Person_1: Ja." }, {}), {})
 end
 
+T["a damaged label that the machine wrote is not warned about where it stands untouched"] = function()
+  local said = { segments = { machine_seg(0, "SPEAKER_01: ja"), machine_seg(5, "Ja.") } }
+  local line = "[00:00.00] SPEAKER_00: SPEAKER_01: ja"
+  expect.equality(all_problems({ line, BRA_LAST }, said), {})
+  expect.equality(all_problems({ line, "SPEAKER_01:Nej", BRA_LAST }, said), { "damaged_label@2" })
+end
+
 T["a damaged label stops none of the other checks"] = function()
   expect.equality(
     all_problems({ BRA_FIRST, "SPEAKER_: Mm." }, BRA),
