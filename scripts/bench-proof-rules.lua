@@ -1,11 +1,15 @@
 -- Times the save warnings (proof_rules.save_problems) on long synthetic files, so
 -- a slow rule shows up before it makes saving feel slow.
--- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-proof-rules.lua [segments=3000] [max_seconds] [vocabulary] [work_limit]
+-- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-proof-rules.lua [segments=3000] [max_seconds] [vocabulary] [work_limit] [repeats=1] [replies=1000]
 -- Prints one line per vocabulary and scenario: lines, CPU seconds, problems, the rows of the file
 -- (those with more than one line or merged segment are judged, or left out when the save's
 -- limit of counted work is spent) and the counted work in millions of units. With max_seconds
 -- the exit status is 1 when any scenario is slower. `vocabulary` is one of bench, prose,
--- distinct (default: all three).
+-- distinct, yesno, ten (default: all five). With `repeats` every scenario runs that many times
+-- and the lowest time is printed (the counted work does not change), so that other work on the
+-- machine does not show as a slow scenario. The work is the units the save counted; a scenario
+-- that is meant to run the word diff or the placing of a note must show work above 0 and
+-- nothing left out, or it measures nothing.
 --
 -- Vocabularies (the cost of a save follows the number of DISTINCT word pairs, so the words
 -- matter as much as the number of them):
@@ -16,6 +20,8 @@
 --             or twice, as speech does. Written for this bench, no real transcript.
 --   distinct  8000 words of seven random letters, drawn evenly: the worst case, a stress bound
 --             and not speech.
+--   yesno     the two words ja and nej, and ten  the ten words w1..w10: the word diff of a long
+--             row is the more work the more often a word occurs (hljod.nvim#40).
 --
 -- Scenarios: a clean file, every other line relabelled (every segment needs a key), every
 -- timestamp but the first removed (every segment merged), times that match no segment, a new
@@ -24,7 +30,15 @@
 -- runs: the alignment of the speaker runs with the machine's words is over its limit and the
 -- row is not judged). The last four keep a timestamp on every 2nd, 50th, 190th and 400th
 -- segment, with the labels kept: rows of two segments (the usual shape of a few removed
--- timestamps), many short rows, rows just under the limit and rows over it.
+-- timestamps), many short rows, rows just under the limit and rows over it. Then one row of 500
+-- segments with the labels kept among rows of two, first, in the middle and last (the long row
+-- must not silence the short ones: only the long row may be left out); one row of 200 segments
+-- with the labels kept and a tenth of the words changed (an alignment table and the word diff,
+-- which costs the more the fewer different words there are; under the limit with every
+-- vocabulary); one row of 300 segments of one speaker with the same changes (no table, only
+-- the diff; 3000 segments of one speaker is a row too); and a row of 40 segments of one speaker
+-- with a fiftieth of the words changed and a note on a part in corrections.json (the diffs that
+-- place the note).
 local here = debug.getinfo(1, "S").source:sub(2)
 package.path = vim.fn.fnamemodify(here, ":p:h:h") .. "/lua/?.lua;" .. package.path
 local rules = require("hljod.proof_rules")
@@ -33,6 +47,8 @@ local count = tonumber(arg[1]) or 3000
 local limit = tonumber(arg[2])
 local only = arg[3] ~= "" and arg[3] or nil
 rules.work_limit = tonumber(arg[4]) or rules.work_limit
+local repeats = tonumber(arg[5]) or 1
+local REPLIES = tonumber(arg[6]) or 1000
 
 local function bench_words()
   local vocab = {}
@@ -180,10 +196,28 @@ local function prose_words()
   end
 end
 
+local function few_words(list)
+  return function()
+    return list[math.random(#list)]
+  end
+end
+
 local VOCABULARIES = {
   { name = "bench", make = bench_words },
   { name = "prose", make = prose_words },
   { name = "distinct", make = distinct_words },
+  {
+    name = "yesno",
+    make = function()
+      return few_words({ "ja", "nej" })
+    end,
+  },
+  {
+    name = "ten",
+    make = function()
+      return few_words({ "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10" })
+    end,
+  },
 }
 
 local names = {
@@ -197,7 +231,20 @@ local names = {
   "rows of 50, labels kept",
   "rows of 190, labels kept",
   "rows of 400, labels kept",
+  "long row first, then rows of 2",
+  "long row in the middle",
+  "long row last",
+  "one row of 200, 10% changed",
+  "one speaker, row of 300",
+  "one speaker, noted part, 40",
+  "equal replies at one place",
 }
+
+-- The segments of the long row that the scenarios above put among rows of two.
+local LONG_ROW = 500
+local CHANGED_ROW = 200
+local ONE_SPEAKER_ROW = 300
+local NOTED_ROW = 40
 
 local function build(draw)
   local segs = {}
@@ -220,7 +267,7 @@ local function build(draw)
     return stamp .. (label or seg.speaker) .. ": " .. seg.text
   end
 
-  local scenarios = {}
+  local scenarios, corrections_of = {}, {}
   for _, name in ipairs(names) do
     scenarios[name] = {}
   end
@@ -233,6 +280,91 @@ local function build(draw)
   every("rows of 50, labels kept", 50)
   every("rows of 190, labels kept", 190)
   every("rows of 400, labels kept", 400)
+  -- Rows of two segments (a timestamp on every other one) except one long row of LONG_ROW
+  -- segments, at the start, in the middle or at the end.
+  local function with_long_row(name, first)
+    local lines = scenarios[name]
+    for i = 1, count do
+      local inside = i >= first and i < first + LONG_ROW
+      local stamped = inside and i == first or (not inside and (i - 1) % 2 == 0)
+      lines[i] = stamped and line(i, true) or (segs[i].speaker .. ": " .. segs[i].text)
+    end
+  end
+  with_long_row("long row first, then rows of 2", 1)
+  with_long_row("long row in the middle", math.floor((count - LONG_ROW) / 4) * 2 + 1)
+  with_long_row("long row last", count - LONG_ROW + 1)
+  -- A row of `rows` segments (the first stamped, the others without a timestamp) in which
+  -- `change` of the words of the file differ from the machine's, the rest of the file clean.
+  -- With `one_speaker` every line has the label of the first, one run; otherwise the labels
+  -- are kept. Returns nothing: the lines go to scenarios[name]. A segment that is not the
+  -- first keeps its last word, so that the sentence ends where the machine's does.
+  local function changed_row(name, rows, change, one_speaker)
+    local lines = scenarios[name]
+    for i = 1, count do
+      if i > 1 and i <= rows then
+        local words = {}
+        for word in segs[i].text:gmatch("%S+") do
+          words[#words + 1] = word
+        end
+        for k = 1, #words - 1 do
+          if math.random() < change then
+            local other
+            repeat
+              other = draw()
+            until other ~= words[k]
+            words[k] = other
+          end
+        end
+        lines[i] = (one_speaker and segs[1].speaker or segs[i].speaker) .. ": " .. table.concat(words, " ")
+      else
+        lines[i] = line(i, true, one_speaker and i == 1 and segs[1].speaker or nil)
+      end
+    end
+  end
+  changed_row("one row of 200, 10% changed", CHANGED_ROW, 0.1, false)
+  changed_row("one speaker, row of 300", ONE_SPEAKER_ROW, 0.1, true)
+  changed_row("one speaker, noted part, 40", NOTED_ROW, 0.02, true)
+  -- The note: the first three words of the first segment as a part of their own, of the ten
+  -- words of that segment, so that the stage that places the notes looks for those words.
+  local first_words = {}
+  for word in segs[1].text:gmatch("%S+") do
+    first_words[#first_words + 1] = word
+  end
+  corrections_of["one speaker, noted part, 40"] = {
+    segments = {
+      [string.format("%02d:%02d", math.floor(segs[1].start / 60), math.floor(segs[1].start % 60))] = {
+        parts = {
+          {
+            speaker = segs[1].speaker,
+            words = { 0, 10 },
+            old = segs[1].text,
+            text = table.concat(first_words, " ", 1, 3),
+            note = "bench",
+          },
+        },
+      },
+    },
+  }
+  -- REPLIES equal untimed replies after the first segment, all in corrections.json and one of
+  -- them with a note, of two speakers in turn: every one of them meets every other at the stage
+  -- that places the notes.
+  do
+    local lines = scenarios["equal replies at one place"]
+    local inserts = {}
+    local after = string.format("%02d:%02d", math.floor(segs[1].start / 60), math.floor(segs[1].start % 60))
+    for i = 1, count do
+      -- The first line gets a word more, so that the file is no longer the old text and the
+      -- notes have to be placed.
+      lines[#lines + 1] = line(i, true) .. (i == 1 and " ändrad" or "")
+      if i == 1 then
+        for reply = 1, REPLIES do
+          lines[#lines + 1] = "SPEAKER_0" .. (reply % 2 + 1) .. ": Mm jo."
+          inserts[reply] = { after = after, untimed = true, text = "Mm jo.", note = reply == 1 and "bench" or nil }
+        end
+      end
+    end
+    corrections_of["equal replies at one place"] = { insert = inserts }
+  end
   for i = 1, count do
     scenarios.clean[i] = line(i, true)
     scenarios["relabel every other line"][i] = line(i, true, i % 2 == 0 and "SPEAKER_01" or "SPEAKER_00")
@@ -243,23 +375,26 @@ local function build(draw)
     lines[#lines + 1] = line(i, true)
     lines[#lines + 1] = (i % 2 == 0 and "SPEAKER_00" or "SPEAKER_01") .. ": Mm."
   end
-  return rules.machine_segments({ segments = segs }), scenarios
+  return rules.machine_segments({ segments = segs }), scenarios, corrections_of
 end
 
 local slow = false
 for _, vocabulary in ipairs(VOCABULARIES) do
   if not only or only == vocabulary.name then
     math.randomseed(3)
-    local machine, scenarios = build(vocabulary.make())
+    local machine, scenarios, corrections_of = build(vocabulary.make())
     for _, name in ipairs(names) do
       local lines = scenarios[name]
-      local started = os.clock()
-      local problems = rules.save_problems(lines, { segments = machine })
-      local seconds = os.clock() - started
+      local problems, seconds
+      for _ = 1, repeats do
+        local started = os.clock()
+        problems = rules.save_problems(lines, { segments = machine, corrections = corrections_of[name] })
+        seconds = math.min(seconds or math.huge, os.clock() - started)
+      end
       local run = rules.last_run or { rows = 0, skipped = 0, work = 0 }
       print(
         string.format(
-          "%-8s %-26s %5d lines %7.3f s %5d problems  rows %4d, not judged %4d, work %5.1f M",
+          "%-8s %-26s %5d lines %7.3f s %5d problems  rows %4d, not judged %4d, work %7.3f M",
           vocabulary.name,
           name,
           #lines,
