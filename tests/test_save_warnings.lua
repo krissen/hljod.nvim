@@ -2215,4 +2215,73 @@ T["a line may begin with a comment that begins with a digit, and not with a dama
   end
 end
 
+-- A speaker label that has been damaged (#63). hljod reads the line as text and so does the reader;
+-- the save only warns. Every form at every place is in scripts/crosscheck-proof.py
+-- (damaged_label_cases), as a known difference from hljod.
+
+local BRA = { segments = { machine_seg(0, "Det var bra."), machine_seg(5, "Ja.") } }
+local BRA_FIRST, BRA_LAST = "[00:00.00] SPEAKER_00: Det var bra.", "[00:05.00] SPEAKER_00: Ja."
+
+T["a line that begins with a damaged speaker label is warned about, and read as before"] = function()
+  for _, label in ipairs({
+    "SPEAKER_:",
+    "SPEAKER:",
+    "SPEAKER_1 :",
+    "SPEAKER 01:",
+    "SPEAKER-01:",
+    "SPEAKER_O1:",
+    "SPEAKR_01:",
+    "speaker_01:",
+    "SPEAKER_01",
+    "SPEAKER_01;",
+    "SPEAKER\194\16001:",
+  }) do
+    local lines = { BRA_FIRST, label .. " Ja, precis.", BRA_LAST }
+    expect.equality(all_problems(lines, BRA), { "damaged_label@2" })
+    expect.equality(found(lines, {}), { "damaged_label@2" })
+    local part = require("hljod.parser").parse_lines(lines)[1].parts[2]
+    expect.equality({ part.speaker, part.text }, { "SPEAKER_00", label .. " Ja, precis." })
+    expect.equality(all_problems({ BRA_FIRST, label, BRA_LAST }, BRA), { "damaged_label@2" })
+  end
+  expect.equality(all_problems({ "[00:00.00] SPEAKER_00:Det var bra.", BRA_LAST }, BRA), { "damaged_label@1" })
+end
+
+T["what may be speech, a comment or a name is no damaged label"] = function()
+  for _, text in ipairs({
+    "Speaker: Anna",
+    "Speaker 1: Ja",
+    "speaker 01: ja",
+    "SPEAKER Ja",
+    "SPEAKERS: ja",
+    "Obs: ja",
+    "Eva_B: ja",
+    "90_tal: ja",
+    "[SPEAKER_01: ja] Mm",
+    "Sen sa SPEAKER_01 ja",
+  }) do
+    expect.equality(all_problems({ BRA_FIRST, text, BRA_LAST }, BRA), {})
+  end
+  -- An explicit empty label says that what follows is text.
+  expect.equality(all_problems({ "[00:00.00] : SPEAKER_: Det var bra.", BRA_LAST }, BRA), {})
+  -- A name of the corrections file, the transcript or (to the reader) a timestamped line.
+  local lines = { BRA_FIRST, "Person_1: Ja, precis.", BRA_LAST }
+  expect.equality(all_problems(lines, BRA), { "damaged_label@2" })
+  expect.equality(all_problems(lines, BRA, { speakers = { Person_1 = "Eva" } }), {})
+  local named = { segments = { machine_seg(0, "Det var bra."), machine_seg(5, "Ja.", "Person_1") } }
+  expect.equality(all_problems({ BRA_FIRST, lines[2], BRA_LAST }, named), {})
+  expect.equality(found({ BRA_FIRST, lines[2], "[00:05.00] Person_1: Ja." }, {}), {})
+end
+
+T["a damaged label stops none of the other checks"] = function()
+  expect.equality(
+    all_problems({ BRA_FIRST, "SPEAKER_: Mm." }, BRA),
+    { "merged_segment_without_words@1", "damaged_label@2" }
+  )
+  expect.equality(all_problems({ BRA_FIRST, "SPEAKER_: **Mm**", BRA_LAST }, BRA), { "strong_emphasis@2" })
+  expect.equality(
+    all_problems({ BRA_FIRST, "SPEAKER_: Mm.", BRA_LAST }, BRA, { segments = { ["00:09"] = { note = "n" } } }),
+    { "corrections_orphan_note", "damaged_label@2" }
+  )
+end
+
 return T
