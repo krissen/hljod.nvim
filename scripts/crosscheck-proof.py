@@ -762,6 +762,21 @@ def word_part_cases():
         # What the interjection key (`i`) leaves: a reply in the middle of a turn, the same speaker
         # on both sides, between sentences and inside one, with the label of the moved text written
         # out whether the segment has a label or not, and with the number of the reply changed.
+        # What the switch key (`p`) leaves on a timestamped line: the label of the segment changed.
+        (
+            "a changed label on a segment (the switch key)",
+            ["[00:00.00] SPEAKER_01: Hej alla. Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "a label written on a segment that had none (the switch key)",
+            ["[00:00.00] SPEAKER_01: Hej alla. Vad sa du?", "[00:05.00] SPEAKER_01: Okej då."],
+            data,
+            None,
+            set(),
+        ),
         (
             "an interjection between two sentences, the same speaker on both sides",
             ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", okej],
@@ -1808,7 +1823,7 @@ def builtin_cases(t2p):
 
 
 def speaker_line_cases():
-    """Cases for the speaker keys (`o`, `i`, `I`): (name, lines, machine json, speaker of each line).
+    """Cases for the speaker keys (`o`, `i`, `I`, `p`): (name, lines, machine json, speaker of each line).
 
     The speaker of a line is what hljod gives it: its own label, else the speaker above it in the
     segment, else (the segment's first line) the transcript's. The plugin writes the label of the
@@ -1858,6 +1873,24 @@ def speaker_line_cases():
             ["[00:00.00] Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", "[00:05.00] SPEAKER_01: Tack."],
             machine((0.0, "Hej alla. Vad sa du?", "SPEAKER_00"), (5.0, "Tack.", "SPEAKER_01")),
             {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
+        ),
+        (
+            "p: a changed label, the line below that followed it keeps its speaker",
+            ["[00:00.00] SPEAKER_01: Hej alla. Vad sa du?", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_01", 2: "SPEAKER_00", 3: "SPEAKER_01"},
+        ),
+        (
+            "p: a label written on a plain line, the line below that followed it keeps its speaker",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
+        ),
+        (
+            "p: a label written on a timestamped line that had none",
+            ["[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "[00:05.00] SPEAKER_00: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_00"},
         ),
         (
             "without the label the line below follows the new speaker",
