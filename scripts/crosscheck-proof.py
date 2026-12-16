@@ -149,6 +149,74 @@ def classify(text):
     return out
 
 
+# Known difference (hljod.nvim#63): hljod reads a line that begins with a damaged speaker label as
+# text, and hljod.nvim warns about it (the rule "damaged_label"). It goes away when hljod has a rule
+# of its own (krissen/hljod#50): known_difference then fails, and the rule is to be compared like
+# the others. The pattern says the same as DAMAGED_LABELS in proof_rules.lua, in other words.
+DAMAGED_LABEL = re.compile(
+    r"(?i:speaker)_[^\s:]*\s*:?|[A-Za-z]*_[OolI]*[0-9][OolI0-9]*\s*:|SPEAKER(?:[\s-]*[OolI]*[0-9][OolI0-9]*)?\s*:"
+)
+
+
+def damaged_lines(t2p, proof_text, known, machine_segments):
+    """(lines whose text begins with a damaged label, problems) as hljod reads the file. A label
+    the machine itself wrote first in a segment is no damage on the timestamped line of that
+    segment: the line is paired with its segment by hljod's own matching (_match_with_offset, the
+    clip file's offset included), and in a row of several segments any of them may be the one. A
+    line that matching has no row for (the file does not match, or the row is right above a line
+    that did not) is judged against every segment, so that no untouched file is warned about."""
+
+    def label_of(text):
+        found = DAMAGED_LABEL.match(text.strip())
+        return found[0].rstrip() if found else None
+
+    everywhere = {label_of(seg["text"]) for seg in machine_segments} - {None}
+    lines = [t2p._normalize_proof_line(line) for line in proof_text.split("\n")]
+    segments, problems = t2p._scan_proof_lines(lines, known)
+    rows = {}
+    try:
+        triples, _ = t2p._match_with_offset(segments, machine_segments)
+    except t2p.CorrectionsError as exc:
+        triples = getattr(exc, "triples", [])
+    for proof, seg, merged in triples:
+        if not proof.get("broken"):
+            rows[proof["lnum"]] = {label_of(member["text"]) for member in [seg, *merged]} - {None}
+    stamped = set()
+    for line in lines:
+        timed = t2p._parse_proof_timestamped(line)
+        label = timed and re.match(r"(.*?):\s", t2p._without_comment_colons(timed[1]))
+        if label:
+            stamped.add(timed[1][: label.end(1)])
+    out = set()
+    for segment in segments:
+        for part in segment["parts"]:
+            timed = t2p._parse_proof_timestamped(lines[part["lnum"] - 1])
+            explicit = timed and re.match(r":\s", timed[1])
+            named = re.match(r"(.*?)\s*:(?:\s|$)", part["text"])
+            # A name that a timestamped line has is a speaker to hljod.nvim's reader.
+            begins = DAMAGED_LABEL.match(part["text"])
+            if timed and begins and begins[0].rstrip() in rows.get(part["lnum"], everywhere):
+                continue
+            if begins and not explicit and not (named and named[1] in stamped):
+                out.add(part["lnum"])
+    return out, problems
+
+
+def known_difference(t2p, json_path, proof_text, corrections, plugin):
+    """(the plugin's problems without the known difference, why that difference is not as it
+    should be). The warnings must be for just the lines that hljod reads as text and that begin
+    with a damaged label, and hljod must not refuse those lines itself."""
+    loaded = t2p.load_segments_from_json(str(json_path))
+    known = {seg["speaker"] for seg in loaded} | set((corrections or {}).get("speakers") or {})
+    want, problems = damaged_lines(t2p, proof_text, known, loaded)
+    got = {p["lnum"] for p in plugin if p["rule"] == "damaged_label"}
+    why = [f"damaged_label: hljod.nvim {sorted(got)}, expected {sorted(want)}"] if got != want else []
+    refused = {int(n) for problem in problems for n in re.findall(r"rad (\d+):", problem)}
+    if got & refused:
+        why.append(f"hljod refuses {sorted(got & refused)} itself now: compare damaged_label like the other rules")
+    return [p for p in plugin if p["rule"] != "damaged_label"], why
+
+
 def hljod_verdict(t2p, json_path, proof_text, corrections):
     """(problems, message, inserts): every problem hljod lists, as (rule, line)."""
     segments = t2p.load_segments_from_json(str(json_path))
@@ -1104,6 +1172,76 @@ BRACKETED = [
 ]
 
 
+DAMAGED = [
+    *["SPEAKER_:", "SPEAKER:", "SPEAKER_1 :", "SPEAKER 01:", "SPEAKER-01:", "SPEAKER01:", "SPEAKER_O1:", "SPEAKER_0l:"],
+    *["SPEAKR_01:", "EAKER_01:", "_01:", "speaker_01:", "Speaker_1:", "SPEAKER_01", "SPEAKER_01;", "SPEAKER_01.", "SPEAKER_"],
+]
+# What may be speech, or somebody's name.
+NOT_DAMAGED = ["Speaker:", "Speaker 1:", "speaker 01:", "SPEAKER", "SPEAKER 1", "Eva_B:", "Obs:", "SPEAKERS:", "[SPEAKER_01:]", "(SPEAKER_01:)", "90_tal:"]
+
+
+def damaged_label_cases():
+    """Cases for a speaker label that has been damaged (hljod.nvim#63): (name, lines, machine json,
+    corrections, expected rules). hljod reads most of them as text: see DAMAGED_LABEL."""
+    cases = []
+
+    def case(name, lines, data, expected=(), corrections=None):
+        cases.append((f"damaged label: {name}", lines, data, corrections, set(expected)))
+
+    two = machine((0.0, "Det var bra."), (5.0, "Ja."))
+    last = "[00:05.00] SPEAKER_00: Ja."
+    first = "[00:00.00] SPEAKER_00: Det var bra."
+    for label in [*DAMAGED, *NOT_DAMAGED]:
+        warned = {"damaged_label"} if label in DAMAGED else set()
+        refused = {"unknown_label"} if label.endswith(":") else warned
+        case(f"{label} without a timestamp", [first, f"{label} Ja precis.", last], two, warned)
+        case(f"{label} without a timestamp, below a label [reply]", [first, "SPEAKER_01: Mm.", f"{label} Ja precis.", last], two, warned)
+        case(f"{label} alone", [first, label, last], two, warned)
+        case(f"{label} after a timestamp", [f"[00:00.00] {label} Det var bra.", last], two, refused)
+        case(f"{label} alone after a timestamp", [f"[00:00.00] {label}", "Det var bra.", last], two, warned)
+        case(f"{label} after an empty label", [f"[00:00.00] : {label} Det var bra.", last], two)
+        case(f"{label} inside a line", [f"{first} {label} Ja precis.", last], two)
+        if label.endswith(":") and " :" not in label:
+            named = {"speakers": {label[:-1].strip(): "Eva"}}
+            case(f"{label} is a name in speakers [reply]", [first, f"{label} Ja precis.", last], two, (), named)
+            heard = machine((0.0, "Det var bra."), (5.0, "Ja.", label[:-1].strip()))
+            case(f"{label} is a speaker of the transcript [reply]", [first, f"{label} Ja precis.", last], heard)
+    case("no space after the colon", [first, "SPEAKER_01:Ja precis.", last], two, {"damaged_label"})
+    case("no space after the colon, after a timestamp", ["[00:00.00] SPEAKER_00:Det var bra.", last], two, {"damaged_label"})
+    case("after a label that is right", ["[00:00.00] SPEAKER_00: SPEAKER_: Det var bra.", last], two, {"damaged_label"})
+    case("the label of a timestamped line", ["[00:00.00] SPEAKR_01: Det var bra.", "SPEAKR_01: Ja precis.", last], two, {"unknown_label"})
+    said = machine((0.0, "SPEAKER_01: ja"), (5.0, "Ja."))
+    case("written by the machine", ["[00:00.00] SPEAKER_00: SPEAKER_01: ja", last], said)
+    case("written by the machine, and again on a line", ["[00:00.00] SPEAKER_00: SPEAKER_01: ja", "SPEAKER_01:Nej", last], said, {"damaged_label"})
+    case("another one than the machine's", ["[00:00.00] SPEAKER_00: SPEAKER_O1: ja", last], said, {"damaged_label"})
+    # The machine's label is no damage on the line of its own segment only: {the same segment,
+    # another segment, a clip file with an offset, an older file that merges two segments} x {the
+    # label as the machine wrote it, another damaged label}.
+    heard = "[00:00.00] SPEAKER_00: SPEAKER_01 ja"
+    said = machine((0.0, "SPEAKER_01 ja"), (5.0, "Ja."))
+    clip = machine((10.0, "SPEAKER_01 ja"), (15.0, "Ja."))
+    joined = machine((0.0, "SPEAKER_01 ja"), (5.0, "SPEAKER_01 nej"), (10.0, "Ja."))
+    case("same segment, as the machine wrote it", [heard, last], said)
+    case("same segment, another damaged label", ["[00:00.00] SPEAKER_00: SPEAKER_O1 ja", last], said, {"damaged_label"})
+    case("another segment, as the machine wrote it", [heard, "[00:05.00] SPEAKER_01 Nej"], said, {"damaged_label"})
+    case("another segment, another damaged label", [heard, "[00:05.00] SPEAKER_O1 Nej"], said, {"damaged_label"})
+    case("clip file, as the machine wrote it", [heard, last], clip)
+    case("clip file, as the machine wrote it, on another line", [heard, "[00:05.00] SPEAKER_01 Nej"], clip, {"damaged_label"})
+    case("clip file, another damaged label", ["[00:00.00] SPEAKER_00: SPEAKER_O1 ja", last], clip, {"damaged_label"})
+    two_in_one = "[00:00.00] SPEAKER_00: SPEAKER_01 ja SPEAKER_01 nej"
+    case("merged row, as the machine wrote it", [two_in_one, "[00:10.00] SPEAKER_00: Ja."], joined)
+    case("merged row, as the machine wrote it, on another line", [two_in_one, "[00:10.00] SPEAKER_01 Ja."], joined, {"damaged_label"})
+    case("merged row, another damaged label", ["[00:00.00] SPEAKER_00: SPEAKER_O1 ja SPEAKER_01 nej", "[00:10.00] SPEAKER_00: Ja."], joined, {"damaged_label"})
+    # No row to place the line in: the file does not match, so nothing is warned about on the label.
+    case("a file that does not match, the machine's label", [heard, "[00:07.00] SPEAKER_00: Ja."], said, {"unmatched_timestamp"})
+    # What else is wrong is still found, and hljod's other checks still run.
+    case("and a deleted line", [first, "SPEAKER_: Mm."], two, {"damaged_label", "merged_segment_without_words"})
+    case("and two asterisks on the line: one problem", [first, "SPEAKER_: **Mm**", last], two, {"strong_emphasis"})
+    orphan = {"segments": {"00:09": {"note": "n"}}}
+    case("and a note without a place", [first, "SPEAKER_: Mm.", last], two, {"damaged_label", "corrections_orphan_note"}, orphan)
+    return cases
+
+
 def comment_cases():
     """Cases for "<...>" told from "[...]" (hljod#46): (name, lines, machine json, corrections,
     expected rules). A matrix of what stands in the brackets, where, and on what kind of line, and
@@ -1940,6 +2078,7 @@ def builtin_cases(t2p):
         *word_part_cases(),
         *mark_cases(),
         *comment_cases(),
+        *damaged_label_cases(),
         *space_cases(),
         *pause_cases(t2p),
         *empty_segment_cases(),
@@ -2058,10 +2197,10 @@ def report_speaker_lines(t2p):
     return ok
 
 
-def report_case(name, expected, hljod, plugin, message, inserts, reading=None):
+def report_case(name, expected, hljod, plugin, message, inserts, reading=None, different=()):
     """Print one case; returns True when the case counts as agreeing."""
     rules = {rule for rule, _ in hljod}
-    why = agreement(hljod, plugin)
+    why = [*agreement(hljod, plugin), *different]
     if reading:
         why.append(f"hljod reads the part {reading[0]}, hljod.nvim {reading[1]}")
     if rules and rules <= UNCHECKED:
@@ -2270,9 +2409,25 @@ def with_marks(rng, text, refused=0.0):
     return " ".join(words)
 
 
+def damage_label(rng, line):
+    """`line` with its speaker label damaged: a character gone, another one, or put in."""
+    match = re.match(r"^(\[[^\]]*\] )?(SPEAKER_\d+: ?)", line)
+    if not match:
+        return rng.choice(DAMAGED) + " " + re.sub(r"^\[[^\]]*\] ", "", line)
+    start, end = match.span(2)
+    at = rng.randrange(start, end)
+    put = rng.choice(["", "", "", " ", "O", "l", ";", "-", line[at].lower()])
+    return line[:at] + put + line[at + 1 :]
+
+
 def mark_edit(rng, lines, pick):
     """Marks in the text of line `pick` (not in its timestamp or label), or a reply of marks."""
     lines = list(lines)
+    if rng.random() < 0.15:
+        labelled = [i for i, line in enumerate(lines) if line.startswith("SPEAKER_")]
+        pick = rng.choice(labelled) if labelled and rng.random() < 0.7 else pick
+        lines[pick] = damage_label(rng, lines[pick])
+        return lines
     if rng.random() < 0.25:
         # What stands in brackets decides how the line is read when it has no timestamp or label:
         # on a line of its own, or before the last words of this one, which move to the next.
@@ -2981,8 +3136,10 @@ def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without=
             hljod, message, inserts = hljod_verdict(t2p, paths[name], texts[name], corrections)
         except Exception as exc:  # noqa: BLE001 (a crash in hljod is a finding, not a stop)
             hljod, message, inserts = [("crash", None)], repr(exc), 0
-        plugin = verdicts[name]
-        why = ["hljod crashed"] if hljod == [("crash", None)] else agreement(hljod, plugin)
+        plugin, different = known_difference(t2p, paths[name], texts[name], corrections, verdicts[name])
+        if len(plugin) < len(verdicts[name]):
+            reached["known difference: files with a damaged label that hljod reads as text"] += 1
+        why = ["hljod crashed"] if hljod == [("crash", None)] else [*agreement(hljod, plugin), *different]
         if not why and readings and (reading := misread(t2p, paths[name], texts[name], corrections, readings[name])):
             why = [f"hljod reads the part {reading[0]}, hljod.nvim {reading[1]}"]
         if any(re.match(r"\[\d", line) and t2p._starts_with_comment(line) for line in lines):
@@ -3377,7 +3534,14 @@ def main():
         for name, text, json_path, corrections, expected in cases:
             hljod, message, inserts = hljod_verdict(t2p, json_path, text, corrections)
             reading = readings and misread(t2p, json_path, text, corrections, readings[name])
-            ok = report_case(name, expected, hljod, verdicts[name], message, inserts, reading) and ok
+            plugin, different = known_difference(t2p, json_path, text, corrections, verdicts[name])
+            if len(plugin) < len(verdicts[name]):
+                print(f"KNOWN        {name}: hljod reads a damaged label as text, hljod.nvim warns")
+            if expected is not None and "damaged_label" in expected:
+                expected = expected - {"damaged_label"}
+                if len(plugin) == len(verdicts[name]):
+                    different.append("hljod.nvim does not warn about the damaged label")
+            ok = report_case(name, expected, hljod, plugin, message, inserts, reading, different) and ok
         if not args.proof:
             ok = report_speaker_lines(t2p) and ok
     sys.exit(0 if ok else 1)

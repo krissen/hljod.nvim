@@ -967,6 +967,85 @@ local function normalise_before_write(bufnr)
   end
 end
 
+--- A label that is not finished: the number is gone (`SPEAKER_:`), or the colon or the space.
+--- A name the user chose (`Zed:`) is finished, only not known, and gets its notice once.
+local function incomplete(problem)
+  return problem.kind == "missing" or problem.name:match("^SPEAKER_?$") ~= nil
+end
+
+-- A line that got a notice, and whose label is not finished, stays watched: when insert mode is
+-- left on it again and it is still a line the reader takes for text of the speaker above, the
+-- notice is given again (the text was written after the notice, as when the number was emptied
+-- by a key of the user's own and insert mode was left at once). Only an insert mode left with the
+-- cursor on the line counts. bufnr -> { id = the mark of the line }. The watch ends when the line is
+-- right, blank, gone or given a name, or the buffer is left.
+local watch_namespace = vim.api.nvim_create_namespace("hljod_speaker_watch")
+local watching = {}
+
+local function unwatch(bufnr)
+  local entry = watching[bufnr]
+  watching[bufnr] = nil
+  if entry then
+    pcall(vim.api.nvim_del_augroup_by_name, entry.group)
+  end
+  if vim.api.nvim_buf_is_valid(bufnr) then
+    vim.api.nvim_buf_clear_namespace(bufnr, watch_namespace, 0, -1)
+  end
+end
+
+local function watch(bufnr, lnum)
+  unwatch(bufnr)
+  local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ""
+  local id = vim.api.nvim_buf_set_extmark(bufnr, watch_namespace, lnum - 1, 0, {
+    end_row = lnum - 1,
+    end_col = #line,
+    right_gravity = false,
+    end_right_gravity = true,
+  })
+  local group = "HljodSpeakerWatch" .. bufnr
+  watching[bufnr] = { id = id, group = group }
+  vim.api.nvim_create_augroup(group, { clear = true })
+  vim.api.nvim_create_autocmd("InsertLeave", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      -- Not while a speaker line is being written: that one is settled and judged by itself.
+      if armed[bufnr] then
+        return
+      end
+      local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, watch_namespace, id, { details = true })
+      local details = mark[3]
+      if not mark[1] or not details or (details.end_row == mark[1] and details.end_col == mark[2]) then
+        return unwatch(bufnr)
+      end
+      local row = mark[1] + 1
+      -- Insert mode left on another line (the cursor is where it was left) is work elsewhere: the
+      -- line is judged when insert mode is left on it, not before.
+      if vim.api.nvim_win_get_cursor(0)[1] ~= row then
+        return
+      end
+      local session = require("hljod.player").get_session_for_buffer(bufnr)
+      local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+      local problem = M.judge(lines, row, session and session.clip_labels)
+      if problem then
+        notify(M.notice(problem, session ~= nil))
+      end
+      -- Over when the line is right or blank, and when the label is a name the user chose: that
+      -- is finished, only not known, and has had its notice.
+      if not (problem and incomplete(problem)) then
+        unwatch(bufnr)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout" }, {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      unwatch(bufnr)
+    end,
+  })
+end
+
 --- What is left of the speaker line when insert mode is left (or the buffer is): the number
 --- written with the width of the clip's labels, then the one notice if the reader does not know
 --- the label. Nothing for a line that is gone, undone or blank. The same for the line of moved
@@ -991,6 +1070,9 @@ local function settle_written(bufnr)
       local problem = M.judge(lines, lnum, session and session.clip_labels)
       if problem then
         notify(M.notice(problem, session ~= nil))
+        if incomplete(problem) then
+          watch(bufnr, lnum)
+        end
       end
     end
   end
@@ -1025,9 +1107,49 @@ local function end_own_snippet(bufnr)
   end)
 end
 
+-- The keys that empty the selected number. In select mode that was entered from insert mode
+-- they delete the selection and leave for normal mode (what is typed next then runs as commands),
+-- where typing a character replaces it and stays in insert mode. So while a speaker line is being
+-- written they are mapped to the same thing typing does: change the selection to nothing. bufnr ->
+-- { [lhs] = the buffer's own select-mode mapping of the user's (a maparg dict) or false }.
+local EMPTYING_KEYS = { "<BS>", "<Del>", "<C-h>" }
+local emptying = {}
+
+local function map_emptying(bufnr)
+  if emptying[bufnr] then
+    return
+  end
+  local saved = {}
+  emptying[bufnr] = saved
+  vim.api.nvim_buf_call(bufnr, function()
+    for _, lhs in ipairs(EMPTYING_KEYS) do
+      local old = vim.fn.maparg(lhs, "s", false, true)
+      -- Only a mapping of this buffer is taken away and put back; a global one is only hidden.
+      saved[lhs] = type(old) == "table" and old.buffer == 1 and next(old) ~= nil and old or false
+      pcall(vim.keymap.set, "s", lhs, '<C-g>"_c', { buffer = bufnr, noremap = true, silent = true, nowait = true })
+    end
+  end)
+end
+
+local function unmap_emptying(bufnr)
+  local saved = emptying[bufnr]
+  emptying[bufnr] = nil
+  if not saved or not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  for _, lhs in ipairs(EMPTYING_KEYS) do
+    pcall(vim.keymap.del, "s", lhs, { buffer = bufnr })
+    local old = saved[lhs]
+    if old then
+      pcall(vim.fn.mapset, "s", false, old)
+    end
+  end
+end
+
 local function disarm(bufnr)
   local group = armed[bufnr]
   armed[bufnr] = nil
+  unmap_emptying(bufnr)
   end_own_snippet(bufnr)
   forget_written(bufnr)
   if group then
@@ -1050,6 +1172,7 @@ local function arm(bufnr)
   local name = "HljodSpeaker" .. bufnr
   local group = vim.api.nvim_create_augroup(name, { clear = true })
   armed[bufnr] = name
+  map_emptying(bufnr)
   vim.on_key(function()
     if armed[vim.api.nvim_get_current_buf()] and editing_mode() then
       pcall(vim.cmd, "undojoin")
