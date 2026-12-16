@@ -301,7 +301,8 @@ local function run_sequence(seed)
     end,
   }
   for step = 1, STEPS do
-    local index = ({ 1, 1, 1, 2, 2, 3, 4, 5, 6, 7 })[math.random(1, 10)]
+    -- The first step is always a resume: every sequence checks at least one.
+    local index = step == 1 and 1 or ({ 1, 1, 1, 2, 2, 3, 4, 5, 6, 7 })[math.random(1, 10)]
     log[#log + 1] = "step " .. step .. " op " .. index
     ops[index]()
     -- The model's idea of the state must match mpv's.
@@ -320,13 +321,10 @@ for index = 1, COUNT do
 end
 
 T["the model checked resumes"] = function()
-  io.stdout:write(
-    string.format("\nresume model: %d resumes checked in %d sequences, first seed %d\n", checked, COUNT, SEED)
-  )
-  -- Some sequences hold few resumes (the ops are random and some are
-  -- skipped in some states); half as many as there are sequences is the floor.
+  print(string.format("resume model: %d resumes checked in %d sequences, first seed %d", checked, COUNT, SEED))
+  -- Every sequence starts with a resume.
   MiniTest.expect.equality(
-    checked >= math.ceil(COUNT / 2),
+    checked >= COUNT,
     true,
     { fail_reason = "only " .. checked .. " resumes were checked in " .. COUNT .. " sequences" }
   )
