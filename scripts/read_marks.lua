@@ -1,6 +1,7 @@
 -- Prints how the save warnings read the transcription marks, for each case of a JSON list of
 -- { text, machine or null }: one line of JSON with the words without marks, the numbers of those
--- that run on, and each word of the text as it is looked for when a note is placed. For a case
+-- that run on, each word of the text as it is looked for when a note is placed, the text without
+-- the colons of its comments, and whether it would be a damaged timestamp as a line. For a case
 -- { row = { machine texts, run texts, new text } }: the machine words each run stands for and the
 -- segments that keep no word.
 -- Used by scripts/crosscheck-proof.py --marks; runnable by hand:
@@ -29,7 +30,13 @@ local function read_text(text, machine)
   for _, span in ipairs(parser.word_spans(text)) do
     unmarked[#unmarked + 1] = proof_rules.unmarked_word(text:sub(span[1], span[2]))
   end
-  return { words = words, on = on, unmarked = unmarked }
+  return {
+    words = words,
+    on = on,
+    unmarked = unmarked,
+    masked = parser.without_comment_colons(text),
+    damaged = parser.damaged_timestamp(text),
+  }
 end
 for _, case in ipairs(cases) do
   local got

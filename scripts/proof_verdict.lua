@@ -6,6 +6,9 @@
 -- proof_rules.save_problems returns them, with the lines unparsed_lines reports at save
 -- kept in so they can be compared (corrections: nil or unreadable means the
 -- rules that need it are skipped, as at save).
+-- With "reading" after the path the output is how the reader takes the lines instead
+-- (parser.parse_lines with the clip's labels, what the winbar, the revised subtitle, the follow
+-- code and the speaker keys go by): name -> list of { line number, speaker, text }.
 local here = debug.getinfo(1, "S").source:sub(2)
 local root = vim.fn.fnamemodify(here, ":p:h:h")
 package.path = root .. "/lua/?.lua;" .. package.path
@@ -54,6 +57,16 @@ for _, case in ipairs(manifest) do
     corrections = read_json(case.corrections),
     include_reported = true,
   }
-  out[case.name] = proof_rules.save_problems(lines, ctx)
+  if arg[2] == "reading" then
+    local parts = {}
+    for _, segment in ipairs(parser.parse_lines(lines, proof_rules.known_labels(ctx.segments, ctx.corrections))) do
+      for _, part in ipairs(segment.parts) do
+        parts[#parts + 1] = { part.lnum, part.speaker, parser.strip(part.text) }
+      end
+    end
+    out[case.name] = parts
+  else
+    out[case.name] = proof_rules.save_problems(lines, ctx)
+  end
 end
 io.write(vim.json.encode(out) .. "\n")
