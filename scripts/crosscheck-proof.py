@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare hljod.nvim's save warnings with transcript2pandoc.py --proof.
 
-hljod.nvim warns at save about edits the conversion refuses (lua/hljod/parser.lua,
+hljod.nvim warns at save about edits the conversion refuses (lua/hljod/proof_rules.lua,
 save_problems). This tool runs both on the same input and reports where they
 differ, so a change in hljod's rules shows up here before it shows up as a wrong
 or missing warning.
@@ -17,7 +17,9 @@ Usage:
       transcripts with close starts, empty texts, partial word timestamps and
       random corrections files (also files hljod wrote for an earlier edit, with
       notes on parts, replies and merges), with speaker changes anywhere between
-      words, new replies, rewrites above them and several problems per file. hljod lists every problem it finds in one run
+      words, new replies, rewrites above them, transcription marks (in the file and in the
+      machine's own text) and several problems per file. Half of the files are those that
+      hljod's --write-proof makes from a transcript with pauses between the words. hljod lists every problem it finds in one run
       and so must hljod.nvim: the two lists must agree problem by problem (rule
       and line, and the machine words a refusal names), except for the problems
       hljod.nvim does not check (see docs/design.md)
@@ -29,21 +31,33 @@ Usage:
       the bounds that spare most comparisons, and hljod.nvim's without them: all three
       must give the same cost
 
-DIR is a hljod checkout (it holds transcript2pandoc.py; reading it is enough,
-nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
+  python3 -I scripts/crosscheck-proof.py --hljod DIR --marks N [--seed S]
+      N random texts with transcription marks, halves of marks and Unicode spaces, digits
+      and letters, and every character where a class decides, through hljod's read_marks
+      and _unmarked_word and proof_rules.read_marks and unmarked_word, and N random rows
+      through _align_runs and _deleted_members and proof_rules.row_reading
+  --fuzz N --baseline DIR2 also compares with the hljod.nvim checkout in DIR2 and lists
+      every file without marks (--without pauses or brackets: without those) that the two judge differently
+  --checkout DIR2 judges the Lua of the hljod.nvim checkout in DIR2 instead of this one, in every
+      mode, with the cases and the harness scripts of this one (what does a new case find in an
+      older version?). What DIR2 is too old to be asked is printed as SKIPPED and not compared
+
+DIR is a hljod checkout, krissen/hljod@50379e9 or later (it holds transcript2pandoc.py;
+reading it is enough, nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
 hljod.nvim does not check (see docs/design.md) are reported as "not checked"
 and do not fail the run.
 """
 
 import argparse
 import collections
+import itertools
 import json
+import os
 import random
 import re
 import subprocess
 import sys
 import tempfile
-import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +68,7 @@ HLJOD_RULES = [
     ("okänd talaretikett", "unknown_label"),
     ("en tidsstämpel mitt i raden", "inline_timestamp"),
     ("en talaretikett mitt i raden", "inline_label"),
+    ("** används inte", "strong_emphasis"),
     ("tidsstämpeln går inte att läsa", "malformed_timestamp"),
     ("text före första tidsstämpeln", "orphan_line"),
     ("talaretikett utan text", "empty_label"),
@@ -107,9 +122,10 @@ LATE = {
     "corrections_orphan_part_note",
     "corrections_unknown_speaker",
 }
-# What hljod.nvim does not decide: an edit hljod refuses with a text no rule matches, and hljod
-# crashing where it should refuse.
-UNCHECKED = {"not checked", "hljod bug"}
+# What hljod.nvim does not decide: an edit hljod refuses with a text no rule matches.
+UNCHECKED = {"not checked"}
+# The hljod version the rules are mirrored from; an older one writes no pauses.
+HLJOD_VERSION = "krissen/hljod@50379e9"
 NOTES_PREFIX = "noter i den befintliga korrigeringsfilen kan inte föras över: "
 NOTES_SUFFIX = " (ta bort dem ur filen eller återställ texten de hör till)"
 
@@ -139,13 +155,6 @@ def hljod_verdict(t2p, json_path, proof_text, corrections):
     try:
         existing = t2p.normalize_corrections(corrections) if corrections else None
         data, _ = t2p.corrections_from_proof(segments, proof_text.split("\n"), existing)
-    except IndexError as exc:
-        # hljod's _place_notes and _note_stretch read row["ranges"][run], which a row of a
-        # segment without machine text does not have: they crash where they should refuse
-        # (krissen/hljod#38).
-        if "_carry_placed_notes" in "".join(traceback.format_tb(exc.__traceback__)):
-            return [("hljod bug", None)], repr(exc), 0
-        raise
     except t2p.CorrectionsError as exc:
         message = str(exc)
         texts = list(exc.problems) or [message]
@@ -166,8 +175,6 @@ def agreement(hljod, plugin):
     problem hljod.nvim does not check, the problems that hljod.nvim finds only because that
     one did not stop it may be extra: the later checks of the same row, and the LATE ones.
     """
-    if any(rule == "hljod bug" for rule, _ in hljod):
-        return []
     mine = {
         (rule, None if rule in NO_LINE else lnum) for rule, lnum in hljod if rule != "not checked"
     }
@@ -188,31 +195,68 @@ def agreement(hljod, plugin):
     return why
 
 
-def nvim_verdicts(manifest):
-    """hljod.nvim's save problems per case name, via nvim --headless."""
+def run_lua(script, checkout, *args, timeout=120):
+    """(stdout, what the checkout lacks) of this checkout's `script`, run with the Lua modules of
+    `checkout` (see scripts/harness.lua). stdout is None when that Lua is too old for the script."""
+    run = subprocess.run(
+        ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / script), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env={**os.environ, "HLJOD_CHECKOUT": str(Path(checkout).resolve())},
+    )
+    lacks = re.findall(r"^lacks: (\S+)", run.stderr, re.M)
+    if run.returncode == 3 and lacks:
+        return None, lacks
+    if run.returncode != 0:
+        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
+    return run.stdout, lacks
+
+
+def skipped(what, checkout, lacks):
+    print(f"SKIPPED      {what}: {checkout} has no {', '.join(lacks)}")
+
+
+def nvim_verdicts(manifest, checkout):
+    """The save problems per case name, of the hljod.nvim in `checkout`."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "manifest.json"
         path.write_text(json.dumps(manifest))
-        script = ROOT / "scripts" / "proof_verdict.lua"
-        run = subprocess.run(
-            [
-                "nvim",
-                "--headless",
-                "--noplugin",
-                "-u",
-                "NONE",
-                "-l",
-                str(script),
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    return json.loads(run.stdout)
+        out, lacks = run_lua("proof_verdict.lua", checkout, path)
+    if out is None:
+        sys.exit(f"nothing to compare: {checkout} has no {', '.join(lacks)}")
+    return json.loads(out)
+
+
+def nvim_readings(manifest, checkout):
+    """The parts the reader in `checkout` makes of the lines, per case name (see proof_verdict.lua),
+    or None, which is said, when it is too old to be asked."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        out, lacks = run_lua("proof_verdict.lua", checkout, path, "reading")
+    if out is None:
+        skipped("how the lines are read", checkout, lacks)
+        return None
+    return json.loads(out)
+
+
+def misread(t2p, json_path, proof_text, corrections, parts):
+    """The first part that hljod.nvim's reader takes another way than hljod does, as
+    (hljod's, hljod.nvim's), or None. A part is [line number, label, text]. A file with a line that
+    hljod cannot read has no reading to compare; that the same lines are reported is compared."""
+    known = {seg["speaker"] for seg in t2p.load_segments_from_json(str(json_path))}
+    known |= set((corrections or {}).get("speakers") or {})
+    segments, problems = t2p._scan_proof_lines(proof_text.split("\n"), known)
+    if problems:
+        return None
+    # A line without a label has the speaker above it, in both.
+    want = [[part["lnum"], part["speaker"], part["text"].strip()] for seg in segments for part in seg["parts"]]
+    for hljod, plugin in itertools.zip_longest(want, parts):
+        if hljod != plugin:
+            return hljod, plugin
+    return None
 
 
 def plugin_proof_lines(datas):
@@ -225,16 +269,8 @@ def plugin_proof_lines(datas):
             manifest.append({"name": str(number), "json": str(path)})
         path = Path(tmp) / "manifest.json"
         path.write_text(json.dumps(manifest))
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "proof_lines.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    out = json.loads(run.stdout)
+        # Always this checkout's: what --checkout judges must not depend on what it writes.
+        out = json.loads(run_lua("proof_lines.lua", ROOT, path)[0])
     return [out[str(number)] for number in range(len(datas))]
 
 
@@ -754,6 +790,73 @@ def word_part_cases():
             None,
             set(),
         ),
+        # What the interjection key (`i`) leaves: a reply in the middle of a turn, the same speaker
+        # on both sides, between sentences and inside one, with the label of the moved text written
+        # out whether the segment has a label or not, and with the number of the reply changed.
+        # What the switch key (`p`) leaves on a timestamped line: the label of the segment changed.
+        (
+            "a changed label on a segment (the switch key)",
+            ["[00:00.00] SPEAKER_01: Hej alla. Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "a label written on a segment that had none (the switch key)",
+            ["[00:00.00] SPEAKER_01: Hej alla. Vad sa du?", "[00:05.00] SPEAKER_01: Okej då."],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection between two sentences, the same speaker on both sides",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection inside a sentence, the same speaker on both sides",
+            ["[00:00.00] SPEAKER_00: Hej", "SPEAKER_01: Mm.", "SPEAKER_00: alla. Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection in a segment without a label, the speaker written on the moved text",
+            ["[00:00.00] Hej", "SPEAKER_01: Mm.", "SPEAKER_00: alla. Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection with the number of the reply changed",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_07: Mm.", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection of a named speaker, who only the transcript has",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "Eva: Mm.", "SPEAKER_00: Vad sa du?", okej],
+            machine((0.0, "Hej alla. Vad sa du?"), (5.0, "Okej då.", "Eva")),
+            None,
+            set(),
+        ),
+        (
+            "two interjections in one turn",
+            ["[00:00.00] SPEAKER_00: Hej", "SPEAKER_01: Mm.", "SPEAKER_00: alla.", "SPEAKER_01: Ja.", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            set(),
+        ),
+        (
+            "an interjection left empty",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01:", "SPEAKER_00: Vad sa du?", okej],
+            data,
+            None,
+            {"empty_label"},
+        ),
         (
             "a missed reply between two speaker changes",
             [hej, "SPEAKER_01: Vad", "SPEAKER_02: Mm.", "SPEAKER_01: sa du?", okej],
@@ -899,6 +1002,417 @@ def word_part_cases():
     ]
 
 
+def mark_cases():
+    """Cases for the transcription marks (hljod#43): (name, lines, machine json, corrections,
+    expected rules). They are those of hljod's tests/test_transcription_marks.py that go through
+    --proof, and one for each rule the marks take part in."""
+    cases = []
+
+    def case(name, lines, data, corrections=None, expected=(), reply=False):
+        cases.append((f"marks: {name}" + (" [reply]" if reply else ""), lines, data, corrections, set(expected)))
+
+    last = "[00:10.00] SPEAKER_00: Och sedan for vi hem."
+    two = machine((0.0, "Det var så bra."), (5.0, "Ja."))
+    for mark in ["*så*", "(så)", "\u2191så\u2191", "\u2193så\u2193", "så..", "så .....", "så (2s)", "så (2,5 s)", "så=", "så [skrattar]", "<skrattar högt> så", "så ( )", "[ohörbart]", "(OHÖRBART)"]:
+        case(f"{mark} is accepted", [f"[00:00.00] SPEAKER_00: Det var {mark} bra.", "[00:05.00] SPEAKER_00: Ja."], two)
+    for text in ["**så** bra", "***så*** bra", "så ** bra", "så** bra"]:
+        lines = [f"[00:00.00] SPEAKER_00: Det var {text}", "", "[00:05.00] SPEAKER_00: Ja.", f"Jo, {text}"]
+        case(f"{text} is refused, on both lines", lines, two, None, {"strong_emphasis"})
+    joined = "[00:00.00] SPEAKER_00: Det **var** så bra. "
+    case("** after a timestamp in the line: one problem", [joined + "[00:05.00] Ja."], two, None, {"inline_timestamp"})
+    case("** after a label in the line: one problem", [joined + "SPEAKER_00: Ja."], two, None, {"inline_label"})
+    case("** after an unknown label: one problem", ["[00:00.00] Bo: Det **var** så bra.", "[00:05.00] SPEAKER_00: Ja."], two, None, {"unknown_label"})
+    case("** in a line of another speaker", ["[00:00.00] SPEAKER_00: Det var så bra.", "SPEAKER_01: **Mm**", "[00:05.00] SPEAKER_00: Ja."], two, None, {"strong_emphasis"})
+    case("** in the machine's own text", ["[00:00.00] SPEAKER_00: Det ** var."], machine((0.0, "Det ** var.")), None, {"strong_emphasis"})
+
+    day = machine((0.0, "Det var en bra dag tycker jag."))
+    for sound in ["[skrattar]", "<skrattar högt>", "(2 s)", "(2s)", "..", "="]:
+        lines = ["[00:00.00] SPEAKER_00: Det var en bra dag", f"SPEAKER_01: {sound}", "SPEAKER_00: tycker jag."]
+        case(f"a reply that is only {sound}", lines, day)
+        case(f"a reply after the row that is only {sound}", ["[00:00.00] SPEAKER_00: Det var en bra dag tycker jag.", f"SPEAKER_01: {sound}"], day, reply=True)
+    for reply in ["( )", "(mm)", "[ohörbart]"]:
+        lines = ["[00:00.00] SPEAKER_00: Det var en bra dag.", f"SPEAKER_01: {reply}", "SPEAKER_00: Tycker jag."]
+        case(f"{reply} keeps the machine's word", lines, machine((0.0, "Det var en bra dag. Mm. Tycker jag.")))
+    # The place of the change decides whether the last run has machine words, so whether it is a
+    # reply after the row and the segment needs a key.
+    for first in ["mm.", "*mm*.", "(mm.)", "mm..", "\u2191mm.\u2191", "mm.=", "mm=", "mm (2s)", "mm ..=", "mm. [skrattar]", "<skrattar> mm."]:
+        lines = [f"[00:00.00] SPEAKER_00: {first}", "SPEAKER_01: Mm for sen.", "SPEAKER_00: en så huset"]
+        case(f"{first} does not move a change of speaker", lines, machine((0.0, "mm. for sen. en så huset")))
+    lines = ["[00:00.00] SPEAKER_00: Vi for dit", "SPEAKER_01: ... ja", "SPEAKER_00: och sen hem"]
+    case("the machine's dots stay words", lines, machine((0.0, "Vi for dit ... ja och sen hem")))
+    case("the machine's dots are the words of the last speaker", ["[00:00.00] SPEAKER_00: Vi for dit", "SPEAKER_01: ..."], machine((0.0, "Vi for dit ...")))
+    case("the machine's sound is the word of the last speaker", ["[00:00.00] SPEAKER_00: Vi for dit", "SPEAKER_01: [Musik]"], machine((0.0, "Vi for dit [Musik]")))
+
+    kyrka = "[00:00.00] SPEAKER_00: Det var en gammal kyrka."
+    church = machine((0.0, "Det var en gammal kyrka."), (5.0, "Ja."), (10.0, "Och sedan for vi hem."))
+    for word in ["Ja.", "*Ja.*", "*Ja*.", "\u2191Ja.\u2191", "(Ja.)", "Ja..", "Ja= och", "[skrattar] *Ja*... (2s)"]:
+        case(f"a removed timestamp is known by {word}", [f"{kyrka} {word}", last], church)
+    for word in ["[skrattar] *nej*", "ja", "Ja!", "(2s)", "*Jaså.*", "ja,", "*ja*"]:
+        case(f"a deleted line is refused with {word}", [f"{kyrka} {word}", last], church, None, {"merged_segment_without_words"})
+    for text in ["Nja...", "(Ja)", "*Ja*", "Jaha..", "Nej... Ja...", "x=", "[Musik]", "så...att", "..."]:
+        data = machine((0.0, "Det var en gammal kyrka."), (5.0, text), (10.0, "Och sedan for vi hem."))
+        case(f"the machine's {text} joined unchanged", [f"{kyrka} {text}", last], data)
+        case(f"the machine's {text} joined as another speaker's", [kyrka, f"SPEAKER_01: {text}", last], data)
+        case(f"the machine's {text} deleted", [kyrka, last], data, None, {"merged_segment_without_words"})
+    for above, below in [("Han sa (det", "var)"), ("Han sa *det", "var*"), ("Det var [hans", "bror]"), ("Ja <så", "x>")]:
+        data = machine((0.0, above), (5.0, below), (10.0, "Och sedan for vi hem."))
+        case(f"a pair across two segments, {above} {below}", [f"[00:00.00] SPEAKER_00: {above} {below}", last], data)
+    for deleted in ["hem.", "ja hem", "hem"]:
+        for word in ["hem..", "hem=", "hem (2s)", "*hem*="]:
+            data = machine((0.0, "Vi for hem,"), (5.0, deleted), (10.0, "Och sedan sov vi."))
+            lines = [f"[00:00.00] SPEAKER_00: Vi for {word}", "[00:10.00] SPEAKER_00: Och sedan sov vi."]
+            case(f"{word} does not stand for a deleted {deleted}", lines, data, None, {"merged_segment_without_words"})
+
+    def noted_part(text):
+        heard = {"speaker": "SPEAKER_00", "words": [0, 4], "text": "Det var en bra"}
+        return {"segments": {"00:00": {"parts": [heard, {"speaker": "SPEAKER_01", "words": [4, 7], "text": text, "note": "n", **({} if text == "dag tycker jag." else {"old": "dag tycker jag."})}]}}}
+
+    insert = {"insert": [{"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "Mm", "note": "n"}]}
+    # A Unicode space in the machine's "(2,5 s)": not the sign that the file has, so a reply of its own.
+    pause = {"insert": [{"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": "(2,5 s)", "note": "i"}]}
+    lines = ["[00:00.00] SPEAKER_00: Hej x", "SPEAKER_01: (2,5 s)"]
+    for space, char in SPACES:
+        case(f"a pause that the machine wrote, {space}", lines, machine((0.0, f"Hej x (2,5{char}s)")), pause, reply=True)
+    whole = "[00:00.00] SPEAKER_00: Det var en bra dag tycker jag."
+    for marked in ["*{}*", "\u2191{}\u2191", "({})", "{}="]:
+        lines = ["[00:00.00] SPEAKER_00: Det var en bra", "SPEAKER_01: " + marked.format("dag") + " tycker jag."]
+        case(f"{marked} on a word of a noted part", lines, day, noted_part("dag tycker jag."))
+        case(f"{marked} on a noted reply", [whole, "SPEAKER_01: " + marked.format("Mm")], day, insert, reply=True)
+        case(f"{marked} taken away from a noted part", ["[00:00.00] SPEAKER_00: Det var en bra", "SPEAKER_01: dag tycker jag."], day, noted_part(marked.format("dag") + " tycker jag."))
+    case("a sound added to a noted reply: the text is another", [whole, "SPEAKER_01: [skrattar] Mm"], day, insert, {"corrections_orphan_insert_note"})
+    case("a noted part with a word changed under its mark", ["[00:00.00] SPEAKER_00: Det var en bra", "SPEAKER_01: *kväll* tycker jag."], day, noted_part("dag tycker jag."), {"corrections_orphan_part_note"})
+    return cases
+
+
+# A space of each kind that Python splits a text at and a mark's own pattern may not take.
+# What may stand in brackets: what it is called, the text, whether "[...]" is a comment with it, and
+# whether a line that begins with it in "[...]" is a damaged timestamp.
+BRACKETED = [
+    ("a colon", "syftar på: rektorn", True, False),
+    ("a colon last", "trevande:", True, False),
+    ("a digit first", "2 personer skrattar", True, False),
+    ("a digit first and a colon", "2 personer: ja", True, False),
+    ("a quotation mark first", "“rektorn” är hunden", True, False),
+    ("only digits", "12", False, True),
+    ("only digits and o, O, l, I", "1oO lI", True, True),
+    ("a time with letters for digits", "0o:l1.OO", True, True),
+    ("only o, O, l, I", "oO lI", True, False),
+    ("one letter", "a", True, False),
+    ("a digit and one letter", "1 a", True, True),
+    ("a time first", "12:30 sa rektorn", True, True),
+    ("a label", "enligt SPEAKER_01: rektorn", True, False),
+]
+
+
+def comment_cases():
+    """Cases for "<...>" told from "[...]" (hljod#46): (name, lines, machine json, corrections,
+    expected rules). A matrix of what stands in the brackets, where, and on what kind of line, and
+    the cases of hljod's tests/test_transcription_marks.py that go through --proof."""
+    cases = []
+
+    def case(name, lines, data, expected=()):
+        cases.append((f"comments: {name}", lines, data, None, set(expected)))
+
+    two = machine((0.0, "Jag vet inte."), (5.0, "Ja."))
+    last = "[00:05.00] SPEAKER_00: Ja."
+    forms = {
+        "a timestamp and a label": ["[00:00.00] SPEAKER_00: {}"],
+        "a timestamp and an empty label": ["[00:00.00] : {}"],
+        "a timestamp": ["[00:00.00] {}"],
+        "a label": ["[00:00.00] SPEAKER_00: Jag", "SPEAKER_01: {}"],
+        "no label": ["[00:00.00] SPEAKER_00: Jag", "{}"],
+        "no label, below a label": ["[00:00.00] SPEAKER_00: Jag", "SPEAKER_01: vet", "{}"],
+    }
+    places = {"first": "{} vet inte.", "inside": "Jag {} vet inte.", "last": "Jag vet inte. {}", "alone": "{}"}
+    for what, text, comment, damaged in BRACKETED:
+        for signs in ("[{}]", "<{}>"):
+            bracketed = signs.format(text)
+            for place, words in places.items():
+                body = words.format(bracketed)
+                for form, lines in forms.items():
+                    expected = set()
+                    # Outside a comment the colon ends a label that nobody has.
+                    if form == "a timestamp" and ": " in body.replace(bracketed, "" if signs[0] == "[" and comment else bracketed):
+                        expected.add("unknown_label")
+                    elif " SPEAKER_01: " in body and signs[0] == "<" :
+                        expected.add("inline_label")
+                    if signs[0] == "[" and damaged and place in ("first", "alone") and form.startswith("no label"):
+                        expected.add("malformed_timestamp")
+                    whole = [line.format(body) for line in lines]
+                    if place == "alone":
+                        whole[0] += "" if len(whole) > 1 else " Jag"
+                        whole.append("SPEAKER_00: vet inte.")
+                    case(f"{bracketed} ({what}) {place}, {form}", [*whole, last], two, expected)
+
+    say = machine((0.0, "Jag vet inte."))
+    for label in ("SPEAKER_00: ", ": ", ""):
+        for text in (
+            *("[trevande:] Jag vet inte.", "[syftar på: rektorn?] Jag vet inte.", "Jag [syftar på: rektorn] vet inte."),
+            *("Jag vet inte. [fråga: vem?]", "Jag [enligt SPEAKER_01: rektorn] vet inte."),
+        ):
+            case(f"a comment with a colon is no speaker: {label}{text}", [f"[00:00.00] {label}{text}"], say)
+    for comment in ("2 personer skrattar", "50% säkert", "2:a försöket", "1,5 sekunder", "3-4 ord", "90-tal"):
+        for lines in (
+            *(["SPEAKER_00: {} Jag vet inte."], ["{} Jag vet inte."], ["SPEAKER_00: Jag {} vet inte."]),
+            *(["SPEAKER_00: Jag", "{} vet inte."], ["SPEAKER_00: Jag", "SPEAKER_00: {} vet inte."], ["SPEAKER_00: Jag vet inte.", "{}"]),
+        ):
+            first, *rest = [line.format(f"[{comment}]") for line in lines]
+            case(f"[{comment}] on its own in {lines}", [f"[00:00.00] {first}", *rest], say)
+    for stamp in (
+        *("[00:o1.00]", "[00:oo.00]", "[00:01,00]", "[00 01.00]", "[1a:00.00]", "[00.01.00]", "[00:01.00"),
+        *("[00:01.00 SPEAKER_00: Jag]", "[12]", "[00:01]", "[1", "[1 <ja>]", "[2 personer (ja)]", "[2 *så* bra]"),
+    ):
+        data = machine((0.0, "Jag vet"), (1.0, "inte."))
+        case(f"a damaged timestamp, {stamp}", ["[00:00.00] SPEAKER_00: Jag vet", f"{stamp} inte."], data, {"malformed_timestamp"})
+        case(f"a damaged timestamp first in the file, {stamp}", [f"{stamp} Jag", "[00:00.00] SPEAKER_00: vet"], data, {"malformed_timestamp"})
+    case("a comment before the first timestamp", ["[2 personer skrattar]", "[00:00.00] SPEAKER_00: Jag vet inte."], say, {"orphan_line"})
+    case("a colon outside a comment still needs a label", ["[00:00.00] [trevande:] Hon sa: ja."], machine((0.0, "Hon sa: ja.")), {"unknown_label"})
+    case("a comment with a timestamp in it is none", ["[00:00.00] SPEAKER_00: Jag [se [00:05.00] ovan] vet inte."], say, {"inline_timestamp"})
+    case("a label right after a comment", ["[00:00.00] SPEAKER_00: Jag [så: ja] SPEAKER_01: vet inte."], say, {"inline_label"})
+    case("a comment is no word of a deleted line", ["[00:00.00] SPEAKER_00: Jag vet inte. [ja: ja.]"], two, {"merged_segment_without_words"})
+    for mark in ("[suckar:]", "[syftar på: rektorn]", "[2 personer skrattar]"):
+        lines = ["[00:00.00] SPEAKER_00: Jag", f"SPEAKER_01: {mark}", "SPEAKER_00: vet inte."]
+        case(f"a reply that is only {mark}", lines, say)
+    case("the machine's [skrattar] written as <skrattar>", ["[00:00.00] SPEAKER_00: <skrattar> Ja."], machine((0.0, "[skrattar] Ja.")))
+    case("the machine's [x: y] is words", ["[00:00.00] SPEAKER_00: Vi for dit", "SPEAKER_01: [x: y]"], machine((0.0, "Vi for dit [x: y]")))
+    return cases
+
+
+SPACES = [("em space", " "), ("no-break space", " "), ("ideographic space", "　"), ("U+001F", "\x1f")]
+# Where the space stands: the text with {s} for it. With an ASCII space the first three are marks and the fourth is not.
+SPACE_PLACES = [
+    ("inside a timed pause", "Ja (2{s}s)"),
+    ("inside ( )", "Ja. ({s})"),
+    ("inside a sound", "Ja. [skrattar{s}högt]"),
+    ("just inside an emphasis", "*{s}Ja.*"),
+    ("between two words", "Ja.{s}Nej"),
+    ("before and after the text", "{s}Ja.{s}"),
+]
+
+
+def space_cases():
+    """The matrix of Unicode spaces: {space} x {where in the text} x {whose text it is}. hljod keeps
+    the space in the machine's text and in the replacements of corrections.json, and writes it as an
+    ASCII one where the parts of a line are joined to a run (_proof_runs), so a timed pause with an
+    em space is a pause in the file and words in the machine's text. hljod's verdict is the key."""
+    cases = []
+    last = "[00:10.00] SPEAKER_00: Och sedan for vi hem."
+    hem = (10.0, "Och sedan for vi hem.")
+
+    def noted(**rule):
+        return {"segments": {"00:00": rule}}
+
+    for (space, char), (place, shape) in itertools.product(SPACES, SPACE_PLACES):
+        text, plain = shape.format(s=char), shape.format(s=" ")
+
+        def case(whose, lines, data, corrections=None, expected=None):
+            cases.append((f"spaces: {space} {place}, {whose}", lines, data, corrections, expected))
+
+        heard = machine((0.0, "Hej."), (5.0, "Ja."), hem)
+        example = set() if (space, place) == ("em space", "inside a timed pause") else None
+        case("timestamped line", [f"[00:00.00] SPEAKER_00: Hej. {text}", last], heard, expected=example)
+        case("timestamped line, its own segment", ["[00:00.00] SPEAKER_00: Hej.", f"[00:05.00] SPEAKER_00: {text}", last], heard)
+        case("untimed line with a label", ["[00:00.00] SPEAKER_00: Hej.", f"SPEAKER_01: {text}", last], heard)
+        case("continuation line", ["[00:00.00] SPEAKER_00: Hej.", text, last], heard)
+
+        for whose, said in [("ASCII in the file", plain), ("the same in the file", text)]:
+            data = machine((0.0, "Hej."), (5.0, text), hem)
+            case(f"machine text, {whose}", [f"[00:00.00] SPEAKER_00: Hej. {said}", last], data)
+            case(f"machine text, another speaker, {whose}", ["[00:00.00] SPEAKER_00: Hej.", f"SPEAKER_01: {said}", last], data)
+            insert = {"insert": [{"after": "00:00", "untimed": True, "speaker": "SPEAKER_01", "text": text, "note": "n"}]}
+
+            # corrections.json: the space in each text that it holds.
+            lines = ["[00:00.00] SPEAKER_00: Hej.", f"SPEAKER_01: {said}", "SPEAKER_00: Vi ses.", last]
+            data = machine((0.0, "Hej. Ja. Vi ses."), hem)
+            parts = [
+                {"speaker": "SPEAKER_00", "words": [0, 1], "text": "Hej."},
+                {"speaker": "SPEAKER_01", "words": [1, 2], "text": text, "old": "Ja.", "note": "n"},
+                {"speaker": "SPEAKER_00", "words": [2, 4], "text": "Vi ses."},
+            ]
+            case(f"corrections.json, parts, {whose}", lines, data, noted(parts=parts))
+            split = {"replace": [["Ja.", f"{text}."]], "split": [{"text": f"{text}.", "note": "n"}]}
+            dotted = [lines[0], f"{lines[1]}.", *lines[2:]]
+            case(f"corrections.json, split, {whose}", dotted, data, noted(**split))
+            reply = ["[00:00.00] SPEAKER_00: Hej. Ja. Vi ses.", f"SPEAKER_01: {said}", last]
+            case(f"corrections.json, insert, {whose}", reply, data, insert)
+            # The replacement finds its text in the machine's only when the characters are the same.
+            data = machine((0.0, f"Hej. {text} Vi ses."), hem)
+            for old, written in [("the same", text), ("ASCII", plain)]:
+                rule = {"replace": [[written, "Jo."]], "split": [{"text": "Jo.", "note": "n"}]}
+                lines = ["[00:00.00] SPEAKER_00: Hej.", "SPEAKER_01: Jo.", "SPEAKER_00: Vi ses.", last]
+                if said == text:
+                    case(f"corrections.json, replace, {old} in old", lines, data, noted(**rule))
+            old_part = [parts[0], {**parts[1], "text": "Jo.", "old": said, "words": [1, 1 + len(plain.split())]}]
+            old_part.append({**parts[2], "words": [old_part[1]["words"][1], old_part[1]["words"][1] + 2]})
+            case(f"corrections.json, old of a part, {whose}", lines, data, noted(parts=old_part))
+    # The keys: float() takes spaces around a number, but U+001F only at the ends of the key, where
+    # str.strip() has taken it. (A key that hljod refuses is in docs/design.md as not checked.)
+    for space, char in [("ASCII space", " "), *SPACES]:
+        inside = [] if char == "\x1f" else ["00:{s}00.0", "00{s}:00.0", "00{s}:{s}00.0{s}", "00:{s}00"]
+        for key in ["{s}00:00.0{s}", "{s}00:00", *inside]:
+            rule = {"segments": {key.format(s=char): {"note": "n"}}}
+            name = f"spaces: {space}, the key {key} in corrections.json"
+            cases.append((name, ["[00:00.00] SPEAKER_00: Hej.", last], machine((0.0, "Hej."), hem), rule, None))
+    return cases
+
+
+def timed_segment(text, gaps=(), start=0.0, speaker="SPEAKER_00", speakers=None):
+    """A machine segment as hljod's tests/test_pauses.py makes it: every word lasts 0.3 s and is
+    followed by the gap with its number (0.1 s when there is none)."""
+    words, at = [], start
+    for i, word in enumerate(text.split()):
+        words.append({"word": word, "start": round(at, 3), "end": round(at + 0.3, 3), "speaker": speakers[i] if speakers else speaker})
+        at += 0.3 + (gaps[i] if i < len(gaps) else 0.1)
+    return {"start": start, "end": words[-1]["end"] if words else start + 0.5, "text": text, "speaker": speaker, "words": words}
+
+
+def hljod_proof_lines(t2p, data, *thresholds):
+    """The file that hljod's --write-proof makes from the transcript `data` (a dict)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "x_raw.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return t2p.proof_lines(t2p.load_segments_from_json(str(path)), *thresholds)
+
+
+def pause_cases(t2p):
+    """Cases for the pauses written out from the word times (hljod#13): those of hljod's
+    tests/test_pauses.py that go through --proof, files that --write-proof made, unedited and
+    edited, and segments without text, which need no line any more."""
+    cases = []
+
+    def case(name, lines, segments, corrections=None, expected=(), reply=False):
+        cases.append((f"pauses: {name}" + (" [reply]" if reply else ""), lines, {"segments": segments}, corrections, None if expected is None else set(expected)))
+
+    def written(segments, *thresholds):
+        return hljod_proof_lines(t2p, {"segments": segments}, *thresholds)
+
+    gone = {"merged_segment_without_words"}
+    three = [
+        timed_segment("Det var... en dag, men huset. Alltså", [0.1, 0.1, 0.1, 1.0, 0.6, 2.0]),
+        timed_segment("Ja...", start=20.0, speaker="SPEAKER_01"),
+        timed_segment("Hur då? Nej, [Musik] så", [1.5, 1.5, 0.1, 18.0], start=30.0),
+        timed_segment("Ja. Ja. Ja. Ja, så ja. Ja.", [0.1, 1.0, 0.1, 0.7, 0.1, 2.0], start=60.0),
+        timed_segment("Han sa: ja", [2.0], start=70.0, speaker=None),
+        timed_segment("Hej: ja", start=75.0, speaker=None, speakers=["SPEAKER_01", "SPEAKER_01"]),
+        {"start": 80.0, "end": 80.5, "text": " ", "words": []},
+        timed_segment("ja... 25 nej", [2.0, 2.0], start=90.0),
+    ]
+    for threshold in [0.5, 1.0, 1.5, 0]:
+        for gap in [15.0, 5, 0]:
+            case(f"a written file, unedited, --pause-threshold {threshold} --gap-threshold {gap}", written(three, threshold, gap), three)
+    lines = written(three)
+    case("the short reply joined with its dots taken away", [f"{lines[0]} Ja.", *lines[2:]], three)
+    case("the short reply deleted", [lines[0], *lines[2:]], three, None, gone)
+    case("a written file with a segment's own line for the one without text", [*lines[:6], "[01:20.00] SPEAKER_00:", *lines[6:]], three)
+
+    for above, deleted in [("Det var bra...", "Nej, bra."), ("Bra ja...", "Bra ja. Mm."), ("Ja...", "Ja."), ("Ja...", "Ja"), ("Ja...", "Ja..."), ("Ja", "Ja."), ("Ja.", "Ja"), ("Ja,", "Ja...")]:
+        segments = [timed_segment(above), timed_segment(deleted, start=10.0, speaker="SPEAKER_01"), timed_segment("Vi tar nästa.", start=20.0)]
+        for what, rows in [("written", written(segments)), ("as the machine has it", written(segments, 0))]:
+            text = rows[1].partition(": ")[2]
+            case(f"{deleted} deleted under {above}, {what}", [rows[0], rows[2]], segments, None, gone)
+            case(f"{deleted} joined to {above}, {what}", [f"{rows[0]} {text}", rows[2]], segments)
+            case(f"{deleted} below {above} without its timestamp, {what}", [rows[0], rows[1].partition("] ")[2], rows[2]], segments)
+    # The machine's dots may become any of these; its other stops only a pause.
+    for heard in ["Jo...", "Jo.", "Jo,", "Jo"]:
+        for said in ["Jo", "Jo.", "Jo,", "Jo..", "Jo....", "Jo (2s)", "Jo (2 s).", "Jo=", "Jo..="]:
+            segments = [timed_segment("Det var så."), timed_segment(heard, start=10.0), timed_segment("Sen.", start=20.0)]
+            case(f"the machine's {heard} joined as {said}", [f"[00:00.00] SPEAKER_00: Det var så. {said}", "[00:20.00] SPEAKER_00: Sen."], segments, None, None)
+    for pause in ["..", " (1s)", " (1 s)", "="]:
+        segments = [timed_segment("Ja. Ja. Ja. Ja.")]
+        case(f"repeated words with {pause}", [f"[00:00.00] SPEAKER_00: Ja{pause} Ja{pause} Ja. Ja."], segments)
+        case(f"repeated words with {pause}, another speaker", [f"[00:00.00] SPEAKER_00: Ja{pause} Ja{pause}", "SPEAKER_01: Ja. Ja."], segments)
+
+    # Edits of a written file with pauses, on both sides of a pause.
+    segments = [
+        timed_segment("Vi for dit. Sen kom vi hem.", [0.1, 0.1, 1.0, 0.1, 0.1, 0.6], start=0.0),
+        timed_segment("Ja, just det. Så var det.", [0.6, 0.1, 2.0], start=10.0, speaker="SPEAKER_01"),
+        timed_segment("Mm. Ja.", [1.0], start=20.0),
+    ]
+    lines = written(segments)
+    plain = [line.partition(": ")[2] for line in lines]
+    for what, old, new in [("removed", "dit... Sen", "dit Sen"), ("a full stop again", "dit... Sen", "dit. Sen"), ("longer", "dit... Sen", "dit..... Sen"), ("in figures", "dit... Sen", "dit (1 s) Sen"), ("moved", "dit... Sen kom", "dit. Sen... kom"), ("and the sentence end gone", "dit... Sen", "dit sen")]:
+        changed = lines[0].replace(old, new)
+        assert changed != lines[0], lines[0]
+        case(f"a pause {what}", [changed, *lines[1:]], segments)
+        case(f"a pause {what}, the next line joined", [f"{changed} {plain[1]}", lines[2]], segments)
+        case(f"a pause {what}, the next line deleted", [changed, lines[2]], segments, None, gone)
+    case("a change of speaker at a pause", [lines[0].replace("... Sen", "..."), "SPEAKER_01: Sen kom vi hem.", *lines[1:]], segments)
+    case("a reply at a pause", [lines[0].replace(" Sen kom vi hem.", ""), "SPEAKER_01: Mm.", "SPEAKER_00: Sen kom vi hem.", *lines[1:]], segments)
+    case("all joined", [" ".join([lines[0], *plain[1:]])], segments)
+
+    # Segments without text need no line, and go with the two that they stand between.
+    def spoken(start, text, speaker="SPEAKER_00"):
+        return {"start": start, "end": start + 1, "text": text, "speaker": speaker, "words": [{"word": w} for w in text.split()]}
+
+    def note(key, **rule):
+        return {"segments": {key: {"note": "n", **rule}}}
+
+    for empty in range(4):
+        texts = ["Ja då.", "Nej då.", "Jo då."]
+        texts.insert(empty, " ")
+        segments = [spoken(5.0 * i, text) for i, text in enumerate(texts)]
+        rows = [f"[00:{5 * i:02d}.00] SPEAKER_00: {text}" for i, text in enumerate(texts) if text.strip()]
+        key = f"00:{5 * empty:02d}"
+        name = f"segment {empty} without text"
+        case(f"{name}, no line", rows, segments)
+        case(f"{name}, its note has no row", rows, segments, note(key), {"corrections_orphan_note"})
+        case(f"{name}, a note on its merge has no row", rows, segments, note(key, merge="previous"), {"corrections_orphan_note"})
+        case(f"{name}, a reply noted after it has no place", rows, segments, {"insert": [{"after": key, "untimed": True, "speaker": "SPEAKER_01", "text": "Mm.", "note": "n"}]}, None)
+        case(f"{name}, a decimal key without a note", rows, segments, {"segments": {f"{key}.0": {"speaker": "SPEAKER_01"}}})
+        case(f"{name}, the lines after the first joined to it", [" ".join([rows[0], *(row.partition(": ")[2] for row in rows[1:])])], segments)
+        case(f"{name}, joined, with its note", [" ".join([rows[0], *(row.partition(": ")[2] for row in rows[1:])])], segments, note(key), None)
+        case(f"{name}, the second line deleted", [rows[0], rows[2]], segments, None, gone)
+        case(f"{name}, the first line deleted", rows[1:], segments, None, {"leading_segment_missing"})
+        with_line = [*rows[:empty], f"[{key}.00] SPEAKER_00:", *rows[empty:]]
+        case(f"{name}, with a line", with_line, segments, note(key))
+        case(f"{name}, a reply after the last line", [*rows, "SPEAKER_01: Mm."], segments, reply=True)
+        # A clip: counted from the first segment with text, then from the first one.
+        for late in [2.5, 7.0]:
+            moved = [{**seg, "start": seg["start"] + late, "end": seg["end"] + late} for seg in segments]
+            case(f"{name}, a clip {late} s in, counted from the first text", hljod_clip(rows), moved)
+            case(f"{name}, a clip {late} s in, counted from the first segment", with_line, moved)
+            case(f"{name}, a clip {late} s in, a line that meets nothing", [*hljod_clip(rows), "[00:59.00] SPEAKER_00: Nej."], moved, None, None)
+    close = [spoken(5.0, "Ja."), spoken(5.04, " "), spoken(9.0, "Nej.")]
+    case("a segment without text so close that the key names both", ["[00:05.00] SPEAKER_00: Ja!", "[00:09.00] SPEAKER_00: Nej."], close, None, None)
+    case("a file without lines, and no segment has text", [""], [spoken(0.0, " ")], None, None)
+    case("a line for a transcript without text", ["[00:00.00] SPEAKER_00: Ja."], [spoken(5.0, " "), spoken(8.0, "")], None, None)
+    return cases
+
+
+def hljod_clip(rows):
+    """The lines with their times counted from the first one's; lines without a time as they are."""
+    out, first = [], None
+    for row in rows:
+        stamp = re.match(r"\[(\d+):(\d+\.\d\d)\]", row)
+        if stamp:
+            at = round(int(stamp.group(1)) * 6000 + float(stamp.group(2)) * 100)
+            first = at if first is None else first
+            if at >= first:
+                row = f"[{(at - first) // 6000:02d}:{(at - first) % 6000 // 100:02d}.{(at - first) % 100:02d}]{row[stamp.end():]}"
+        out.append(row)
+    return out
+
+
+def empty_segment_cases():
+    """A noted reply next to a segment without text (hljod#38: hljod crashed on some of these)."""
+    cases = []
+    for empty in range(3):
+        for added in ["", "Mm."]:
+            for reply in ["Ja.", "Nej.", None]:
+                for after in range(3):
+                    texts = ["" if i == empty else ["Hej alla.", "Vad bra.", "Tack."][i] for i in range(3)]
+                    data = machine(*((5.0 * i, text, f"SPEAKER_0{i % 2}") for i, text in enumerate(texts)))
+                    note = {"after": f"00:{5 * after:02d}", "untimed": True, "speaker": "SPEAKER_01", "text": "Ja.", "note": "N"}
+                    lines = []
+                    for i, text in enumerate(texts):
+                        lines.append(f"[00:{5 * i:02d}.00] SPEAKER_0{i % 2}: {added if i == empty else text}".rstrip())
+                        if i == after and reply:
+                            lines.append(f"SPEAKER_01: {reply}")
+                    name = f"segment {empty} without text, {added or 'nothing'} added, reply {reply} after {after}"
+                    cases.append((name, lines, data, {"insert": [note]}, None))
+    return cases
+
+
 def untouched_cases():
     """Files hljod.nvim writes from transcripts whose texts have Unicode spaces and colons.
 
@@ -935,7 +1449,7 @@ def untouched_cases():
     return [(name, lines, data, corr, expected) for (name, _, data, corr, expected), lines in zip(cases, written)]
 
 
-def builtin_cases():
+def builtin_cases(t2p):
     """(name, proof lines, machine json, corrections, expected rules)."""
     raw = json.loads((FIXTURE / "samtal_raw.json").read_text(encoding="utf-8"))
     base = (
@@ -1334,7 +1848,7 @@ def builtin_cases():
             {"leading_segment_missing"},
         ),
         (
-            "deleted first line before an empty segment",
+            "a first segment without text has no line (accepted, hljod#13)",
             ["[00:03.00] SPEAKER_01: Ja visst.", "[00:05.00] SPEAKER_00: Bra."],
             {
                 "segments": [
@@ -1344,7 +1858,7 @@ def builtin_cases():
                 ]
             },
             None,
-            {"leading_segment_missing"},
+            set(),
         ),
         (
             "speaker change in a segment without word timestamps (accepted, hljod#25)",
@@ -1424,12 +1938,17 @@ def builtin_cases():
         ),
         *reply_cases(),
         *word_part_cases(),
+        *mark_cases(),
+        *comment_cases(),
+        *space_cases(),
+        *pause_cases(t2p),
+        *empty_segment_cases(),
         *untouched_cases(),
     ]
 
 
 def speaker_line_cases():
-    """Cases for the speaker keys (`o`, `i`): (name, lines, machine json, speaker of each line).
+    """Cases for the speaker keys (`o`, `i`, `I`, `p`): (name, lines, machine json, speaker of each line).
 
     The speaker of a line is what hljod gives it: its own label, else the speaker above it in the
     segment, else (the segment's first line) the transcript's. The plugin writes the label of the
@@ -1445,7 +1964,7 @@ def speaker_line_cases():
             {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
         ),
         (
-            "i: the moved text is the new speaker's, the line below keeps its own",
+            "I: the moved text is the new speaker's, the line below keeps its own",
             ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
             one,
             {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
@@ -1467,6 +1986,36 @@ def speaker_line_cases():
             ["[00:00.00] Hej alla. Vad sa du?", "SPEAKER_01: Mm.", "Eva: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
             machine((0.0, "Hej alla. Vad sa du?", "Eva"), (5.0, "Tack.", "SPEAKER_01")),
             {1: "Eva", 2: "SPEAKER_01", 3: "Eva", 4: "SPEAKER_01"},
+        ),
+        (
+            "i: the reply between, the moved text and the line below keep the speaker of the line",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", "Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_00", 5: "SPEAKER_01"},
+        ),
+        (
+            "i: the speaker of the line is the transcript's and is written on the moved text",
+            ["[00:00.00] Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Vad sa du?", "[00:05.00] SPEAKER_01: Tack."],
+            machine((0.0, "Hej alla. Vad sa du?", "SPEAKER_00"), (5.0, "Tack.", "SPEAKER_01")),
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
+        ),
+        (
+            "p: a changed label, the line below that followed it keeps its speaker",
+            ["[00:00.00] SPEAKER_01: Hej alla. Vad sa du?", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_01", 2: "SPEAKER_00", 3: "SPEAKER_01"},
+        ),
+        (
+            "p: a label written on a plain line, the line below that followed it keeps its speaker",
+            ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Vad sa du?", "SPEAKER_00: Och sen fortsatte jag.", "[00:05.00] SPEAKER_01: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_01", 3: "SPEAKER_00", 4: "SPEAKER_01"},
+        ),
+        (
+            "p: a label written on a timestamped line that had none",
+            ["[00:00.00] SPEAKER_00: Hej alla. Vad sa du?", "[00:05.00] SPEAKER_00: Tack."],
+            one,
+            {1: "SPEAKER_00", 2: "SPEAKER_00"},
         ),
         (
             "without the label the line below follows the new speaker",
@@ -1509,10 +2058,12 @@ def report_speaker_lines(t2p):
     return ok
 
 
-def report_case(name, expected, hljod, plugin, message, inserts):
+def report_case(name, expected, hljod, plugin, message, inserts, reading=None):
     """Print one case; returns True when the case counts as agreeing."""
     rules = {rule for rule, _ in hljod}
     why = agreement(hljod, plugin)
+    if reading:
+        why.append(f"hljod reads the part {reading[0]}, hljod.nvim {reading[1]}")
     if rules and rules <= UNCHECKED:
         status = "NOT CHECKED" if not plugin else "FAIL"
     elif why or (expected is not None and rules != expected):
@@ -1520,7 +2071,7 @@ def report_case(name, expected, hljod, plugin, message, inserts):
     else:
         status = "PASS"
     # An accepted file has new replies exactly when the case is marked [reply].
-    if not hljod and (inserts > 0) != ("[reply]" in name):
+    if expected is not None and not hljod and (inserts > 0) != ("[reply]" in name):
         status = "FAIL"
         why.append(f"hljod accepts with {inserts} new replies")
     shown = sorted({(rule, lnum) for rule, lnum in hljod}, key=str)
@@ -1688,8 +2239,159 @@ def random_inserts(rng, segments):
     return {"insert": inserts, **({"speakers": names} if names else {})}
 
 
+# How a mark is put on a word, or on a few words in a row ("{}").
+WORD_MARKS = [
+    *["*{}*", "*{}*", "({})", "\u2191{}\u2191", "\u2193{}\u2193", "{}=", "{}..", "{}...", "{}.....", "{} ..", "{} ="],
+    *["{} (2s)", "{} (2,5 s)", "{} [skrattar]", "<skrattar h\u00f6gt> {}", "{} ( )", "*({})*", "(*{}*..)", "\u2191{}", "[{}]", "<{}>"],
+    *["[trevande:] {}", "{} [syftar på: rektorn]", "[2 personer skrattar] {}", "[“{}”?]", "[{}: {}]", "<{}: ja>", "[12] {}"],
+]
+# A text that is nothing but marks, or that stands for words nobody heard.
+MARK_REPLIES = ["[skrattar]", "<skrattar>", "(2s)", "..", "( )", "[ohörbart]", "(OHÖRBART)", "(mm)", "*Mm.*", "Ja..", "=", "([skrattar])"] + ["[suckar:]", "[2 personer: ja]", "[1 a] så", "[12:30 så]", "[“ja”?]"]
+
+
+def with_marks(rng, text, refused=0.0):
+    """`text` with one to three marks: on a word or a few, in the place of the full stop or comma
+    of one, taken away again, or (with the chance `refused`) two asterisks, which --proof refuses."""
+    words = text.split(" ")
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        first = rng.randrange(len(words))
+        last = min(len(words), first + rng.choice([1, 1, 1, 2, 3]))
+        said = " ".join(words[first:last])
+        if rng.random() < refused:
+            said = rng.choice(["**{}**", "{}**", "** {}"]).format(said)
+        elif rng.random() < 0.15:
+            said = re.sub(r"[*()=\u2191\u2193\[\]<>]|\.\.+", "", said) or said
+        else:
+            mark = rng.choice(WORD_MARKS)
+            if rng.random() < 0.4:
+                said = said.rstrip(".,") or said
+            said = mark.replace("{}: {}", "{}: ja").format(said)
+        words[first:last] = [said]
+    return " ".join(words)
+
+
+def mark_edit(rng, lines, pick):
+    """Marks in the text of line `pick` (not in its timestamp or label), or a reply of marks."""
+    lines = list(lines)
+    if rng.random() < 0.25:
+        # What stands in brackets decides how the line is read when it has no timestamp or label:
+        # on a line of its own, or before the last words of this one, which move to the next.
+        bracketed = rng.choice(["[{}]", "[{}]", "<{}>"]).format(rng.choice(BRACKETED)[1])
+        words = lines[pick].split(" ")
+        cut = rng.randrange(2, len(words) + 1) if len(words) > 2 else len(words)
+        label = rng.choice(["", "", "", "SPEAKER_00: ", "SPEAKER_01: "])
+        lines[pick : pick + 1] = [" ".join(words[:cut]), " ".join([label + bracketed, *words[cut:]])]
+        return lines
+    if rng.random() < 0.2:
+        label = rng.choice(["SPEAKER_00: ", "SPEAKER_01: ", "SPEAKER_02: ", ""])
+        lines.insert(pick + 1, label + rng.choice(MARK_REPLIES))
+        return lines
+    head = re.match(r"^(?:\[[^\]]*\] )?(?:[^\s:]+: )?", lines[pick]).group()
+    text = lines[pick][len(head) :]
+    if text:
+        lines[pick] = head + with_marks(rng, text, refused=0.04)
+    return lines
+
+
+def pause_join(rng, lines, pick):
+    """Line `pick` + 1 without its timestamp, joined to the line above or left as a line of its own,
+    with a timed pause in the place of its last stop: the pause alone says that the word is the
+    machine's, and with a Unicode space in it hljod reads it so in the file but not in the
+    machine's text. That decides something only when the line has one word, so such a line is
+    taken when there is one."""
+    lines = list(lines)
+    single = [i for i, line in enumerate(lines) if i and re.match(r"\[[^\]]*\] (?:[^\s:]+: )?[^\s.,]+[.,]$", line)]
+    if single and rng.random() < 0.8:
+        pick = rng.choice(single) - 1
+    if pick + 1 >= len(lines):
+        return lines
+    body = re.sub(r"^\[[^\]]*\] ", "", lines[pick + 1]).rstrip(" .,")
+    said = re.sub(r"^[^\s:]+: ", "", body)
+    pause = rng.choice(["(2{}s)", "(2,5{}s)"]).format(rng.choice([" ", "", *rng.sample(UNICODE_SPACES, 3)]))
+    if rng.random() < 0.5:
+        lines[pick : pick + 2] = [f"{lines[pick]} {said} {pause}"]
+    else:
+        lines[pick + 1] = f"{rng.choice([body, said])} {pause}"
+    return lines
+
+
+PAUSE = re.compile(r"\.{2,}| \(\d[\d.,]* ?s\)")
+# --pause-threshold and --gap-threshold of a file that hljod writes.
+THRESHOLDS = [(0.5, 15.0), (0.5, 15.0), (0.5, 15.0), (1.0, 15.0), (1.5, 5.0), (0.5, 0), (0, 15.0)]
+
+
+def dots_edit(rng, lines, pick):
+    """An edit of a pause that the file has (hljod#13), on line `pick` or, when it has none, on
+    another: taken away, with or without the sentence end, made longer or shorter, given in
+    figures, or moved to another word; and now and then the line below is joined to it or deleted."""
+    lines = list(lines)
+    having = [i for i, line in enumerate(lines) if PAUSE.search(line, line.find("]") + 1)]
+    if not having:
+        return lines
+    pick = pick if pick in having else rng.choice(having)
+    line = lines[pick]
+    match = rng.choice(list(PAUSE.finditer(line, line.find("]") + 1)))
+    new = rng.choice(["", "", ".", ".", ",", "..", "...", ".....", " (2s)", " (1,5 s)", "=", "moved"])
+    if new == "moved":
+        words = (line[: match.start()] + line[match.end() :]).split(" ")
+        at = rng.randrange(1, len(words)) if len(words) > 1 else 0
+        words[at] = words[at].rstrip(".,") + match.group().strip()
+        lines[pick] = " ".join(words)
+    else:
+        after = line[match.end() :]
+        if new == "" and rng.random() < 0.5:
+            after = after[:1] + after[1:2].lower() + after[2:]
+        lines[pick] = line[: match.start()] + new + after
+    if pick + 1 < len(lines) and rng.random() < 0.4:
+        below = re.sub(r"^\[[^\]]*\] ", "", lines.pop(pick + 1))
+        action = rng.choice(["delete", "join", "join", "own line"])
+        if action == "join":
+            lines[pick] += " " + re.sub(r"^[^\s:]*: ", "", below)
+        elif action == "own line":
+            lines.insert(pick + 1, below)
+    return lines
+
+
+def with_gaps(rng, data):
+    """The transcript `data` with word times where it has none, and with pauses: in half of the
+    segments some words come later, so that --write-proof has gaps of every length to write."""
+    data = json.loads(json.dumps(data))
+    for seg in data["segments"]:
+        words = seg.get("words") or []
+        if seg.get("start") is None or not words:
+            continue
+        if [word["word"] for word in words] != seg["text"].split() and rng.random() < 0.8:
+            words = seg["words"] = [{"word": word} for word in seg["text"].split()]
+        at, shift, paused = seg["start"], 0.0, rng.random() < 0.5
+        for word in words:
+            if "start" not in word:
+                word["start"], word["end"] = at, at + 0.2
+                at += 0.25
+            word["start"], word["end"] = round(word["start"] + shift, 3), round(word["end"] + shift, 3)
+            word.setdefault("speaker", seg.get("speaker") or "SPEAKER_00")
+            if paused and rng.random() < 0.3:
+                shift += rng.choice([0.3, 0.5, 0.7, 1.0, 1.2, 2.0, 6.0, 20.0])
+    return data
+
+
+def samtal_with_marks(rng, raw, base):
+    """The fixture as if the machine had written some of the signs itself: the same marks in the
+    segments' texts and in the lines of the unedited file. Some segments are one word (the fixture
+    has none), which pause_join needs."""
+    raw, base = json.loads(json.dumps(raw)), list(base)
+    for seg in rng.sample(raw["segments"], min(len(raw["segments"]), rng.choice([2, 4, 8]))):
+        text = seg["text"].strip()
+        rows = [i for i, line in enumerate(base) if text and line.endswith(": " + text)]
+        if len(rows) == 1:
+            marked = rng.choice(["Ja.", "Nej.", "Jo,", "Ja...", "ja.. nej", "Ja"]) if rng.random() < 0.4 else with_marks(rng, text)
+            base[rows[0]] = base[rows[0]][: -len(text)] + marked
+            seg["text"] = marked
+    return raw, base
+
+
 def fuzz_samtal_cases(count, seed, t2p, tmpdir):
-    """Random edits of the fixture: (name, lines, machine json, corrections, None)."""
+    """Random edits of the fixture: (name, lines, machine json, corrections, None). In a third of
+    the cases the machine's own text has marks."""
     raw = json.loads((FIXTURE / "samtal_raw.json").read_text(encoding="utf-8"))
     base = (
         (FIXTURE / "samtal_proof.txt")
@@ -1702,6 +2404,8 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
 
     def mutate(lines):
         lines = list(lines)
+        if not lines:
+            return lines
         pick = rng.randrange(len(lines))
         kind = rng.choice(
             [
@@ -1725,12 +2429,28 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
                 "speaker",
                 "speaker",
                 "speaker",
+                "mark",
+                "mark",
+                "mark",
+                "mark",
+                "pause",
+                "dots",
+                "dots",
+                "dots",
             ]
         )
         line = lines[pick]
         match = re.match(r"^(\[[^\]]*\]) (.*)$", line)
         if kind == "speaker":
             lines = speaker_edit(rng, lines, pick)
+        elif kind == "mark":
+            lines = mark_edit(rng, lines, pick)
+        elif kind == "pause":
+            lines = pause_join(rng, lines, pick)
+        elif kind == "dots":
+            lines = dots_edit(rng, lines, pick)
+            if rng.random() < 0.3 and len(lines) > 1:
+                del lines[rng.randrange(len(lines))]
         elif kind == "delete":
             del lines[pick]
         elif kind == "strip_ts" and match:
@@ -1801,7 +2521,16 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
         return lines
 
     cases = []
+    plain_raw, plain_base = raw, base
     for number in range(count):
+        raw, base = samtal_with_marks(rng, plain_raw, plain_base) if rng.random() < 0.33 else (plain_raw, plain_base)
+        if rng.random() < 0.5:
+            # The file that hljod writes from a transcript with pauses (hljod#13).
+            raw = with_gaps(rng, raw)
+            base = hljod_proof_lines(t2p, raw, *rng.choice(THRESHOLDS))
+            if rng.random() < 0.1:
+                cases.append((f"written {number}", base, raw, None, None))
+                continue
         lines = base
         for _ in range(rng.choice([1, 1, 2, 3, 4, 6])):
             lines = mutate(lines)
@@ -1814,6 +2543,8 @@ def fuzz_samtal_cases(count, seed, t2p, tmpdir):
                 for _ in range(rng.choice([0, 1, 1, 2])):
                     lines = mutate(lines)
         lines = unicode_spaces(rng, lines)
+        if rng.random() < 0.06:
+            lines = hljod_clip(lines)
         cases.append((f"fuzz {number}", lines, raw, corrections, None))
     return cases
 
@@ -1826,14 +2557,42 @@ UNICODE_SPACES = (
 )
 
 
+# Where a space may stand inside a mark: in round, square and angle brackets (not a timestamp's)
+# and just inside an asterisk.
+IN_BRACKETS = re.compile(r"\((?=[^()]*\))|\[(?=[^\[\]]*\])(?!\d+:)|<(?=[^<>]*>)")
+
+
+def space_in_mark(rng, line):
+    """`line` with a Unicode space inside one of its marks, or None when it has none: in the place
+    of a space there, or put in after the opening sign, before the closing one or after a number."""
+    spots = []  # (from, to): what the space takes the place of
+    for match in IN_BRACKETS.finditer(line):
+        start = match.end()
+        end = start + re.search(r"[)\]>]", line[start:]).start()
+        spots += [(start, start), (end, end)]
+        inside = [m.span() for m in re.finditer(r" |(?<=\d)(?=s)", line[start:end])]
+        spots += [(start + a, start + b) for a, b in inside] * 3
+    spots += [(m.start() + side, m.start() + side) for m in re.finditer(r"\*", line) for side in (0, 1)]
+    if not spots:
+        return None
+    start, end = rng.choice(spots)
+    return line[:start] + rng.choice(UNICODE_SPACES) + line[end:]
+
+
 def unicode_spaces(rng, lines):
-    """Some single spaces after a timestamp or a label, or between words, become Unicode spaces."""
-    if rng.random() >= 0.4:
+    """Some single spaces after a timestamp or a label, or between words, become Unicode spaces,
+    and some marks get one inside."""
+    if rng.random() >= 0.5:
         return lines
     lines = list(lines)
     for _ in range(rng.choice([1, 1, 2, 3])):
         if not lines:
             break
+        marked = [i for i, line in enumerate(lines) if space_in_mark(random.Random(0), line)]
+        if marked and rng.random() < 0.6:
+            pick = rng.choice(marked)
+            lines[pick] = space_in_mark(rng, lines[pick])
+            continue
         pick = rng.randrange(len(lines))
         spots = [m.end() - 1 for m in re.finditer(r"\] |: | ", lines[pick])]
         if spots:
@@ -1908,8 +2667,12 @@ def synthetic_transcript(rng):
         text = " ".join(
             rng.choice(VOCAB) for _ in range(rng.choice([0, 1, 2, 3, 4, 5]))
         )
+        if rng.random() < 0.15:
+            text = rng.choice(["Ja.", "Nej.", "Jo,", "Ja...", "Ja... nej.", "Ja", "Nej..."])
         if text and rng.random() < 0.15:
             text += " " + text.split()[-1]  # a repeated last word
+        if text and rng.random() < 0.2:
+            text = with_marks(rng, text)  # signs the machine wrote itself
         words_of_text = text.split()
         text = spaced_text(rng, text)
         seg = {
@@ -1963,12 +2726,23 @@ def synthetic_edit(rng, lines):
             + ["dedup"] * 2
             + ["dotreply"] * 2
             + ["speaker"] * 5
+            + ["mark"] * 6
+            + ["pause"] * 2
+            + ["dots"] * 4
             + ["strip", "word", "label", "split", "delete", "punct", "addtext", "join"]
         )
         line = lines[pick]
         head, _, body = line.partition("] ")
         if kind == "speaker":
             lines = speaker_edit(rng, lines, pick)
+        elif kind == "mark":
+            lines = mark_edit(rng, lines, pick)
+        elif kind == "pause":
+            lines = pause_join(rng, lines, pick)
+        elif kind == "dots":
+            lines = dots_edit(rng, lines, pick)
+            if rng.random() < 0.3 and len(lines) > 1:
+                del lines[rng.randrange(len(lines))]
         elif kind == "strip" and line.startswith("["):
             lines[pick] = body if rng.random() < 0.5 else body.split(": ", 1)[-1]
         elif kind == "word":
@@ -2067,6 +2841,9 @@ def synthetic_corrections(rng, data):
             key = f"{int(start // 60):02d}:{int(start % 60):02d}"
         else:
             key = f"{int(start // 60):02d}:{start % 60:04.1f}"
+            if rng.random() < 0.15:  # float() takes a space around a number, but not these four
+                space = rng.choice([" ", *(char for char in UNICODE_SPACES if not "\x1c" <= char <= "\x1f")])
+                key = rng.choice([key.replace(":", ":" + space), key.replace(":", space + ":"), space + key + space])
         segments[key] = {"note": "n"}
     if rng.random() < 0.2:
         segments["09:59"] = {"note": "gone"}
@@ -2111,6 +2888,13 @@ def fuzz_synthetic_cases(count, seed, t2p, tmpdir):
             cases.append((f"untouched {number}", plugin_lines, data, None, None))
             continue
         base = plugin_lines if rng.random() < 0.5 else synthetic_proof(data)
+        if rng.random() < 0.5:
+            # The file that hljod writes from a transcript with pauses (hljod#13).
+            data = with_gaps(rng, data)
+            base = hljod_proof_lines(t2p, data, *rng.choice(THRESHOLDS))
+            if rng.random() < 0.15:
+                cases.append((f"written {number}", base, data, None, None))
+                continue
         lines = unicode_spaces(rng, synthetic_edit(rng, base))
         corrections = synthetic_corrections(rng, data)
         if rng.random() < 0.4:
@@ -2121,12 +2905,54 @@ def fuzz_synthetic_cases(count, seed, t2p, tmpdir):
                 for _ in range(rng.choice([0, 1, 1, 2])):
                     lines = synthetic_edit(rng, lines)
                 lines = unicode_spaces(rng, lines)
+        if rng.random() < 0.06:
+            lines = hljod_clip(lines)
         cases.append((f"synthetic {number}", lines, data, corrections, None))
     return cases
 
 
-def run_fuzz(t2p, count, seed, source, tmpdir):
-    """Compare on random edits; returns True when no case disagrees."""
+def has_marks(t2p, lines, machine):
+    """True when the file or the machine's text has anything that hljod reads as a mark, or the
+    asterisks it refuses."""
+    texts = [*lines, *(str(seg.get("text") or "") for seg in machine["segments"])]
+    return any("**" in text or t2p.read_marks(text)[1] for text in texts)
+
+
+def has_pauses(t2p, lines, machine):
+    """True when the file or the machine's text has a pause: dots in a row, a time in figures, "="."""
+    texts = [*lines, *(str(seg.get("text") or "") for seg in machine["segments"])]
+    return any(re.search(r"\.{2,}|=", text) or t2p._TIMED_PAUSE.search(text) for text in texts)
+
+
+def has_brackets(t2p, lines, machine):
+    """True when the file or the machine's text has a "[" or a "<" that is not a timestamp's (a
+    damaged one counts as a timestamp here, so such a file is among those without)."""
+    texts = [*lines, *(str(seg.get("text") or "") for seg in machine["segments"])]
+    return any(re.search(r"[\[<]", re.sub(r"^\[[\d:.,]+\]", "", text)) for text in texts)
+
+
+def report_baseline(t2p, cases, verdicts, older, without):
+    """How the verdicts differ from those of another hljod.nvim checkout, file by file: every
+    difference in a file without marks or pauses (`without`), and the number in the others."""
+    has = {"marks": has_marks, "pauses": has_pauses, "brackets": has_brackets}[without]
+    marked = collections.Counter()
+    plain = collections.Counter()
+    for name, lines, machine, corrections, _ in cases:
+        now, before = ({(p["rule"], p.get("lnum")) for p in v[name]} for v in (verdicts, older))
+        kind = marked if has(t2p, lines, machine) else plain
+        kind["cases"] += 1
+        if now == before:
+            continue
+        kind["differ"] += 1
+        if kind is plain:
+            print(f"DIFFERS without {without}: {name}: before {sorted(before, key=str)} now {sorted(now, key=str)}")
+            print("\n".join(lines) + f"\n  machine {[s.get('text') for s in machine['segments']]}\n  corrections {corrections}")
+    print(f"against the other checkout: without {without} {dict(plain)}, with {without} {dict(marked)}")
+
+
+def run_fuzz(t2p, count, seed, source, tmpdir, checkout, baseline=None, without="marks"):
+    """Compare the hljod.nvim in `checkout` on random edits; returns True when no case disagrees.
+    `baseline` is another checkout whose verdicts are compared too (report_baseline)."""
     make = fuzz_synthetic_cases if source == "synthetic" else fuzz_samtal_cases
     cases = make(count, seed, t2p, tmpdir)
     manifest, texts, paths = [], {}, {}
@@ -2143,21 +2969,45 @@ def run_fuzz(t2p, count, seed, source, tmpdir):
             corrections_path.write_text(json.dumps(corrections), encoding="utf-8")
             entry["corrections"] = str(corrections_path)
         manifest.append(entry)
-    verdicts = nvim_verdicts(manifest)
+    verdicts = nvim_verdicts(manifest, checkout)
+    readings = nvim_readings(manifest, checkout)
+    if baseline:
+        report_baseline(t2p, cases, verdicts, nvim_verdicts(manifest, baseline), without)
     stats = {"accepted": 0, "refused": 0, "unchecked": 0, "disagree": 0}
     tally = collections.Counter()
     reached = collections.Counter()
-    for name, _, _, corrections, _ in cases:
+    for name, lines, machine, corrections, _ in cases:
         try:
             hljod, message, inserts = hljod_verdict(t2p, paths[name], texts[name], corrections)
         except Exception as exc:  # noqa: BLE001 (a crash in hljod is a finding, not a stop)
             hljod, message, inserts = [("crash", None)], repr(exc), 0
         plugin = verdicts[name]
         why = ["hljod crashed"] if hljod == [("crash", None)] else agreement(hljod, plugin)
-        if name.startswith("untouched") and not why and (hljod or plugin):
+        if not why and readings and (reading := misread(t2p, paths[name], texts[name], corrections, readings[name])):
+            why = [f"hljod reads the part {reading[0]}, hljod.nvim {reading[1]}"]
+        if any(re.match(r"\[\d", line) and t2p._starts_with_comment(line) for line in lines):
+            reached["files with a line that begins with a comment and a digit"] += 1
+        if any(t2p._without_comment_colons(line) != line for line in lines):
+            reached["files with a colon in a comment"] += 1
+        # (A transcript in which the machine itself wrote "**" is refused by both.)
+        if name.startswith("untouched") and not why and any(r != "strong_emphasis" for r, _ in hljod):
             why = ["a file hljod.nvim wrote from the transcript was refused: " + message[:200]]
         if name.startswith("untouched"):
             reached["untouched generated files"] += 1
+        # A pause is a change of the text, so a segment that has one needs a key of its own.
+        if name.startswith("written"):
+            # (From a transcript without text it writes an empty file, which it does not read.)
+            if lines and not why and any(r not in ("strong_emphasis", "ambiguous_key") for r, _ in hljod):
+                why = ["a file that --write-proof wrote was refused: " + message[:200]]
+            reached["files --write-proof wrote, unedited, " + ("refused" if hljod else "accepted")] += 1
+        if any(PAUSE.search(line) for line in lines):
+            reached["files with a pause"] += 1
+        if has_marks(t2p, lines, machine):
+            reached["files with marks, " + ("refused" if hljod else "accepted")] += 1
+        if any(re.search(r"[(\[<*][^\S ]|\(\d[\d.,]*[^\S ]s\)|[(\[<][^)\]>]*[^\S ][^(\[<]*[)\]>]", line) for line in lines):
+            reached["files with a Unicode space inside a mark"] += 1
+        if any(t2p.read_marks(str(seg.get("text") or ""))[1] for seg in machine["segments"]):
+            reached["files with marks in the machine's text"] += 1
         rules = {rule for rule, _ in hljod}
         if why:
             stats["disagree"] += 1
@@ -2192,7 +3042,7 @@ def run_fuzz(t2p, count, seed, source, tmpdir):
     return stats["disagree"] == 0
 
 
-def check_chars():
+def check_chars(checkout):
     """Compare _bare_words of hljod with proof_rules.bare_words for every code point."""
     words = []
     for code in range(0x20, 0x110000):
@@ -2204,25 +3054,11 @@ def check_chars():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "words.txt"
         path.write_text("\n".join(words) + "\n", encoding="utf-8")
-        run = subprocess.run(
-            [
-                "nvim",
-                "--headless",
-                "--noplugin",
-                "-u",
-                "NONE",
-                "-l",
-                str(ROOT / "scripts" / "bare_words.lua"),
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    lua = [json.loads(line) for line in run.stdout.split("\n") if line]
+        out, lacks = run_lua("bare_words.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the words", checkout, lacks)
+        return True
+    lua = [json.loads(line) for line in out.split("\n") if line]
     # hljod's _bare_words, per word.
     def bare(word):
         return [re.sub(r"[^\w]+", "", w).casefold() or w for w in word.split()]
@@ -2234,7 +3070,133 @@ def check_chars():
     return not wrong
 
 
-def check_costs(t2p):
+# What check_marks puts together at random: the marks, halves of them, what is nearly a mark, the
+# spaces, digits and letters of Python's Unicode classes, and the characters hljod reads with.
+MARK_PIECES = [
+    *["*", "*", "*", "(", ")", "[", "]", "<", ">", "=", ".", "..", "...", ",", "?", "!", "-", "_"],
+    *["\u2191", "\u2193", " ", " ", " ", " ", "\u00a0", "\u2003", "\x1f", "\t", "s", "S", "\u017f"],
+    *["2", "14", "\u0662", "\u0969", "\u00b2", "\u2167", "\u0301", "\ue000", "\ue001", "\ue002", "\u20ac"],
+    *["hus", "\u00e5", "\u00d6l", "ja", "Nej.", "\u4e2d", "\U0001d7d9", "\U0001f600", "ohörbart", "OHÖRBART", "oho\u0308rbart"],
+    *["*så*", "<skrattar>", "[skrattar högt]", "[a, b. c-d]", "[a: b]", "[så:]", "[2 hus: ja]", "[“ja”?]", ":", ":", "(2s)", "(2 s)", "(2,5 s)", "(1.5s)", "(2  s)", "(2 S)"],
+    *["( )", "()", "[ohörbart]", "<Ohörbart>", "( ohörbart\u00a0)", "(ja)", "(..)", "x=", "= ", "\u2191så\u2191", "\u00d6="],
+]
+
+
+# Words of which many are alike, so that the alignment and the word diff have near ties.
+ROW_WORDS = ["hem", "hem.", "hem,", "hem...", "ja..", "ja (2s)", "Ja...", "ja", "Ja.", "Ja", "nej", "så", "så.", "och", "for", "...", "(ja)", "[Musik]", "x=", "..", "*så*"]
+
+
+def row_case(rng):
+    """One row of the file for check_marks: the texts of its machine segments, of its speaker runs
+    (the machine's words with words changed, marks put on and divided anywhere) and their whole."""
+    group = [" ".join(rng.choice(ROW_WORDS) for _ in range(rng.randint(1, 5))) for _ in range(rng.randint(1, 4))]
+    words = " ".join(group).split()
+    for _ in range(rng.choice([0, 1, 2, 4])):
+        at = rng.randrange(len(words) + 1)
+        words[at : at + rng.choice([0, 1, 1, 2, 4])] = rng.choice([[], [rng.choice(ROW_WORDS)], [rng.choice(MARK_REPLIES)]])
+    cuts = sorted({0, len(words), *(rng.randrange(len(words) + 1) for _ in range(rng.choice([0, 1, 2, 3])))})
+    runs = [" ".join(words[a:b]) for a, b in zip(cuts, cuts[1:], strict=False)]
+    for _ in range(rng.choice([0, 1, 2])):
+        runs.insert(rng.randrange(len(runs) + 1), rng.choice(MARK_REPLIES + REPLIES))
+    runs = [with_marks(rng, run) if rng.random() < 0.5 else run for run in runs if run] or ["ja"]
+    runs = [" ".join(run.split()) for run in runs]
+    return [group, runs, " ".join(runs)]
+
+
+def hljod_row(t2p, group, runs, new_text):
+    """The ranges of _align_runs and the segments (1-based) that _deleted_members finds gone."""
+    members = [{"text": text, "time": f"{n} \u2013 "} for n, text in enumerate(group, start=1)]
+    base = " ".join(group)
+    ranges, _ = t2p._align_runs(base, [(1, str(n), run) for n, run in enumerate(runs)])
+    row = {"lnum": 1, "group": members, "seg": members[0], "base": {"text": base}, "new_text": new_text}
+    gone = [int(re.search(r"segmentet vid (\d+) ", text).group(1)) for text in t2p._deleted_members(row)]
+    return {"ranges": [list(span) for span in ranges], "missing": gone}
+
+
+# What read_marks.lua leaves out when the checkout it runs has no such function.
+MARK_FIELDS = {
+    "parser.without_comment_colons": ["masked"],
+    "parser.damaged_timestamp": ["damaged"],
+    "proof_rules.row_reading": ["ranges", "missing"],
+}
+
+
+def check_marks(t2p, count, seed, checkout):
+    """Compare hljod's read_marks and _unmarked_word with proof_rules', on `count` random texts of
+    MARK_PIECES, half of them read against a machine text that shares pieces with them, and every
+    code point (below U+30000) where a character class decides: beside an asterisk, inside a sound,
+    in a timed pause, in an uncertain hearing and before "="; and, on `count` random rows, the
+    machine words each speaker run stands for (_align_runs) and the merged segments that keep no
+    word (_deleted_members). Each text is also taken as a line: which colons stand in a comment
+    (_without_comment_colons) and whether it is a damaged timestamp (_starts_with_comment)."""
+    rng = random.Random(seed)
+    cases = []
+    for _ in range(count):
+        pieces = [rng.choice(MARK_PIECES) for _ in range(rng.randint(1, 12))]
+        joiner = rng.choice(["", "", " "])
+        text = joiner.join(pieces)
+        keep = None
+        if rng.random() < 0.5:
+            kept = [p for p in pieces if rng.random() < 0.7] + rng.sample(MARK_PIECES, 2)
+            keep = rng.choice([joiner, " "]).join(kept) if rng.random() < 0.7 else text
+        if rng.random() < 0.2:
+            text = rng.choice(["[2", "[12:", "[12:3", "[0o", "[1 ", "[\u0662"]) + text + rng.choice(["]", ""])
+        cases.append((text, keep))
+    for code in range(1, 0x30000):
+        char = chr(code)
+        if not 0xD800 <= code < 0xE000 and char not in "\r\n":
+            cases.append((f"{char}*{char}a* [a{char}b] ({char}s) (2 {char}) [{char}] ({char}) {char}= *a*{char}", None))
+            cases.append((f"[{char}1{char}x: {char}{char}] [{char}:] <a{char}:> a:", None))
+            cases.append((f"[1{char}{char}: ]", None))
+    rows = [{"row": row_case(rng)} for _ in range(count)]
+    texts = len(cases)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "cases.json"
+        path.write_text(json.dumps(cases + rows), encoding="utf-8")
+        out, lacks = run_lua("read_marks.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the marks", checkout, lacks)
+        return True
+    if lacks:
+        skipped("a part of the comparison", checkout, lacks)
+    absent = {field for name in lacks for field in MARK_FIELDS[name]}
+    wrong, marked = [], 0
+    lines = [line for line in out.split("\n") if line]
+    for (text, keep), line in zip(cases, lines[:texts], strict=True):
+        words, marks = t2p.read_marks(text, keep or "")
+        marked += bool(marks)
+        want = {
+            "words": [word for word, _ in words],
+            "on": [on for _, on in words],
+            "unmarked": [t2p._unmarked_word(word) for word in text.split()],
+            "masked": t2p._without_comment_colons(text),
+            "damaged": bool(re.match(r"\[\d", text)) and not t2p._starts_with_comment(text),
+        }
+        # An empty Lua table is an object in JSON.
+        got = {field: [] if value == {} else value for field, value in json.loads(line).items()}
+        want = {field: value for field, value in want.items() if field not in absent}
+        if want != got:
+            wrong.append((text, keep, want, got))
+    print(f"{len(cases)} texts ({marked} with marks), {len(wrong)} differ")
+    for text, keep, want, got in wrong[:10]:
+        print(f"  {text!r} (machine {keep!r})\n    hljod {want}\n    nvim  {got}")
+    wrong_rows, gone, missed = [], 0, 0
+    if absent & {"ranges", "missing"}:
+        return not wrong
+    for case, line in zip(rows, lines[texts:], strict=True):
+        want = hljod_row(t2p, *case["row"])
+        got = {field: value or [] for field, value in json.loads(line).items()}
+        gone += bool(want["missing"])
+        missed += any(first == last for first, last in want["ranges"])
+        if want != got:
+            wrong_rows.append((case["row"], want, got))
+    print(f"{len(rows)} rows ({gone} with a segment gone, {missed} with a missed reply), {len(wrong_rows)} differ")
+    for row, want, got in wrong_rows[:10]:
+        print(f"  {row}\n    hljod {want}\n    nvim  {got}")
+    return not wrong and not wrong_rows
+
+
+def check_costs(t2p, checkout):
     """Compare hljod's _word_change_cost with proof_rules.word_change_cost (with the bounds that
     leave out most comparisons) and without them, on random pairs of words: short words of a
     small alphabet (alike by chance), words with a changed letter, an added or a dropped one,
@@ -2270,16 +3232,11 @@ def check_costs(t2p):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "pairs.txt"
         path.write_text("\n".join(f"{o}\t{n}" for o, n in pairs) + "\n", encoding="utf-8")
-        run = subprocess.run(
-            ["nvim", "--headless", "--noplugin", "-u", "NONE", "-l", str(ROOT / "scripts" / "word_costs.lua"), str(path)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    if run.returncode != 0:
-        sys.exit(f"nvim failed ({run.returncode}): {run.stderr.strip()}")
-    got = [tuple(int(n) for n in line.split()) for line in run.stdout.split("\n") if line]
+        out, lacks = run_lua("word_costs.lua", checkout, path, timeout=300)
+    if out is None:
+        skipped("the costs", checkout, lacks)
+        return True
+    got = [tuple(int(n) for n in line.split()) for line in out.split("\n") if line]
     wrong = []
     ranges = collections.Counter()
     for (old, new), (bounded, unbounded) in zip(pairs, got, strict=True):
@@ -2298,7 +3255,8 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--hljod", required=True, help="hljod checkout holding transcript2pandoc.py"
+        "--hljod",
+        help=f"hljod checkout holding transcript2pandoc.py, {HLJOD_VERSION} or later (required)",
     )
     parser.add_argument("--proof", help="one proofreading file (with --json)")
     parser.add_argument("--json", help="machine transcript JSON for --proof")
@@ -2317,7 +3275,30 @@ def main():
         help="compare hljod's _word_change_cost with hljod.nvim's, with and without its bounds",
     )
     parser.add_argument(
+        "--marks",
+        type=int,
+        metavar="N",
+        help="compare how hljod and hljod.nvim read the marks, on N random texts, every character and N rows",
+    )
+    parser.add_argument(
         "--seed", type=int, default=1, help="seed for --fuzz (default 1)"
+    )
+    parser.add_argument(
+        "--baseline",
+        metavar="DIR",
+        help="another hljod.nvim checkout: with --fuzz, also list where its verdicts differ",
+    )
+    parser.add_argument(
+        "--without",
+        choices=["marks", "pauses", "brackets"],
+        default="marks",
+        help="with --baseline: list the differing files that have no marks (default), no pauses, or no brackets (\"[\" and \"<\")",
+    )
+    parser.add_argument(
+        "--checkout",
+        metavar="DIR",
+        default=ROOT,
+        help="the hljod.nvim checkout to judge (default: this one): shows what this script finds in an older version",
     )
     parser.add_argument(
         "--fuzz-source",
@@ -2326,22 +3307,31 @@ def main():
         help="what --fuzz edits: the samtal fixture or synthetic transcripts",
     )
     args = parser.parse_args()
+    if not args.hljod:
+        parser.error(f"--hljod is required: a checkout of {HLJOD_VERSION} or later")
     # The hljod checkout is read only: importing it must not leave a
     # __pycache__ there (or here).
     sys.dont_write_bytecode = True
     sys.path.insert(0, args.hljod)
-    import transcript2pandoc as t2p
+    try:
+        import transcript2pandoc as t2p
+    except ModuleNotFoundError as exc:
+        sys.exit(f"cannot import transcript2pandoc from {args.hljod} ({exc}): it must be a checkout of {HLJOD_VERSION} or later")
+    if not hasattr(t2p, "_starts_with_comment"):
+        sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (it has no _starts_with_comment)")
 
     if args.chars:
-        sys.exit(0 if check_chars() else 1)
+        sys.exit(0 if check_chars(args.checkout) else 1)
+    if args.marks:
+        sys.exit(0 if check_marks(t2p, args.marks, args.seed, args.checkout) else 1)
     if args.costs:
-        sys.exit(0 if check_costs(t2p) else 1)
+        sys.exit(0 if check_costs(t2p, args.checkout) else 1)
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         if args.fuzz:
             sys.exit(
                 0
-                if run_fuzz(t2p, args.fuzz, args.seed, args.fuzz_source, tmpdir)
+                if run_fuzz(t2p, args.fuzz, args.seed, args.fuzz_source, tmpdir, args.checkout, args.baseline, args.without)
                 else 1
             )
         cases = []  # (name, proof text, json path, corrections dict | None, expected | None)
@@ -2364,7 +3354,7 @@ def main():
             )
         else:
             for index, (name, lines, machine, corrections, expected) in enumerate(
-                builtin_cases()
+                builtin_cases(t2p)
             ):
                 json_path = tmpdir / f"{index}.json"
                 json_path.write_text(json.dumps(machine), encoding="utf-8")
@@ -2381,11 +3371,13 @@ def main():
                 corrections_path.write_text(json.dumps(corrections), encoding="utf-8")
                 entry["corrections"] = str(corrections_path)
             manifest.append(entry)
-        verdicts = nvim_verdicts(manifest)
+        verdicts = nvim_verdicts(manifest, args.checkout)
+        readings = nvim_readings(manifest, args.checkout)
         ok = True
         for name, text, json_path, corrections, expected in cases:
             hljod, message, inserts = hljod_verdict(t2p, json_path, text, corrections)
-            ok = report_case(name, expected, hljod, verdicts[name], message, inserts) and ok
+            reading = readings and misread(t2p, json_path, text, corrections, readings[name])
+            ok = report_case(name, expected, hljod, verdicts[name], message, inserts, reading) and ok
         if not args.proof:
             ok = report_speaker_lines(t2p) and ok
     sys.exit(0 if ok else 1)
