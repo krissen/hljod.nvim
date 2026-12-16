@@ -634,6 +634,10 @@ local work_left = M.work_limit
 local OVER_LIMIT = {}
 
 local function spend(units)
+  if units < 0 then
+    -- A negative amount would give units back, and raise the limit for what follows.
+    error("work is counted up, not down: " .. units, 2)
+  end
   work_left = work_left - units
   if work_left < 0 then
     error(OVER_LIMIT, 0)
@@ -1368,7 +1372,7 @@ end
 --- are enough: one without any would be read as a reply the machine missed.
 local function run_places(words, machine, span, cuts)
   local first, finish = span[1], span[2]
-  spend(finish - first + #cuts + #words)
+  spend(math.max(0, finish - first) + #cuts + #words)
   local slice = {}
   for index = first + 1, finish do
     slice[#slice + 1] = machine[index]
@@ -1592,7 +1596,7 @@ local function place_notes(tokens, items, rows, word_offset)
         machine = py_split(row.base)
         machine_of[row] = machine
       end
-      spend(#said - #wanted + 2)
+      spend(math.max(0, #said - #wanted) + 2)
       for a = 0, #said - #wanted do
         local b = a + #wanted
         local place = { unit.start + a, unit.start + b }

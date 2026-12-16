@@ -1674,4 +1674,37 @@ T["the counted work follows the steps taken, for one run, several and a note (hl
   expect.equality(high / low < 6, true)
 end
 
+T["a noted text longer than the runs gives no units back (hljod.nvim#47)"] = function()
+  -- An old corrections.json that merged 100 segments of ten words and has a note on the whole
+  -- text, and a file with the segments as rows of their own: the note's text is longer than any
+  -- run, and the scan for it once charged a negative amount for each run.
+  local segments, lines, words = {}, {}, {}
+  local corrections = { segments = {} }
+  for index = 1, 100 do
+    local row = {}
+    for word = 1, 10 do
+      row[word] = "ord" .. index .. "x" .. word
+      words[#words + 1] = row[word]
+    end
+    segments[index] = machine_seg(index * 2, table.concat(row, " "))
+    lines[index] = stamp(index * 2) .. "SPEAKER_00: " .. segments[index].text
+    if index > 1 then
+      corrections.segments[string.format("%02d:%02d", math.floor(index * 2 / 60), index * 2 % 60)] =
+        { merge = "previous" }
+    end
+  end
+  corrections.segments["00:02"] =
+    { parts = { { speaker = "SPEAKER_00", words = { 0, 1000 }, text = table.concat(words, " "), note = "n" } } }
+  local data = proof_rules.machine_segments({ segments = segments })
+  local problems = proof_rules.save_problems(lines, { segments = data, corrections = corrections })
+  expect.equality(proof_rules.last_run.skipped, 0)
+  expect.equality(proof_rules.last_run.notes_left_out, false)
+  -- The note has no place (its text is in no run), which is said; and the work is counted up.
+  expect.equality(#problems, 1)
+  expect.equality(problems[1].rule, "corrections_orphan_part_note")
+  -- Work is only ever added: every word of the file is looked at at least once, and spend
+  -- refuses a negative amount with an error, which would show here as a failed save.
+  expect.equality(proof_rules.last_run.work >= #words, true)
+end
+
 return T
