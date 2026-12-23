@@ -191,10 +191,10 @@ end
 --- typed text, case-insensitively, those that start with it first.
 function M.complete(arglead)
   local codes = completing and M.codes(completing) or {}
-  local needle = (arglead or ""):lower()
+  local needle = vim.fn.tolower(arglead or "")
   local starts, contains = {}, {}
   for _, code in ipairs(codes) do
-    local lower = code:lower()
+    local lower = vim.fn.tolower(code)
     if needle == "" or lower:sub(1, #needle) == needle then
       starts[#starts + 1] = code
     elseif lower:find(needle, 1, true) then
