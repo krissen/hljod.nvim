@@ -194,7 +194,12 @@ for _, kind in ipairs(KINDS) do
         for _, operator in ipairs(operators) do
           -- (a backward key that is inclusive by nature cannot be forced exclusive: a known limit)
           local limit = operator == "dv" and (key == "ge" or key == "gE")
-          for _, col in ipairs(limit and {} or columns(kind[2])) do
+          -- on the last character Neovim 0.12's own CTRL-V forced motion takes it, 0.13's does not, and
+          -- ours does as 0.13 (a known limit too)
+          local cols = vim.tbl_filter(function(col)
+            return not (operator == "d<C-v>" and col > 0 and col == #kind[2] - 1 and vim.fn.has("nvim-0.13") == 0)
+          end, columns(kind[2]))
+          for _, col in ipairs(limit and {} or cols) do
             local keys = operator .. count .. key .. "<Esc>"
             local want, register = lines, ""
             if prefix then
