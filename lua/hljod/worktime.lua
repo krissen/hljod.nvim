@@ -369,14 +369,31 @@ local function advance(open, now)
   open.start, open.seen, open.pos, open.fresh = now, now, nil, true
 end
 
+--- The heartbeat runs while the log is on and a buffer is attached (`leaving` is about not to be), and
+--- also while nothing is being logged: a return to the buffer need not fire an event.
+local function heartbeat(leaving)
+  local wanted = false
+  if config.current.worktime then
+    for _, session in pairs(require("hljod.player").sessions) do
+      wanted = wanted or (session.bufnr ~= nil and session.bufnr ~= leaving)
+    end
+  end
+  if not wanted then
+    if state.timer then
+      state.timer:stop()
+    end
+    return
+  end
+  state.timer = state.timer or vim.uv.new_timer()
+  if state.timer and not state.timer:is_active() then
+    state.timer:start(M.TICK * 1000, M.TICK * 1000, vim.schedule_wrap(M.tick))
+  end
+end
+
 local function begin(path, bufnr)
   local now = M.clock()
   state.open = { path = path, bufnr = bufnr, start = now, seen = now, fresh = true, active = {}, play = {}, loop = {} }
   note(state.open, "active", now, now) -- somebody came here
-  state.timer = state.timer or vim.uv.new_timer()
-  if state.timer then
-    state.timer:start(M.TICK * 1000, M.TICK * 1000, vim.schedule_wrap(M.tick))
-  end
 end
 
 local function finish()
@@ -385,9 +402,6 @@ local function finish()
     return
   end
   state.open = nil
-  if state.timer then
-    state.timer:stop()
-  end
   local now = M.clock()
   advance(open, now)
   note(open, "active", now, now) -- and left
@@ -428,6 +442,7 @@ function M.sync()
   if path and not state.open then
     begin(path, bufnr)
   end
+  heartbeat()
 end
 
 --- A key or an edit.
@@ -479,6 +494,7 @@ function M.on_detach(bufnr)
   if state.open and state.open.bufnr == bufnr then
     finish()
   end
+  heartbeat(bufnr)
 end
 
 --- Turn the logging on or off, as the settings have it.
@@ -518,7 +534,12 @@ function M.setup()
       touch()
     end
   end)
-  on("VimLeavePre", finish)
+  on("VimLeavePre", function()
+    finish()
+    if state.timer then
+      state.timer:stop()
+    end
+  end)
 end
 
 --- :HljodWorktime [minutes].

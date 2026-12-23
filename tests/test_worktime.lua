@@ -188,6 +188,28 @@ local function open(opts)
   ]],
     { NOON }
   )
+  if opts.tick then
+    -- The real timer, fast enough to wait for, with its calls counted.
+    child.lua(
+      [[
+      local worktime = require("hljod.worktime")
+      worktime.TICK = ...
+      local tick = worktime.tick
+      _G.ticks = 0
+      worktime.tick = function()
+        _G.ticks = _G.ticks + 1
+        tick()
+      end
+      -- The timer that runs since the file was opened has the old time: off and on again.
+      local config = require("hljod.config").current
+      config.worktime = false
+      worktime.setup()
+      config.worktime = true
+      worktime.setup()
+    ]],
+      { opts.tick }
+    )
+  end
   child.cmd("enew") -- What was logged before the clock was set is not wanted.
   vim.fn.delete(stem .. "_worktime.jsonl")
   if opts.focus ~= false then
@@ -378,6 +400,37 @@ T["detaching ends it, and attaching begins again"] = function()
   pass(child, 10)
   child.cmd("enew")
   eq(logged(stem)[2][1], 90)
+end
+
+--- How often the timer of the heartbeat comes in 300 ms.
+local function beats(child)
+  child.lua("vim.wait(100); _G.ticks = 0; vim.wait(300)")
+  return child.lua_get("_G.ticks")
+end
+
+T["a return that fires no event is logged from the next heartbeat"] = function()
+  local child, stem = open({ tick = 0.05 })
+  pass(child, 10)
+  child.cmd("new")
+  eq(#logged(stem), 1)
+  child.cmd("noautocmd close")
+  child.lua("_G.now = _G.now + 10; vim.wait(300)")
+  child.type_keys("j")
+  child.cmd("doautocmd FocusLost")
+  eq(#logged(stem), 2)
+end
+
+T["the heartbeat stops with the last detach and when the log is turned off"] = function()
+  local child = open({ tick = 0.05 })
+  child.cmd("enew")
+  eq(beats(child) > 0, true)
+  child.cmd("buffer #")
+  child.cmd("HljodDetach")
+  eq(beats(child), 0)
+  child.cmd("HljodAttach")
+  eq(beats(child) > 0, true)
+  child.lua([[require("hljod.config").current.worktime = false; require("hljod.worktime").setup()]])
+  eq(beats(child), 0)
 end
 
 T["worktime = false writes nothing, and the coverage file is left alone"] = function()
