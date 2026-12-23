@@ -10,9 +10,9 @@
 --         differ (the rest cannot tell them apart). A tie, or no such row, takes B, the reference without pauses.
 --   note  the plugin notes at init how the file was made. Intact, the note is right. Lost, or a file made outside the
 --         plugin, the reference is B.
---   plugin  hljod.diff.ref_lines as built: the vote against the machine srt (the reference today), on a session.
--- The plugin does not vote: it takes the reference with pauses when the file has kept enough of them. The rows
--- "pauses only" are a nearly finished file where a few lines lost their pauses and nothing else.
+--   plugin  hljod.diff.ref_lines as built, on a session: no vote, it takes the reference with pauses when the file
+--         has kept enough of them, otherwise the machine srt.
+-- The rows "pauses only" are a nearly finished file where a few lines lost their pauses and nothing else.
 -- The figure per cell is the share of the file's lines the chosen reference is identical to (a line that is not is
 -- shown as changed in the overlay), next to the share the right reference would give.
 local harness = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/harness.lua")
@@ -277,7 +277,7 @@ end
 print(
   "right: share of lines the right reference equals. vote: same for the reference the vote picked; voteOK: how often the vote picked the right one."
 )
-print("plugin: same for what hljod.diff.ref_lines gives (the srt is the reference it votes against).")
+print("plugin: same for what hljod.diff.ref_lines gives (its reference without pauses is the srt).")
 print("pluginOK: how often it took the right one.")
 print(
   "note: intact note (always the right one). lost: the note lost, or the file made outside the plugin (reference without pauses)."
