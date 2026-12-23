@@ -82,3 +82,29 @@ The proposed order (weighed against "measure before decide"): (1) install mpv an
 Open points that need decisions or more study: how the Sunet Scribe editor behaves (needs login), whether the noScribe editor has usable shortcuts (needs running it), and whether global shortcuts outside the editor (Hammerspoon/skhd) are desirable.
 
 Why mpv and not ffplay, VLC or SoX: see "Why mpv" in `docs/design.md`.
+
+## 6. Vim help: generators and hand-written files
+
+For issue #43, looked up 2026-12-23. Stars and dates come from the GitHub API, the rest from each repository's README, scripts and workflows. panvimdoc and mini.doc were also run on a part of this repository; lemmy-help and vimcats were not.
+
+| Tool | URL | Last release, last commit | Source | Needs | License |
+|---|---|---|---|---|---|
+| panvimdoc | https://github.com/kdheepak/panvimdoc | v6.2.0 (2026-11-29), 2026-12-12 | pandoc Markdown, for example the README | pandoc (shell script, Docker image or GitHub Action) | MIT |
+| mini.doc | https://github.com/nvim-mini/mini.doc (developed in mini.nvim) | no GitHub release, 2026-11-20 | `---` annotation comments in Lua | Neovim | MIT |
+| lemmy-help | https://github.com/numToStr/lemmy-help | v0.11.0 (2022-12-30), 2022-12-30 | EmmyLua annotations | a Rust binary | MIT |
+| vimcats (fork of lemmy-help) | https://github.com/lumen-oss/vimcats | v1.2.0 (2026-05-22), pushed 2026-12-20 | LuaCATS annotations | a Rust binary | not checked |
+
+panvimdoc (tried with pandoc 3.15 on the README from "Keys" to "How it works"). `:helptags` accepts the output. Tags come from headings only, so the trial gave `hljod-keys` and `hljod-settings` and nothing per setting or action; a tag each needs a heading each in the source (its `docmapping` option turns level 4 headings into mapping docs). The two tables became grid tables up to 146 columns wide, against the 78 that `:help help-writing` asks for. The date in the first line changes from day to day unless `nodate` is set, which matters for a check that compares the generated file with the committed one. Such a check also needs pandoc in `make lint` and CI.
+
+mini.doc (tried on a small annotated sample). Neovim is enough, and mini.nvim is already a test dependency. It keeps a table's source as a code block next to its comments and infers tags and parameter lists from annotations. The source is Lua comments: the task-oriented part would be written inside them, and the commands, which are registered with `nvim_create_user_command`, have nothing to extract without annotations written for the purpose. Without `---@tag` the function tag in the sample was `M.toggle_pause()`.
+
+lemmy-help has had no commit since 2022. vimcats carries it on; it has the same premise as mini.doc (the source is annotations) and adds a binary to install.
+
+What some plugins do:
+
+- lazy.nvim and snacks.nvim share a workflow (https://github.com/folke/github/blob/main/.github/workflows/ci.yml) that runs `scripts/docs` and panvimdoc on main and commits the result. lazy.nvim turns it off (`docs: false`); snacks.nvim builds Markdown from its own Lua with `scripts/docs`.
+- gitsigns.nvim generates with its own Lua script and `emmylua_doc_cli`, and `make doc-check` fails on a diff (https://github.com/lewis6991/gitsigns.nvim/blob/main/Makefile).
+- conform.nvim generates with its own scripts and a separate clone of `stevearc/nvim_doc_tools` (https://github.com/stevearc/conform.nvim/blob/master/Makefile).
+- nvim-surround has a help file and no generator was found in its workflows, so it appears to be written by hand (https://github.com/kylechui/nvim-surround).
+
+Recommendation: write `doc/hljod.txt` by hand and guard it with a test. The help is mostly task prose, the README is to become short (so it is no longer the source of the reference), and no generator gives a tag per command, setting and key action from the code as it is. A test reads those lists from the running plugin and looks for each tag, needs only Neovim, and also catches a tag whose command or setting is gone. What it does not catch is a description or default that has become wrong.
