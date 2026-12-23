@@ -12,6 +12,7 @@ local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
 local winstate = require("hljod.winstate")
+local worktime = require("hljod.worktime")
 local paths = require("hljod.paths")
 local parser = require("hljod.parser")
 local speaker = require("hljod.speaker")
@@ -395,6 +396,8 @@ local function attach_buffer(bufnr, audio_override, explicit)
     end,
   })
   subs.check_soon(session, bufnr)
+  -- Scheduled: the buffer may be read in the background, and be current only for that.
+  vim.schedule(worktime.sync)
   -- The clip's files can change while the buffer is not in use: look again when it is entered or
   -- Neovim gets focus, and rebuild only when the set of labels is not the same.
   vim.api.nvim_create_autocmd({ "BufEnter", "FocusGained" }, {
@@ -597,6 +600,9 @@ local function unreviewed_command(direction, arg)
 end
 
 local function create_commands()
+  vim.api.nvim_create_user_command("HljodWorktime", function(opts)
+    worktime.show(opts.args)
+  end, { nargs = "?", desc = "Show the working time of this recording (optional: longest pause counted, in minutes)" })
   vim.api.nvim_create_user_command("HljodStart", function()
     M.start()
   end, { desc = "Start mpv for this proofreading buffer" })
@@ -707,6 +713,7 @@ end
 
 function M.setup(user_config)
   config.setup(user_config)
+  worktime.setup()
   local group = vim.api.nvim_create_augroup("Hljod", { clear = true })
   vim.api.nvim_create_autocmd("BufLeave", {
     group = group,
