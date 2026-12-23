@@ -372,6 +372,25 @@ T["the marks and words that are read are the same before and after"] = function(
   end
 end
 
+T["a repeated word taken away leaves the place uncertain: not measured"] = function()
+  for _, case in ipairs({
+    { "Ja, ja, ja, det var s\195\165", { 0.1, 3, 0.1, 0.1 }, "Ja, ja, det var s\195\165", "ja, det" },
+    { "och och och det var s\195\165", { 3, 0.1, 0.1, 0.1 }, "och och det var s\195\165", "och det" },
+  }) do
+    local ctx = ctx_of(segment(case[1], case[2]))
+    local lines = { STAMP .. case[3] }
+    local col = #STAMP + case[3]:find(case[4], 1, true) - 1
+    local plan = pause.plan(lines, 1, col, nil, ctx)
+    eq(plan.text, "..", { fail_reason = case[3] .. " " .. vim.inspect(plan) })
+    eq(plan.warn, true)
+  end
+  -- Nothing taken away: the repeated words are certain.
+  local said = "Ja, ja, ja, det var s\195\165"
+  local ctx = ctx_of(segment(said, { 0.1, 3, 0.1, 0.1 }))
+  local plan = pause.plan({ STAMP .. said }, 1, #STAMP + #"Ja, ja, ", nil, ctx)
+  eq(plan.note, "a pause of 3.0 s")
+end
+
 T["15 s is compared as hljod compares it, without a tolerance"] = function()
   local machine = segment("dag men")
   machine.words[1].start, machine.words[1]["end"] = 30.0, 30.3

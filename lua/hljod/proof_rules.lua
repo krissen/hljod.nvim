@@ -565,6 +565,57 @@ local function round_to(value, decimals)
   return tonumber(string.format("%." .. decimals .. "f", value))
 end
 
+--- The longest common subsequence of `a` and `b`: at [i][j] its length for the first i words of
+--- `a` and the first j of `b`.
+local function common_lengths(a, b)
+  local rows = { [0] = {} }
+  for j = 0, #b do
+    rows[0][j] = 0
+  end
+  for i = 1, #a do
+    local above, row = rows[i - 1], { [0] = 0 }
+    for j = 1, #b do
+      row[j] = a[i] == b[j] and above[j - 1] + 1 or math.max(above[j], row[j - 1])
+    end
+    rows[i] = row
+  end
+  return rows
+end
+
+--- The places of `heard`, other than `at`, where the words said[before] and said[before + 1] could
+--- stand as well: they follow each other there, and the words before and after them match at least
+--- as many as at `at` (1-based). A repeated word that was taken away gives such places.
+local function other_places(said, heard, before, at)
+  local function reversed(list, from)
+    local out = {}
+    for index = #list, from, -1 do
+      out[#out + 1] = list[index]
+    end
+    return out
+  end
+  local head = {}
+  for index = 1, before - 1 do
+    head[index] = said[index]
+  end
+  local ahead = common_lengths(head, heard)
+  local behind = common_lengths(reversed(said, before + 2), reversed(heard, 1))
+  local function matched(place)
+    return ahead[#head][place - 1] + behind[#said - before - 1][#heard - place - 1]
+  end
+  local places, least = {}, matched(at)
+  for place = 1, #heard - 1 do
+    if
+      place ~= at
+      and heard[place] == said[before]
+      and heard[place + 1] == said[before + 1]
+      and matched(place) >= least
+    then
+      places[#places + 1] = place
+    end
+  end
+  return places
+end
+
 --- The time between each word of a machine segment and the next, as hljod's text_with_pauses
 --- measures it (the start of the next word minus the end of this one; 0 where the two words are of
 --- different speakers), for the key that puts a pause in: `gaps[n]` is the gap after word n, or
@@ -2906,7 +2957,9 @@ end
 --- laid against the machine's words with the word diff of the compare (matching_blocks), and the
 --- gap is the machine's own when the words on both sides of the place are in one block of that
 --- diff: then they are two words that follow each other in one machine segment, whatever was
---- changed around them. Returns the gap, or nil and the reason it was not measured.
+--- changed around them. Where repeated words let the two stand elsewhere as well, with as many
+--- words around them matching and another gap, it is not measured. Returns the gap, or nil and the
+--- reason it was not measured.
 function M.gap_before(lines, lnum, prefix, ctx)
   local machine = ctx and ctx.segments
   if not machine then
@@ -2986,28 +3039,44 @@ function M.gap_before(lines, lnum, prefix, ctx)
     for index, word in ipairs(typed) do
       said[index] = bare_word(word)
     end
+    -- The machine's gap after its word `at` (0-based in the group), or nil and why there is none.
+    local function gap_at(at)
+      local offset = 0
+      for _, seg in ipairs(group) do
+        local count = #py_split(seg.text)
+        if at < offset + count then
+          if at + 1 >= offset + count then
+            return nil, "the words are in two segments of the machine transcript"
+          end
+          if not seg.gaps then
+            return nil, "the machine transcript has no word times for this segment"
+          end
+          local between = seg.gaps[at - offset + 1]
+          if between == false or between == nil then
+            return nil, "a word time is missing"
+          end
+          return between
+        end
+        offset = offset + count
+      end
+    end
+    local function half_seconds(seconds)
+      return math.floor((seconds + 1e-6) / 0.5)
+    end
     for _, block in ipairs(matching_blocks(said, heard)) do
       local first, second, size = block[1], block[2], block[3]
       if first <= before - 1 and before < first + size then
         local at = second + (before - 1 - first) -- 0-based place in the machine's words
-        local offset = 0
-        for _, seg in ipairs(group) do
-          local count = #py_split(seg.text)
-          if at < offset + count then
-            if at + 1 >= offset + count then
-              return nil, "the words are in two segments of the machine transcript"
+        local measured, why = gap_at(at)
+        if measured then
+          for _, other in ipairs(other_places(said, heard, before, at + 1)) do
+            local elsewhere = gap_at(other - 1)
+            if not elsewhere or half_seconds(elsewhere) ~= half_seconds(measured) then
+              return nil, "the words are repeated and could be others of the machine's"
             end
-            if not seg.gaps then
-              return nil, "the machine transcript has no word times for this segment"
-            end
-            local between = seg.gaps[at - offset + 1]
-            if between == false or between == nil then
-              return nil, "a word time is missing"
-            end
-            return between
           end
-          offset = offset + count
         end
+        return measured, why
       end
     end
     return nil, "the words around the place are not certainly the machine's"
