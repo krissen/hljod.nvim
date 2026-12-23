@@ -294,6 +294,18 @@ T["sentences: counts walk over line ends, and stop at the last character of the 
   eq(type_at(2, #"[00:02.00] SPEAKER_01: ", "99("), { 1, #"[00:01.00] SPEAKER_00: " })
 end
 
+T["sentences: a count one past the NUL lands on it only where the buffer ends a sentence"] = function()
+  -- `v` lets the cursor stand on the NUL; from the last character, one step reaches it
+  for _, case in ipairs({ { "Ett. Ja", 0 }, { "Ett. Ja.", 1 }, { 'Ett. "Ja?" ', 1 } }) do
+    open({ "[00:01.00] SPEAKER_00: " .. case[1] })
+    local last = #lines_now()[1] - 1
+    vim.api.nvim_win_set_cursor(0, { 1, last })
+    vim.api.nvim_feedkeys(typed("v2)"), "tx", false)
+    eq({ case[1], vim.api.nvim_win_get_cursor(0)[2] - last }, { case[1], case[2] })
+    vim.cmd("normal! \27")
+  end
+end
+
 T["sentences: d) c) and y) stop at the end of the line, d( at the first character"] = function()
   open(LINES)
   type_at(1, at(1, "Det"), "d)")

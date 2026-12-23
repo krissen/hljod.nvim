@@ -425,24 +425,15 @@ local function plan_sentence(key)
     return starts
   end
   local r, c, left, moved, ran = walk(view, spec, list_of, row, col, count, false)
+  -- The NUL after the last sentence is a stop of `)` in Vim. Where the buffer ends a sentence (a
+  -- `.`, `!` or `?`, then closers and blanks) a count that ends there or one step after it lands on
+  -- it, otherwise only one that ends there; a count that goes further fails.
+  local slack = view.lines[#view.lines]:find("[.!?][%)%]\"']*[ \t]*$") and 1 or 0
+  local nul = ran ~= nil and ran >= count - slack
   if operator then
-    return operator_plan(
-      view,
-      spec,
-      mode,
-      { row, col },
-      first,
-      r,
-      c,
-      left,
-      moved,
-      false,
-      ran ~= nil and ran >= count - 1
-    )
+    return operator_plan(view, spec, mode, { row, col }, first, r, c, left, moved, false, nul)
   end
-  -- The NUL after the last sentence is a stop of `)` in Vim, and a count that ends there or one
-  -- step after it lands on it; a count that goes further fails and leaves the cursor where it was.
-  return plan_move(view, mode, r, c, moved, ran ~= nil and ran >= count - 1, { jump = true })
+  return plan_move(view, mode, r, c, moved, nul, { jump = true })
 end
 
 --- The pieces of line `lnum` from the first sentence to the last: sentences and the spaces
