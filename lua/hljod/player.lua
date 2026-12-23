@@ -11,6 +11,7 @@ local paths = require("hljod.paths")
 local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
+local worktime = require("hljod.worktime")
 
 local M = {}
 M.sessions = {}
@@ -539,6 +540,7 @@ function M.attach_buffer(bufnr, audio_override)
     session.coverage_path = derived.coverage
     session.coverage_spans = nil
   end
+  session.worktime_path = derived.worktime
   session.original_srt = derived.original_srt
   session.revised_srt = derived.revised_srt
   session.bufnr = bufnr
@@ -582,6 +584,7 @@ local function on_detach(session)
   local bufnr = session.bufnr
   coverage_close(session)
   if bufnr then
+    worktime.on_detach(bufnr)
     if session.compare_on then
       diff.set_overlay(session, bufnr, false)
     end
@@ -603,6 +606,7 @@ local function on_detach(session)
   status.clear(session)
   session.bufnr = nil
   session.proof_path = nil
+  session.worktime_path = nil
   session.original_srt = nil
   session.revised_srt = nil
   session.segments = {}
