@@ -189,6 +189,9 @@ T["tag"]["the prompt completes from the code list"] = function()
   eq(annotate.complete("TRYG"), { "trygghet", "otrygghet" })
   eq(annotate.complete("zzz"), {})
   eq(only().obj.body.value, "trygghet")
+  vim.fn.writefile({ "Övrigt", "Ärende" }, fixture_dir .. "/codes.txt")
+  eq(annotate.complete("övr"), { "Övrigt" })
+  eq(annotate.complete("ÄREN"), { "Ärende" })
 end
 
 T["tag"]["the code list override beats a codes.txt on the way up"] = function()

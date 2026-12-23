@@ -303,6 +303,20 @@ local function cuts_a_mark(marks, number)
   return false
 end
 
+--- The words of the reply that part number `part` of a segment belongs to, and how many of them
+--- are on the lines above that part.
+local function words_of_reply(lines, parts, part)
+  local reply = parser.reply_words(lines, parts, part)
+  local before = 0
+  while reply.places[before + 1].lnum ~= parts[part].lnum do
+    before = before + 1
+  end
+  return reply.words, before
+end
+
+M.words_of_reply = words_of_reply
+M.cuts_a_mark = cuts_a_mark
+
 --- Where a split of line `lnum` at byte column `col0` (0-based, the cursor) is made:
 --- { cut, first }, where the line keeps its bytes up to `cut` and the text from byte `first` (both
 --- 0-based, `cut` <= `first`, what lies between is spaces and is dropped) moves to a new line
@@ -339,12 +353,8 @@ local function split_point(lines, lnum, col0, ctx)
   if not target then
     return { reason = "nothing follows the cursor on this line" }
   end
-  local reply = parser.reply_words(lines, parts, part)
-  local before = 0 -- the words of the reply on the lines above
-  while reply.places[before + 1].lnum ~= lnum do
-    before = before + 1
-  end
-  local marks = proof_rules.marks_in(reply.words)
+  local said, before = words_of_reply(lines, parts, part)
+  local marks = proof_rules.marks_in(said)
   while target > 1 and cuts_a_mark(marks, before + target) do
     target = target - 1
   end
@@ -1383,6 +1393,8 @@ local function context(bufnr)
   end)
   return ok and result or nil
 end
+
+M.context = context
 
 --- The keys write in insert mode in a callback that runs after the keys already typed ahead, and
 --- a macro is all typeahead: what it types would end up in the line the cursor is on. An error
