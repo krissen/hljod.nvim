@@ -78,6 +78,8 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       pcall(vim.cmd, "silent! %bwipeout!")
+      -- A case sets a winbar of the user's own; the window stays for the files after this one.
+      vim.wo.winbar = ""
       session = nil
       bufnr = nil
     end,
