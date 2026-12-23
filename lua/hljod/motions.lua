@@ -344,6 +344,12 @@ local function empty_line_plan(view, row, key)
   return { kind = "go", row = math.min(row + 1, #view.lines), col = 0, inclusive = false }
 end
 
+--- Whether the operator is an indent of a line whose text begins at column `first`: white space in
+--- front of a timestamp or a label makes it unreadable, so it is not done.
+local function indents(first)
+  return first > 0 and vim.v.operator == ">"
+end
+
 --- The plan of a word key: `w b e ge W B E gE`.
 local function plan_word(key)
   local count, mode = vim.v.count1, vim.api.nvim_get_mode().mode
@@ -358,7 +364,7 @@ local function plan_word(key)
   if operator and view.lines[row] == "" then
     return empty_line_plan(view, row, key)
   end
-  if operator and stop <= first then
+  if operator and (stop <= first or indents(first)) then
     -- a line with no text (a label alone, a timestamp alone, blanks): nothing to take, and the
     -- range would go through the prefix to the text of a later line
     return { kind = "cancel" }
@@ -408,7 +414,7 @@ local function plan_sentence(key)
   if operator and view.lines[row] == "" then
     return empty_line_plan(view, row, key)
   end
-  if operator and stop <= first then
+  if operator and (stop <= first or indents(first)) then
     return { kind = "cancel" } -- see plan_word
   end
   local spec = { back = key == "(", empty = true }
@@ -628,6 +634,9 @@ local function plan_object(around)
   if is_native(view, row, col) then
     return { kind = "native", key = (around and "a" or "i") .. "s", count = count, stamped = view.reader.stamped }
   end
+  if mode:sub(1, 2) == "no" and indents((view.reader.span(row))) then
+    return { kind = "cancel" }
+  end
   -- A cursor on the NUL after the last character ('virtualedit') is on the last character here. Vim's
   -- own results there depend on the mode and on what comes before the line.
   if col > 0 and col >= #view.lines[row] then
@@ -695,10 +704,19 @@ local function past(row, col)
   return col + char_len(line, col)
 end
 
+--- Whether the operator shifts lines. A shift of a Visual area shifts `count` times where a shift
+--- of a motion shifts once, and `count` is the key's here: a shift goes without a Visual area.
+local function shifting()
+  return vim.v.operator == ">" or vim.v.operator == "<"
+end
+
 --- Carry out a plan of kind go, grow or select.
 local function carry_out(plan)
   local mode = vim.api.nvim_get_mode().mode
   if plan.kind == "select" then
+    if mode:sub(1, 2) == "no" and shifting() then
+      return -- the sentence is on the line of the cursor, which the empty motion shifts
+    end
     if mode:find("^[vV\22]") then
       vim.cmd("normal! \27")
     end
@@ -716,6 +734,11 @@ local function carry_out(plan)
     local force = mode:sub(3, 3)
     local origin = vim.api.nvim_win_get_cursor(0)
     local back = plan.row < origin[1] or (plan.row == origin[1] and plan.col < origin[2])
+    if plan.inclusive and shifting() and not (back and origin[2] == 0) then
+      -- the same lines without a Visual area: up to after the last character
+      vim.api.nvim_win_set_cursor(0, { plan.row, back and plan.col or past(plan.row, plan.col) })
+      return
+    end
     if plan.inclusive and force ~= "v" and force ~= "V" and force ~= "\22" then
       vim.cmd("normal! v")
       if exclusive() then
@@ -797,6 +820,15 @@ local function native_operator(plan)
       and vim.fn.getline(stop[2]):sub(stop[3] + char_len(vim.fn.getline(stop[2]), stop[3] - 1)):match("^%s*$")
     then
       vim.cmd("normal! V")
+    elseif shifting() then
+      local from, to = start[2], stop[2]
+      vim.cmd("normal! \27")
+      vim.api.nvim_win_set_cursor(0, origin)
+      if to > origin[1] then
+        vim.api.nvim_win_set_cursor(0, { to, 1 })
+      elseif from < origin[1] then
+        vim.api.nvim_win_set_cursor(0, { from, 0 })
+      end
     end
     return true
   end
