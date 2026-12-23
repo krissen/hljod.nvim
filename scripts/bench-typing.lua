@@ -1,10 +1,14 @@
 -- Times a key typed in insert mode in a long proofreading file, with the marks shown and not.
--- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-typing.lua [lines=4000] [keys=60]
+-- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-typing.lua [lines=4000] [keys=60] [parts]
 -- Run from the repository root; needs mini.nvim as the tests do (HLJOD_MINI_NVIM, deps/ or lazy).
 -- Every line has five marks. A child Neovim without a user interface gets the keys one at a time, with
 -- an asterisk in every twentieth. Per setting it prints the time per key as a whole (the call to the
 -- child included) and the share of rebuild_table, which reads the whole file anew, and of the marks
 -- (mark_display.refresh); then the time to show all marks, as when a file is opened.
+-- With "parts", rebuild_table is instead called [keys] times as it is (marks on, and compare, loop, a
+-- position, listened spans and annotation signs on), and per function in it the median and the smallest
+-- time are printed, with how often it is called, the lines read from the buffer and the lines parsed,
+-- which the load of the machine cannot change. Times of a function include the functions it calls.
 local count, keys = tonumber(arg[1]) or 4000, tonumber(arg[2]) or 60
 
 dofile("tests/minimal_init.lua")
@@ -19,6 +23,90 @@ for index = 1, count do
     index % 60,
     index % 2
   )
+end
+
+local function parts()
+  local child = clips.open_child(clips.make_clip(lines), { mini_diff = true })
+  child.o.columns, child.o.lines = 120, 40
+  child.api.nvim_win_set_cursor(0, { math.ceil(count / 2), 0 })
+  child.lua(
+    [==[
+    local calls = ...
+    local buf = vim.api.nvim_get_current_buf()
+    local player = require("hljod.player")
+    local session = player.get_session_for_buffer(buf)
+    session.compare_on = true
+    session.loop_on, session.loop_a, session.loop_b = true, 100, 110
+    session.last_time_pos = 105
+    session.coverage_spans = {}
+    for i = 1, 200 do
+      session.coverage_spans[i] = { start = i * 10, ["end"] = i * 10 + 5, speed = 1, mode = "play" }
+    end
+    require("hljod.annotate").set_display(buf, "sign")
+    player.rebuild_table(session, buf)
+
+    local order, seen, read, parsed = {}, {}, 0, 0
+    local function watch(name, module, field)
+      local call = module[field]
+      seen[name] = { times = {} }
+      order[#order + 1] = name
+      module[field] = function(...)
+        local start = vim.uv.hrtime()
+        local results = { call(...) }
+        table.insert(seen[name].times, (vim.uv.hrtime() - start) / 1e6)
+        return unpack(results)
+      end
+    end
+    local parser = require("hljod.parser")
+    watch("rebuild_table", player, "rebuild_table")
+    watch("nvim_buf_get_lines", vim.api, "nvim_buf_get_lines")
+    watch("parse_lines", parser, "parse_lines")
+    watch("build_time_table", parser, "build_time_table")
+    watch("compare (set_overlay)", require("hljod.diff"), "set_overlay")
+    watch("  ref_lines", require("hljod.diff"), "ref_lines")
+    watch("apply_loop_range", require("hljod.follow"), "apply_loop_range")
+    watch("on_time_pos", require("hljod.follow"), "on_time_pos")
+    watch("coverage.derive", require("hljod.coverage"), "derive")
+    watch("status.update", require("hljod.status"), "update")
+    watch("annotate signature", vim.api, "nvim_exec_autocmds")
+    local get_lines, parse_line = vim.api.nvim_buf_get_lines, parser.parse_line
+    vim.api.nvim_buf_get_lines = function(...)
+      local out = get_lines(...)
+      read = read + #out
+      return out
+    end
+    parser.parse_line = function(...)
+      parsed = parsed + 1
+      return parse_line(...)
+    end
+    for _ = 1, calls do
+      player.rebuild_table(session, buf)
+    end
+    local out = {}
+    for _, name in ipairs(order) do
+      local times = seen[name].times
+      if #times > 0 then
+        table.sort(times)
+        local each = #times / calls
+        out[#out + 1] = string.format(
+          "  %-22s median %6.2f ms, smallest %6.2f ms, %g a call",
+          name, times[math.ceil(#times / 2)], times[1], each
+        )
+      end
+    end
+    out[#out + 1] = string.format("  lines read from the buffer %d a call, lines parsed %d a call", read / calls, parsed / calls)
+    _G.out = out
+  ]==],
+    { keys }
+  )
+  print(string.format("rebuild_table by part, %d lines, %d calls", count, keys))
+  print(table.concat(child.lua_get("_G.out"), "\n"))
+  child.stop()
+end
+
+if arg[3] == "parts" then
+  parts()
+  return
 end
 
 for _, shown in ipairs({ true, false }) do
