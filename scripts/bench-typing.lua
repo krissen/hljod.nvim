@@ -1,15 +1,21 @@
 -- Times a key typed in insert mode in a long proofreading file, with the marks shown and not.
--- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-typing.lua [lines=4000] [keys=60] [parts]
+-- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-typing.lua [lines=4000] [keys=60] [parts] [compare]
 -- Run from the repository root; needs mini.nvim as the tests do (HLJOD_MINI_NVIM, deps/ or lazy).
 -- Every line has five marks. A child Neovim without a user interface gets the keys one at a time, with
 -- an asterisk in every twentieth. Per setting it prints the time per key as a whole (the call to the
 -- child included) and the share of rebuild_table, which reads the whole file anew, and of the marks
 -- (mark_display.refresh); then the time to show all marks, as when a file is opened.
--- With "parts", rebuild_table is instead called [keys] times as it is (marks on, and compare, loop, a
--- position, listened spans and annotation signs on), and per function in it the median and the smallest
--- time are printed, with how often it is called, the lines read from the buffer and the lines parsed,
--- which the load of the machine cannot change. Times of a function include the functions it calls.
+-- With "compare" the compare reference is on (mini.diff). With "parts", rebuild_table is instead called
+-- [keys] times, after a change of one line each time (marks on, and loop, a position, listened spans and
+-- annotation signs on), and per function in it the median and the smallest time are printed, with how
+-- often it is called, the lines read from the buffer and the lines parsed (not those parse_line had
+-- kept), which the load of the machine cannot change. Times of a function include what it calls.
 local count, keys = tonumber(arg[1]) or 4000, tonumber(arg[2]) or 60
+
+local flags = {}
+for index = 3, #arg do
+  flags[arg[index]] = true
+end
 
 dofile("tests/minimal_init.lua")
 require("mini.test").setup()
@@ -26,16 +32,16 @@ for index = 1, count do
 end
 
 local function parts()
-  local child = clips.open_child(clips.make_clip(lines), { mini_diff = true })
+  local child = clips.open_child(clips.make_clip(lines), { mini_diff = flags.compare })
   child.o.columns, child.o.lines = 120, 40
   child.api.nvim_win_set_cursor(0, { math.ceil(count / 2), 0 })
   child.lua(
     [==[
-    local calls = ...
+    local calls, compare = ...
     local buf = vim.api.nvim_get_current_buf()
     local player = require("hljod.player")
     local session = player.get_session_for_buffer(buf)
-    session.compare_on = true
+    session.compare_on = compare
     session.loop_on, session.loop_a, session.loop_b = true, 100, 110
     session.last_time_pos = 105
     session.coverage_spans = {}
@@ -69,17 +75,19 @@ local function parts()
     watch("coverage.derive", require("hljod.coverage"), "derive")
     watch("status.update", require("hljod.status"), "update")
     watch("annotate signature", vim.api, "nvim_exec_autocmds")
-    local get_lines, parse_line = vim.api.nvim_buf_get_lines, parser.parse_line
+    local get_lines, split_timestamp = vim.api.nvim_buf_get_lines, parser.split_timestamp
     vim.api.nvim_buf_get_lines = function(...)
       local out = get_lines(...)
       read = read + #out
       return out
     end
-    parser.parse_line = function(...)
+    parser.split_timestamp = function(...)
       parsed = parsed + 1
-      return parse_line(...)
+      return split_timestamp(...)
     end
+    local row = vim.api.nvim_win_get_cursor(0)[1] - 1
     for _ = 1, calls do
+      vim.api.nvim_buf_set_text(buf, row, -1, row, -1, { "a" })
       player.rebuild_table(session, buf)
     end
     local out = {}
@@ -97,20 +105,21 @@ local function parts()
     out[#out + 1] = string.format("  lines read from the buffer %d a call, lines parsed %d a call", read / calls, parsed / calls)
     _G.out = out
   ]==],
-    { keys }
+    { keys, flags.compare == true }
   )
   print(string.format("rebuild_table by part, %d lines, %d calls", count, keys))
   print(table.concat(child.lua_get("_G.out"), "\n"))
   child.stop()
 end
 
-if arg[3] == "parts" then
+if flags.parts then
   parts()
   return
 end
 
 for _, shown in ipairs({ true, false }) do
-  local child = clips.open_child(clips.make_clip(lines), { config = { marks_display = shown } })
+  local child =
+    clips.open_child(clips.make_clip(lines), { config = { marks_display = shown }, mini_diff = flags.compare })
   child.o.columns, child.o.lines = 120, 40
   child.lua([==[
     _G.times = {}
@@ -127,6 +136,12 @@ for _, shown in ipairs({ true, false }) do
     watch("rebuild_table", require("hljod.player"), "rebuild_table")
     watch("marks", require("hljod.mark_display"), "refresh")
   ]==])
+  if flags.compare then
+    child.lua('require("hljod.player").get_session_for_buffer(0).compare_on = true')
+    child.lua(
+      'require("hljod.player").rebuild_table(require("hljod.player").get_session_for_buffer(0), vim.api.nvim_get_current_buf())'
+    )
+  end
   child.api.nvim_win_set_cursor(0, { math.ceil(count / 2), 0 })
   child.type_keys("A", " ")
   child.lua(
