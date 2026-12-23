@@ -3,6 +3,7 @@
 -- for the user's own winbar. winbar is the one window option winstate.lua saves.
 local hljod = require("hljod")
 local player = require("hljod.player")
+local status = require("hljod.status")
 local helpers = dofile("tests/helpers.lua")
 
 local dir
@@ -144,6 +145,13 @@ local WAYS = {
     hljod.detach(a)
     return "own"
   end,
+  ["a reload of the proofreading buffer"] = function()
+    local a = proof("a")
+    vim.cmd("edit!")
+    status.update(hljod.get_session(a))
+    hljod.detach(a)
+    return "own"
+  end,
   ["a wiped proofreading buffer"] = function()
     other()
     local a = proof("a")
@@ -189,6 +197,60 @@ for way, run in pairs(WAYS) do
       end
     end
   end
+end
+
+--- The entries of every table winstate.lua keeps.
+local function kept()
+  local seen, count = {}, 0
+  local function walk(value)
+    if type(value) == "table" and not seen[value] then
+      seen[value] = true
+      for _, inner in pairs(value) do
+        count = count + 1
+        walk(inner)
+      end
+    end
+  end
+  for _, fn in pairs(require("hljod.winstate")) do
+    local i = 1
+    while true do
+      local name, value = debug.getupvalue(fn, i)
+      if not name then
+        break
+      end
+      if name ~= "M" then
+        walk(value)
+      end
+      i = i + 1
+    end
+  end
+  return count
+end
+
+T["what is kept does not grow with the status lines written"] = function()
+  local session = hljod.get_session(proof("a"))
+  local before = kept()
+  for percent = 50, 250 do
+    session.speed_cache = percent / 100
+    status.update(session)
+  end
+  MiniTest.expect.equality(kept(), before)
+end
+
+T["two windows with the same status line keep their own winbar"] = function()
+  other()
+  vim.wo.winbar = "ONE"
+  local a = proof("a")
+  local first = vim.api.nvim_get_current_win()
+  vim.cmd("vsplit")
+  other()
+  vim.wo.winbar = "TWO"
+  proof("b")
+  vim.api.nvim_set_current_win(first)
+  other()
+  hljod.detach(a)
+  back(a)
+  MiniTest.expect.equality(winbar(), "ONE")
 end
 
 return T

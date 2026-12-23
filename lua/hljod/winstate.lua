@@ -11,8 +11,8 @@ local saved = {}
 local candidates = {}
 -- active[win][opt] = bufnr while the buffer is actually shown in the window
 local active = {}
--- written[value] = the user's value that our `value` replaced.
-local written = {}
+-- users.win[win][opt] and users.buf[bufnr][opt] = the user's value our last one replaced there.
+local users = { win = {}, buf = {} }
 
 local function get_opt(win, opt)
   return vim.api.nvim_get_option_value(opt, { win = win, scope = "local" })
@@ -22,10 +22,19 @@ local function set_opt(win, opt, value)
   pcall(vim.api.nvim_set_option_value, opt, value, { win = win, scope = "local" })
 end
 
---- `value` if it is the user's own, else the one it replaced. Neovim remembers window options per buffer
---- and copies them to a split, so our value turns up where nothing here set it.
-local function users_value(value)
-  return written[value] or value
+--- True for a value of ours: status.format starts every line with this.
+local function ours(value)
+  return value:find("^ HLJOD ") ~= nil
+end
+
+--- `value` if it is the user's own. Neovim remembers window options per buffer and copies them to a split,
+--- so ours turns up where nothing here set it: then what the user had with this buffer, else in this window.
+local function users_value(win, bufnr, opt, value)
+  if not ours(value) then
+    return value
+  end
+  local kept = users.buf[bufnr] and users.buf[bufnr][opt]
+  return kept or users.win[win] and users.win[win][opt] or ""
 end
 
 --- Capture the current option value as the restore candidate for a window.
@@ -34,9 +43,9 @@ function M.capture_candidate(win, opt)
   if not vim.api.nvim_win_is_valid(win) then
     return
   end
-  candidates[win] = candidates[win] or {}
   local value = get_opt(win, opt)
-  candidates[win][opt] = not written[value] and value or nil
+  candidates[win] = candidates[win] or {}
+  candidates[win][opt] = not ours(value) and value or nil
 end
 
 function M.activate(win, bufnr, opt)
@@ -71,15 +80,19 @@ function M.set(win, bufnr, opt, value)
     return
   end
   saved[win] = saved[win] or {}
-  if saved[win][opt] == nil then
+  local current = get_opt(win, opt)
+  local entry = saved[win][opt]
+  if entry == nil then
     local cand = candidates[win] and candidates[win][opt]
-    local prev = cand ~= nil and cand or get_opt(win, opt)
-    saved[win][opt] = { prev = users_value(prev), bufnr = bufnr }
-  else
-    saved[win][opt].bufnr = bufnr
+    entry = { prev = users_value(win, bufnr, opt, cand or current), bufnr = bufnr }
+    saved[win][opt] = entry
   end
-  written[value] = saved[win][opt].prev
-  if get_opt(win, opt) ~= value then
+  entry.bufnr = bufnr
+  for kind, id in pairs({ win = win, buf = bufnr }) do
+    users[kind][id] = users[kind][id] or {}
+    users[kind][id][opt] = entry.prev
+  end
+  if current ~= value then
     set_opt(win, opt, value)
   end
 end
@@ -140,8 +153,8 @@ function M.scrub(win, opt)
     return
   end
   local value = get_opt(win, opt)
-  if written[value] then
-    set_opt(win, opt, written[value])
+  if ours(value) then
+    set_opt(win, opt, users_value(win, vim.api.nvim_win_get_buf(win), opt, value))
   end
 end
 
