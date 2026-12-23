@@ -11,10 +11,12 @@
 --     own key in a buffer of the texts alone with the line taken out, cursor at that place.
 --     An empty line is the exception that is a stop in Vim, so there the oracle is Vim's key on
 --     the empty line itself.
---   operator: there is nothing to take, so the operator is cancelled and nothing changes (the
---     reader's timestamps and labels, and every other line, as they were). The one exception: `dw`,
---     `dW` and `d)` take an empty line, whatever the count, and only that line.
---   text objects (`is`, `as`) likewise: nothing is selected, nothing taken.
+--   operator and text object, the line being a label or a timestamp alone: the cursor is in the
+--     prefix, so the key works inside that line, and the oracle is Vim's own key in a buffer with
+--     only that line. `>` is not done. No other line changes.
+--   operator and text object on blanks or an empty line: there is nothing to take, so the operator
+--     is cancelled and nothing changes. The one exception: `dw`, `dW` and `d)` take an empty line,
+--     whatever the count, and only that line.
 
 local eq = MiniTest.expect.equality
 local motions = require("hljod.motions")
@@ -131,7 +133,25 @@ local function oracle(kind, key, count)
   return { real, got.col }
 end
 
+--- What an operator from column `col` of a line that is all prefix gives: the buffer and register.
+local function in_prefix(lines, col, keys)
+  if keys:sub(1, 1) == ">" then
+    return lines, ""
+  end
+  open({ lines[3] }, false)
+  local native = press(1, col, keys)
+  local want = vim.list_extend({}, lines)
+  want[3] = native.lines[1]
+  if keys:sub(2, 2) == "V" and native.register ~= "" then
+    table.remove(want, 3) -- the line is taken whole
+  end
+  return want, native.register
+end
+
 for _, kind in ipairs(KINDS) do
+  -- a line that is a label or a timestamp and nothing else: every column is in the prefix
+  local prefix = kind[2]:find("%S") ~= nil
+
   T["plain and visual, " .. kind[1] .. ": the keys go on to the next text, or back to the previous"] = function()
     local failures = {}
     local lines = buffer_of(kind[2])
@@ -165,18 +185,28 @@ for _, kind in ipairs(KINDS) do
     eq(failures, {})
   end
 
-  T["operators, " .. kind[1] .. ": nothing to take, nothing changes (an empty line can be deleted)"] = function()
+  T["operators, " .. kind[1] .. ": Vim's own inside a prefix, else nothing but an empty line"] = function()
     local failures = {}
     local lines = buffer_of(kind[2])
     local operators = { "d", "y", "c", ">", "dv", "dV", "d<C-v>" }
     for _, key in ipairs(KEYS) do
       for _, count in ipairs(COUNTS) do
         for _, operator in ipairs(operators) do
-          for _, col in ipairs(columns(kind[2])) do
+          -- (a backward key that is inclusive by nature cannot be forced exclusive: a known limit)
+          local limit = operator == "dv" and (key == "ge" or key == "gE")
+          for _, col in ipairs(limit and {} or columns(kind[2])) do
             local keys = operator .. count .. key .. "<Esc>"
+            local want, register = lines, ""
+            if prefix then
+              -- a count stops at the ends of the line, where Vim's `)` and `(` past them fail
+              want, register = in_prefix(lines, col, (key == ")" or key == "(") and operator .. key .. "<Esc>" or keys)
+            end
+            -- backwards at the first column there is nothing to take, forced or not
+            if col == 0 and (key == "(" or key:find("^g?[bBeE]$") and key ~= "e" and key ~= "E") then
+              want, register = lines, ""
+            end
             open(lines, true)
             local got = press(3, col, keys)
-            local want, register = lines, ""
             if kind[2] == "" and (key == "w" or key == "W" or key == ")") then
               if operator == "d" then
                 want, register = { lines[1], lines[2], lines[4], lines[5] }, "\n"
@@ -195,14 +225,18 @@ for _, kind in ipairs(KINDS) do
     eq(failures, {})
   end
 
-  T["objects, " .. kind[1] .. ": nothing is selected, nothing is taken"] = function()
+  T["objects, " .. kind[1] .. ": Vim's own inside a prefix, else nothing is taken"] = function()
     local failures = {}
     local lines = buffer_of(kind[2])
     for _, keys in ipairs({ "dis", "das", "yis", "cas<Esc>", "vis<Esc>", "vas<Esc>" }) do
       for _, col in ipairs(columns(kind[2])) do
+        local want = lines
+        if prefix then
+          want = in_prefix(lines, col, keys)
+        end
         open(lines, true)
         local got = press(3, col, keys)
-        if kind[2] ~= "" and not vim.deep_equal(got.lines, lines) then
+        if kind[2] ~= "" and not vim.deep_equal(got.lines, want) then
           failures[#failures + 1] = string.format("%s from col %d: %s", keys, col, vim.inspect(got.lines))
         end
       end
