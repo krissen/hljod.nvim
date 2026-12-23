@@ -704,6 +704,23 @@ local function past(row, col)
   return col + char_len(line, col)
 end
 
+--- An operator that goes through a Visual area of ours must not leave it as the last one (`'<`,
+--- `'>`, `gv`): Neovim 0.12 does, so the marks are put back when the operator is done.
+local function keep_visual_marks()
+  if vim.api.nvim_get_mode().mode:sub(1, 2) ~= "no" then
+    return
+  end
+  local bufnr, from, to = vim.api.nvim_get_current_buf(), vim.fn.getpos("'<"), vim.fn.getpos("'>")
+  vim.schedule(function()
+    if vim.api.nvim_buf_is_valid(bufnr) and from[2] > 0 then
+      vim.api.nvim_buf_call(bufnr, function()
+        pcall(vim.fn.setpos, "'<", from)
+        pcall(vim.fn.setpos, "'>", to)
+      end)
+    end
+  end)
+end
+
 --- Whether the operator shifts lines. A shift of a Visual area shifts `count` times where a shift
 --- of a motion shifts once, and `count` is the key's here: a shift goes without a Visual area.
 local function shifting()
@@ -720,6 +737,7 @@ local function carry_out(plan)
     if mode:find("^[vV\22]") then
       vim.cmd("normal! \27")
     end
+    keep_visual_marks()
     vim.api.nvim_win_set_cursor(0, { plan.row, plan.from })
     vim.cmd("normal! v")
     vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, plan.to) or plan.to })
@@ -740,6 +758,7 @@ local function carry_out(plan)
       return
     end
     if plan.inclusive and force ~= "v" and force ~= "V" and force ~= "\22" then
+      keep_visual_marks()
       vim.cmd("normal! v")
       if exclusive() then
         -- the character under the end of the area is not in it, so the end goes one character

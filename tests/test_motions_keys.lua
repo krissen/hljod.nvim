@@ -294,6 +294,17 @@ T["sentences: counts walk over line ends, and stop at the last character of the 
   eq(type_at(2, #"[00:02.00] SPEAKER_01: ", "99("), { 1, #"[00:01.00] SPEAKER_00: " })
 end
 
+T["an operator leaves the marks of the last Visual area as they were"] = function()
+  for _, keys in ipairs({ "cwX<Esc>", "de", "dis", "dw" }) do
+    open({ "[00:00.00] a b c d" })
+    local first = at(1, "a b")
+    type_at(1, first, "vl<Esc>")
+    type_at(1, first + 4, keys)
+    vim.wait(20)
+    eq({ keys, vim.fn.getpos("'<")[3], vim.fn.getpos("'>")[3] }, { keys, first + 1, first + 2 })
+  end
+end
+
 T["a character is Vim's, with what is composed onto it"] = function()
   local prefix = "[00:00.00] SPEAKER_00: "
   -- a heart with a variation selector, a joined emoji, a decomposed å
