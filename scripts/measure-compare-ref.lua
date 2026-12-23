@@ -11,7 +11,8 @@
 --   note  the plugin notes at init how the file was made. Intact, the note is right. Lost, or a file made outside the
 --         plugin, the reference is B.
 --   plugin  hljod.diff.ref_lines as built: the vote against the machine srt (the reference today), on a session.
--- The plugin also settles a tie by the pauses the file still has.
+-- The plugin does not vote: it takes the reference with pauses when the file has kept enough of them. The rows
+-- "pauses only" are a nearly finished file where a few lines lost their pauses and nothing else.
 -- The figure per cell is the share of the file's lines the chosen reference is identical to (a line that is not is
 -- shown as changed in the overlay), next to the share the right reference would give.
 local harness = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/harness.lua")
@@ -172,6 +173,21 @@ local function add(key, field, value)
   cells[key][field] = cells[key][field] + value
 end
 
+local function measure(seed, key, file, right, a, b)
+  local picked = vote(file, a, b)
+  add(key, "n", 1)
+  add(key, "right", same_share(file, right))
+  add(key, "vote", same_share(file, picked))
+  add(key, "picked", picked == right and 1 or 0)
+  add(key, "note", same_share(file, right))
+  add(key, "lost", same_share(file, b))
+  local session = { original_srt = dir .. "/c" .. seed .. ".srt", bufnr = 1, lines = file, pause_ref = a }
+  local ref = diff.ref_lines(session, 1)
+  add(key, "plugin", same_share(file, ref))
+  -- The share of identical lines says nothing when every line is edited; which reference was taken does.
+  add(key, "plugin_ok", vim.deep_equal(ref, right) and 1 or 0)
+end
+
 for seed = 1, seeds do
   local clip = make_clip(seed, 60)
   local path = dir .. "/c" .. seed .. "_raw.json"
@@ -194,20 +210,35 @@ for seed = 1, seeds do
       for _, variant in ipairs(variants) do
         -- The edit of words comes after the hand-made pause changes, as a proofreader works through the file.
         local file = edit_words(variant[2], share)
-        local picked = vote(file, a, b)
-        local key = string.format("%-7s edited %3d%%  %s", kind.name, share * 100, variant[1])
-        add(key, "n", 1)
-        add(key, "right", same_share(file, kind.right))
-        add(key, "vote", same_share(file, picked))
-        add(key, "picked", picked == kind.right and 1 or 0)
-        add(key, "note", same_share(file, kind.right))
-        add(key, "lost", same_share(file, b))
-        local session = { original_srt = dir .. "/c" .. seed .. ".srt", bufnr = 1, lines = file, pause_ref = a }
-        local ref = diff.ref_lines(session, 1)
-        add(key, "plugin", same_share(file, ref))
-        -- The share of identical lines says nothing when every line is edited; which reference was taken does.
-        add(key, "plugin_ok", vim.deep_equal(ref, kind.right) and 1 or 0)
+        measure(
+          seed,
+          string.format("%-7s edited %3d%%  %s", kind.name, share * 100, variant[1]),
+          file,
+          kind.right,
+          a,
+          b
+        )
       end
+    end
+  end
+  -- Nearly every line edited, and a few lines where only the pauses were taken away: each of those equals the
+  -- reference without pauses, so it is a vote for it.
+  for _, share in ipairs({ 0.9, 1 }) do
+    for _, count in ipairs({ 1, 2, 5 }) do
+      local file, left = edit_words(a, share), count
+      for i = 1, #file do
+        if left > 0 and a[i] ~= b[i] then
+          file[i], left = b[i], left - 1
+        end
+      end
+      measure(
+        seed,
+        string.format("pauses  edited %3d%%  pauses only, from %d lines", share * 100, count),
+        file,
+        a,
+        a,
+        b
+      )
     end
   end
 end

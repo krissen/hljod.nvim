@@ -422,6 +422,14 @@ T["with every line edited, the pauses the file still has choose the reference"] 
   end
 end
 
+T["a line that only lost its pauses does not outvote the pauses that are left"] = function()
+  local srt = aligned_srt()
+  local lines = edit_words(PAUSES, 1)
+  lines[2] = parser.srt_to_proof_lines(table.concat(vim.fn.readfile(srt), "\n"))[2]
+  local ref = diff.ref_lines(session_for(lines, PAUSES, srt), 1)
+  MiniTest.expect.equality(ref[4]:find("..", 1, true) ~= nil, true)
+end
+
 T["one pause typed where hljod has one does not take a file from the srt"] = function()
   local srt = aligned_srt()
   local lines = parser.srt_to_proof_lines(table.concat(vim.fn.readfile(srt), "\n"))

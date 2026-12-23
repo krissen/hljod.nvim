@@ -101,45 +101,32 @@ function M.request_pause_ref(session, bufnr)
   end)
 end
 
---- Of the pauses hljod wrote in `reference` that the srt's text does not have: how many there are, and how
---- many of them the file's line still has.
-local function pauses_kept(reference, srt_text, file_text)
-  local kept, all = 0, 0
-  for pause in reference:gmatch("%S*%.%.+") do
-    if not (srt_text and srt_text:find(pause, 1, true)) then
-      all = all + 1
-      kept = kept + (file_text:find(pause, 1, true) and 1 or 0)
-    end
-  end
-  return kept, all
-end
-
 --- The reference base: the machine srt's lines, or hljod's lines with pauses when the file is the one that
---- has them. A row counts for the reference whose text the file's line at that time equals: where the two
---- differ, and where the srt has no cue at that time (an srt that is cut or shifted against the JSON), which
---- counts for hljod's. On a tie, as when every line with a pause has been edited, hljod's lines are taken if
---- the file still has more than a quarter of the pauses that only they have (scripts/measure-compare-ref.lua).
---- Otherwise the srt: a file without pauses, and every file when nothing was fetched, is compared as before.
+--- has them. Only the pauses tell: of those hljod wrote that the srt's text does not have, the file's lines at
+--- the same times must still have more than a sixth (scripts/measure-compare-ref.lua). Otherwise the srt: a
+--- file without pauses, and every file when nothing was fetched, is compared as before. How the rest of a line
+--- was edited does not count, so a nearly finished file is still compared with its pauses.
 local function choose_base(srt_base, pause_ref, file_lines)
   if type(pause_ref) ~= "table" or #srt_base == 0 then
     return srt_base
   end
   local srt_texts, file_texts = texts_by_time(srt_base), texts_by_time(file_lines)
-  local for_pauses, for_srt, kept, all = 0, 0, 0, 0
+  local kept, all = 0, 0
   for _, line in ipairs(pause_ref) do
     local cs = stamp_cs(line)
-    local srt_text = cs and text_near(srt_texts, cs)
     local file_text = cs and text_near(file_texts, cs)
-    local text = line:gsub("^%[[^%]]+%]%s*", "", 1)
-    if file_text and srt_text ~= text then
-      for_pauses = for_pauses + (file_text == text and 1 or 0)
-      for_srt = for_srt + (file_text == srt_text and 1 or 0)
-      local line_kept, line_all = pauses_kept(text, srt_text, file_text)
-      kept, all = kept + line_kept, all + line_all
+    if file_text then
+      -- An srt that is cut or shifted against the JSON has nothing at this time.
+      local srt_text = text_near(srt_texts, cs) or ""
+      for pause in line:gmatch("%S*%.%.+") do
+        if not srt_text:find(pause, 1, true) then
+          all = all + 1
+          kept = kept + (file_text:find(pause, 1, true) and 1 or 0)
+        end
+      end
     end
   end
-  local tie = for_pauses == for_srt
-  return (for_pauses > for_srt or tie and kept * 4 > all) and pause_ref or srt_base
+  return kept * 6 > all and pause_ref or srt_base
 end
 
 function M.ref_lines(session, bufnr)
