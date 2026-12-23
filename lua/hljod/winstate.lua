@@ -11,6 +11,8 @@ local saved = {}
 local candidates = {}
 -- active[win][opt] = bufnr while the buffer is actually shown in the window
 local active = {}
+-- written[value] = the user's value that our `value` replaced.
+local written = {}
 
 local function get_opt(win, opt)
   return vim.api.nvim_get_option_value(opt, { win = win, scope = "local" })
@@ -20,6 +22,12 @@ local function set_opt(win, opt, value)
   pcall(vim.api.nvim_set_option_value, opt, value, { win = win, scope = "local" })
 end
 
+--- `value` if it is the user's own, else the one it replaced. Neovim remembers window options per buffer
+--- and copies them to a split, so our value turns up where nothing here set it.
+local function users_value(value)
+  return written[value] or value
+end
+
 --- Capture the current option value as the restore candidate for a window.
 --- Call on BufLeave so we have the value before buffer-switch side effects.
 function M.capture_candidate(win, opt)
@@ -27,7 +35,8 @@ function M.capture_candidate(win, opt)
     return
   end
   candidates[win] = candidates[win] or {}
-  candidates[win][opt] = get_opt(win, opt)
+  local value = get_opt(win, opt)
+  candidates[win][opt] = not written[value] and value or nil
 end
 
 function M.activate(win, bufnr, opt)
@@ -65,10 +74,11 @@ function M.set(win, bufnr, opt, value)
   if saved[win][opt] == nil then
     local cand = candidates[win] and candidates[win][opt]
     local prev = cand ~= nil and cand or get_opt(win, opt)
-    saved[win][opt] = { prev = prev, bufnr = bufnr }
+    saved[win][opt] = { prev = users_value(prev), bufnr = bufnr }
   else
     saved[win][opt].bufnr = bufnr
   end
+  written[value] = saved[win][opt].prev
   if get_opt(win, opt) ~= value then
     set_opt(win, opt, value)
   end
@@ -122,6 +132,17 @@ function M.restore_if_stale(win, current_bufnr, opt)
     return
   end
   M.restore(win, w[opt].bufnr, opt)
+end
+
+--- Take our value out of a window that has nothing saved, so nothing else would.
+function M.scrub(win, opt)
+  if saved[win] and saved[win][opt] then
+    return
+  end
+  local value = get_opt(win, opt)
+  if written[value] then
+    set_opt(win, opt, written[value])
+  end
 end
 
 --- Apply opts(bufnr)->value for all windows currently showing bufnr.

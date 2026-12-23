@@ -680,6 +680,15 @@ function M.setup(user_config)
       winstate.restore_if_stale(win, buf, "winbar")
     end,
   })
+  -- BufEnter and WinEnter too: a window can get our line without BufWinEnter (a split, :new).
+  vim.api.nvim_create_autocmd({ "BufWinEnter", "BufEnter", "WinEnter" }, {
+    group = group,
+    callback = function()
+      if not player.get_session_for_buffer(vim.api.nvim_get_current_buf()) then
+        winstate.scrub(vim.api.nvim_get_current_win(), "winbar")
+      end
+    end,
+  })
   local patterns = config.current.files
   if #patterns > 0 then
     vim.api.nvim_create_autocmd({ "BufReadPost", "BufEnter" }, {
