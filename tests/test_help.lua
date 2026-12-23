@@ -15,6 +15,8 @@ local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
       saved = { lines = vim.o.lines, columns = vim.o.columns }
+      -- Closing the help enters the buffer below it: a proofreading buffer an earlier file left would attach.
+      vim.cmd("silent! %bwipeout!")
       config.setup({})
     end,
     post_case = function()
