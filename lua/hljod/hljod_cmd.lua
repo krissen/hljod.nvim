@@ -56,6 +56,10 @@ function M.proof(json_path, extra, on_done)
     if result.code == 124 and result.signal == 15 then
       return finish(nil, nil, string.format("%s gave no answer within %s s", command[1], timeout))
     end
+    -- A killed process has code 0, so the code alone would take its cut-off output.
+    if result.signal ~= 0 then
+      return finish(nil, nil, string.format("%s was killed by signal %d", command[1], result.signal))
+    end
     local detail = last_line(result.stderr)
     if result.code ~= 0 then
       return finish(

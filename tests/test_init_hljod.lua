@@ -209,6 +209,11 @@ local FAILS = {
   },
   { name = "nothing on stdout", command = { "sh", "-c", "exit 0" }, reason = "nothing" },
   {
+    name = "killed by a signal after some output",
+    command = { "sh", "-c", "echo '[00:01.00] SPEAKER_00: one.. two'; kill -9 $$" },
+    reason = "was killed by signal 9",
+  },
+  {
     name = "output that is not a proofreading file",
     command = { "sh", "-c", "echo '{\"segments\": []}'" },
     reason = "not a proofreading file",
