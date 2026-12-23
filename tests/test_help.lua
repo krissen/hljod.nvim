@@ -13,6 +13,9 @@ local saved = {}
 
 local T = MiniTest.new_set({
   hooks = {
+    pre_once = function()
+      vim.cmd("silent! %bwipeout!") -- an earlier file may leave buffers, one of them a *_proof.txt
+    end,
     pre_case = function()
       saved = { lines = vim.o.lines, columns = vim.o.columns }
       config.setup({})

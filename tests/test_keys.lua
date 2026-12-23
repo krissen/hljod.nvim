@@ -6,7 +6,13 @@ local config = require("hljod.config")
 local status = require("hljod.status")
 local help = require("hljod.help")
 
-local T = MiniTest.new_set()
+local T = MiniTest.new_set({
+  hooks = {
+    pre_once = function()
+      vim.cmd("silent! %bwipeout!") -- an earlier file may leave buffers, one of them a *_proof.txt
+    end,
+  },
+})
 
 --- Actions that record which action fired (or are inert no-ops).
 --- @param fired table? table for per-action recording
