@@ -66,16 +66,16 @@ local function ends_without_newline(path)
   return last ~= nil and last ~= "\n"
 end
 
---- Append one span to the file with a single write. If the file ends in a
---- partial line, a newline is written first so the new span stays on its
+--- Append one line to a sidecar file with a single write. If the file ends in a
+--- partial line, a newline is written first so the new one stays on its
 --- own line. Returns true, or nil and an error message.
-function M.append(path, span)
+function M.append_line(path, line)
   local prefix = ends_without_newline(path) and "\n" or ""
   local handle, err = io.open(path, "a")
   if not handle then
     return nil, err
   end
-  local ok, write_err = handle:write(prefix .. M.encode(span) .. "\n")
+  local ok, write_err = handle:write(prefix .. line .. "\n")
   -- A buffered write can fail only at close (disk full, quota).
   local closed, close_err = handle:close()
   if not ok then
@@ -85,6 +85,11 @@ function M.append(path, span)
     return nil, close_err
   end
   return true
+end
+
+--- Append one span to the coverage file.
+function M.append(path, span)
+  return M.append_line(path, M.encode(span))
 end
 
 local function valid_span(span)

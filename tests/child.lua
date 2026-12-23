@@ -29,7 +29,7 @@ function M.make_clip(lines, opts)
   local stem = string.format("%s/clip%d", fixture_dir, counter)
   -- The directory is shared by the test files of a run, so a sidecar left by an earlier clip of the
   -- same number must not be read as this clip's.
-  for _, suffix in ipairs({ ".json", "_corrections.json" }) do
+  for _, suffix in ipairs({ ".json", "_corrections.json", "_worktime.jsonl" }) do
     vim.fn.delete(stem .. suffix)
   end
   vim.fn.writefile({ "not audio" }, stem .. ".mp3")

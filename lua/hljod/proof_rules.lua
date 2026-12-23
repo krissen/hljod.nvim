@@ -12,9 +12,10 @@ local M = {}
 -- Save warnings: edits that transcript2pandoc.py --proof refuses.
 --
 -- This section mirrors hljod's proofreading-file conversion (transcript2pandoc.py
--- as of krissen/hljod@65df291, the word-parts conversion of hljod#25 and #26, the
+-- as of krissen/hljod@9fd4e64, the word-parts conversion of hljod#25 and #26, the
 -- transcription marks of hljod#43 and #46, the pauses of hljod#13, the segments that start together
--- of hljod#51 and the damaged speaker labels of hljod#50: _scan_proof_lines, _damage_by_hand, _match_proof_segments,
+-- of hljod#51, the damaged speaker labels of hljod#50 and the replies below a segment without text
+-- of hljod#40: _scan_proof_lines, _damage_by_hand, _match_proof_segments,
 -- _match_with_offset, _proof_runs, read_marks, _align_runs, _deleted_members,
 -- _diff_pieces, _segment_key, _stale_parts, _carry_placed_notes, _unmarked_word,
 -- corrections_from_proof). One comment per rule names the function it follows;
@@ -923,8 +924,21 @@ end
 --- runs of one speaker that then follow each other are joined again (_merge_speaker_runs).
 --- Here, and only here, hljod writes every space in the file's text as an ASCII one: "(2 s)" with
 --- an em space in it is a timed pause in the file, and two words in the machine's text.
+--- In a `silent` segment, one without machine words, the timestamped line is a run of its own, also
+--- when it is empty or has the speaker of the line below: the lines below it are replies (hljod#40).
 --- Each run is { lnum, speaker, text }.
-local function proof_runs(segment, speaker)
+local function proof_runs(segment, speaker, silent)
+  if silent and #segment.parts > 1 then
+    local first = segment.parts[1]
+    local own = first.speaker ~= "" and first.speaker or speaker
+    local split = { { lnum = first.lnum, speaker = own, text = table.concat(py_split(first.text), " ") } }
+    for _, run in ipairs(proof_runs({ parts = vim.list_slice(segment.parts, 2) }, speaker)) do
+      if run.text ~= "" then
+        split[#split + 1] = run
+      end
+    end
+    return split
+  end
   local runs = {}
   for _, part in ipairs(segment.parts) do
     local who = part.speaker ~= "" and part.speaker or speaker
@@ -2671,8 +2685,8 @@ end
 --- nil.
 local function row_problem(row, machine)
   local base_words = py_split(row.base)
-  if #base_words == 0 and (#row.runs > 1 or row.new_text ~= "") then
-    -- hljod: _row_rules, text added to a segment that has none.
+  if #base_words == 0 and row.new_text ~= "" then
+    -- hljod: _row_rules, text added to a segment that has none (the replies below it are not, hljod#40).
     return { lnum = row.lnum, rule = "text_added_to_empty" }
   end
   local keyed = {}
@@ -2714,8 +2728,8 @@ local function plan_row(proof, seg, merged)
     group[#group + 1] = member
   end
   local base = joined_text(group)
-  local all_runs = proof_runs(proof, speaker)
   local base_words = #py_split(base)
+  local all_runs = proof_runs(proof, speaker, base_words == 0)
   local row_words, said = 0, {}
   if #all_runs > 1 then
     local keep = machine_signs(base)
@@ -2752,7 +2766,8 @@ end
 local function prepare_row(plan)
   local proof, seg, group = plan.proof, plan.seg, plan.group
   local base, all_runs, base_words = plan.base, plan.all_runs, plan.base_words
-  local ranges, heard = {}, #all_runs
+  -- Without machine words only the timestamped line is the segment; the rest are replies (hljod#40).
+  local ranges, heard = {}, 1
   if plan.size > 0 and work_left < 0 then
     return nil
   end

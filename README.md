@@ -69,7 +69,7 @@ Start playback with the play key (play/pause, play from line or play from start 
 
 The editor waveform is a thin band (default 8 rows: 6 waveform rows with 48 stacked levels, 1 loop-span row, 1 time row) opened above the proofreading buffer; peaks are computed once per file with ffmpeg and played position plus loop span are extmarks. Set `window = true` in setup if you additionally (or instead) want mpv's own window with its showwaves waveform and both subtitle tracks rendered by mpv.
 
-Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodNextUnreviewed [count]`, `:HljodPrevUnreviewed [count]`, `:HljodSpeakerReply`, `:HljodSpeakerInterject`, `:HljodSpeakerSplit`, `:HljodSpeakerSwitch`, `:HljodHelp` (floating key table).
+Commands: `:HljodStart`, `:HljodStop`, `:HljodDetach`, `:HljodAttach [audio]`, `:HljodInit [path]`, `:HljodPlayPause`, `:HljodPlayFromStart`, `:HljodPlayFromLine`, `:HljodSeekBack`, `:HljodSeekForward` (exact, by `seek_back_seconds` / `seek_forward_seconds`), `:HljodSpeedSet <percent>`, `:HljodSpeedStepUp`, `:HljodSpeedStepDown`, `:HljodLoopToggle`, `:HljodLoopShiftForward`, `:HljodLoopShiftBack`, `:HljodCompareToggle`, `:HljodFollowToggle`, `:HljodBookmark`, `:HljodTag [code]`, `:HljodComment [text]`, `:HljodAnnotationEdit [text]`, `:HljodAnnotationDelete`, `:HljodAnnotationsToggle`, `:HljodNextUnreviewed [count]`, `:HljodPrevUnreviewed [count]`, `:HljodSpeakerReply`, `:HljodSpeakerInterject`, `:HljodSpeakerSplit`, `:HljodSpeakerSwitch`, `:HljodWorktime [minutes]` (see [Working time](#working-time)), `:HljodHelp` (floating key table).
 
 ### Save warnings
 
@@ -95,9 +95,9 @@ What is warned about, as hljod's conversion refuses it:
 
 A damaged label is, for example, `SPEAKER_: Yes`, `SPEAKER 01: Yes`, `SPEAKER_O1: Yes`, `SPEAKR_01: Yes`, `speaker_01: Yes`, `SPEAKER_01 Yes` or `SPEAKER_01:Yes`. Only what no sentence can begin with counts: `Speaker: Anna` and `Speaker 1 said` may be speech, and a speaker of the transcript or a name in `speakers` is a label. If the words really are text, write `[00:01.00] : SPEAKER_01 yes`; what the machine itself wrote first in a segment is text on the line of that segment. The revised subtitle has the whole line as text until you have mended it. A damaged label inside a line is not looked for, nor one with a colon and a space on a timestamped line when there is no transcript JSON, since it may then be a name.
 
-Not warned about, because `--proof` accepts it: a speaker change anywhere between two words (also several in one segment, down to word by word, and a missed reply in the middle of a segment), in a segment with or without word timestamps, and a first line with a speaker label and no text (`[00:01.00] SPEAKER_00:`), whose words go to the speaker of the next line.
+Not warned about, because `--proof` accepts it: a speaker change anywhere between two words (also several in one segment, down to word by word, and a missed reply in the middle of a segment), in a segment with or without word timestamps, and a first line with a speaker label and no text (`[00:01.00] SPEAKER_00:`), whose words go to the speaker of the next line. In a segment where the transcript has no text, the lines below the timestamped one are missed replies and are accepted too; text on the timestamped line itself is not.
 
-The save check knows the transcription marks as hljod reads them (the rules are those of krissen/hljod@65df291), so a mark is never taken for a changed or a missing word: `*so*` emphasis, `<laughs>` something that is heard or happens, `[hesitant:]` how the following is said and `[refers to the headmaster]` the transcriber's own comment, `..` and more dots a pause, `(2s)` or `(2 s)` a pause in seconds, `=` after a word the speaker goes straight on, `↑so↑` and `↓so↓` raised and lowered voice, `(so)` an uncertain hearing, and `( )` or `[ohörbart]` an inaudible passage, which stands for words that were said. A line whose timestamp was removed is still recognised by a word with a mark on it, a reply that is only a sound takes no words from the lines beside it, and a note in `corrections.json` stays on a word that gets a mark. Any text with a letter in it may stand in square brackets, except the signs of the other marks. A pause or `=` may take the place of the comma or full stop before it. The dots the machine wrote itself may become another pause, a comma, a full stop or nothing; its other signs count as the words they are.
+The save check knows the transcription marks as hljod reads them (the rules are those of krissen/hljod@9fd4e64), so a mark is never taken for a changed or a missing word: `*so*` emphasis, `<laughs>` something that is heard or happens, `[hesitant:]` how the following is said and `[refers to the headmaster]` the transcriber's own comment, `..` and more dots a pause, `(2s)` or `(2 s)` a pause in seconds, `=` after a word the speaker goes straight on, `↑so↑` and `↓so↓` raised and lowered voice, `(so)` an uncertain hearing, and `( )` or `[ohörbart]` an inaudible passage, which stands for words that were said. A line whose timestamp was removed is still recognised by a word with a mark on it, a reply that is only a sound takes no words from the lines beside it, and a note in `corrections.json` stays on a word that gets a mark. Any text with a letter in it may stand in square brackets, except the signs of the other marks. A pause or `=` may take the place of the comma or full stop before it. The dots the machine wrote itself may become another pause, a comma, a full stop or nothing; its other signs count as the words they are.
 
 A file that `transcript2pandoc.py --write-proof` wrote, with the pauses between the words as dots, is read like any other. A segment without text needs no line. When a line was deleted, the place of a word decides whose it is: with `Ja...` on the line above, a deleted `Ja.` is warned about, and a `Ja.` joined to that line is not.
 
@@ -105,7 +105,7 @@ Everything found is listed in one run, as `--proof` does it. What `--proof` does
 
 Malformed timestamps, lines before the first timestamp and empty speaker labels are reported too, and so is a label without text that the revised subtitle leaves out although `--proof` accepts it.
 
-The checks that need the machine transcript use `<clip>_raw.json` or `<clip>.json` next to the file, the one `--proof` reads. Without it only the rules that the file decides on its own run (a damaged speaker label, or a timestamp, a speaker label or `**` inside a line); a speaker change is not judged, since the line may be a new reply. The `corrections.json` is read when exactly one of `<clip>_corrections.json` and `corrections.json` sits next to the clip; a missing file skips the rules that need it, and an unreadable one gives a message once and a warning on the first line until it can be read. An edit that `--proof` cannot pin down because the same words recur in one speaker's part of a segment is not checked; `docs/design.md` lists them. `scripts/crosscheck-proof.py` runs the same files through hljod's own conversion (krissen/hljod@65df291 or later) and compares the verdicts.
+The checks that need the machine transcript use `<clip>_raw.json` or `<clip>.json` next to the file, the one `--proof` reads. Without it only the rules that the file decides on its own run (a damaged speaker label, or a timestamp, a speaker label or `**` inside a line); a speaker change is not judged, since the line may be a new reply. The `corrections.json` is read when exactly one of `<clip>_corrections.json` and `corrections.json` sits next to the clip; a missing file skips the rules that need it, and an unreadable one gives a message once and a warning on the first line until it can be read. An edit that `--proof` cannot pin down because the same words recur in one speaker's part of a segment is not checked; `docs/design.md` lists them. `scripts/crosscheck-proof.py` runs the same files through hljod's own conversion (krissen/hljod@9fd4e64 or later) and compares the verdicts.
 
 ### Marks in the text
 
@@ -132,6 +132,25 @@ To find what is left, `<localleader>n` and `<localleader>N` (or `:HljodNextUnrev
 The seconds heard again after a resume rewind count like any other playback: they are logged as a span of their own, and the jump back is not logged as listened time.
 
 Coverage is measured from playback only. An unchanged line is not a reviewed line (a correct line needs no edit), and an edited line is not necessarily heard, so the text of the proofreading file plays no part in it.
+
+## Working time
+
+The coverage log says what was played, not how long the proofreading took. `:HljodWorktime` says that for the recording of the buffer, in all and per day:
+
+```
+hljod: working time 1 h 12 min (pauses up to 5 min counted)
+  2026-12-14  47 min
+  2026-12-15  25 min
+```
+
+Time counts while the proofreading buffer is the current one, Neovim has the focus and something happens: a key, an edit, or playback that moves, so listening without touching a key is work. A pause between two of these, when you think or look at the text, counts in full if it is at most five minutes and not at all if it is longer, since nobody knows when in a long pause the work stopped. Five minutes is a choice and not a measurement: long enough to think over a difficult passage, short enough to leave out a coffee break. Set your own with `worktime_idle_minutes`, or try one with `:HljodWorktime 2`; what is logged is the same whatever the limit. A loop goes on by itself when you have left, so a loop without a key is counted as a pause.
+
+What it cannot know:
+
+- Whether you were in another program, if the terminal does not tell Neovim about the focus. In tmux, `set -g focus-events on` is needed. A session in which no focus event came is therefore not counted as known time, but given as "at most" so much. That is also what you see if you never left Neovim during a session.
+- Work outside the buffer: in mpv's own window, in another buffer, on paper. It is not counted.
+
+The log is `<clip>_worktime.jsonl`, next to the proofreading file. It holds times only: when the buffer had the focus, and when in that time there were keys or edits, playback and loops. What you typed, where, and which keys are never written. A line is written when you leave the buffer or Neovim, and otherwise at most once a minute and only when something has happened, so a crash loses about a minute. Two Neovims with the same file do not count the same time twice, and time when the machine slept is not counted. `worktime = false` turns the log off; what is already logged can still be read.
 
 ## Annotations
 
@@ -263,6 +282,8 @@ All settings go in `require("hljod").setup({ ... })`; defaults shown:
 | `speed_presets` | `{ 70, 100, 140 }` | percent set by the three preset keys (`speed_70`, `speed_100`, `speed_140`) |
 | `speed_step_percent` | `3` | additive percentage points of the speed step keys |
 | `coverage_max_speed` | `1.5` | playback at or below this speed counts as listened, `false` for no limit (see [Coverage](#coverage)); faster spans are logged but not counted |
+| `worktime` | `true` | log when you work on the recording, as times only (see [Working time](#working-time)); `false` for off |
+| `worktime_idle_minutes` | `5` | the longest pause that `:HljodWorktime` counts as work |
 | `annotation_creator` | `""` | name written as `creator` on new annotations; empty writes none (see [Annotations](#annotations)) |
 | `annotation_codes` | `nil` | path of the code list; `nil` searches upward from the proofreading file's folder for `codes.txt` |
 | `annotation_display` | `false` | per-line display of annotations when on: `"sign"`, `"text"` or `"both"`; `false` for off (the display key then toggles `"sign"`) |
