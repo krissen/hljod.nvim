@@ -88,6 +88,7 @@ local KINDS = {
   { "a label alone", "[00:02.00] SPEAKER_01:" },
   { "a label and a space", "[00:02.00] SPEAKER_01: " },
   { "a timestamp alone", "[00:02.00] " },
+  { "a timestamp without its space", "[00:02.00]" },
   { "an untimed label", "SPEAKER_01: " },
   { "a blank line", "   " },
   { "an empty line", "" },

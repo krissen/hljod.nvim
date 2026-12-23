@@ -736,8 +736,12 @@ function M.text_reader(lines, labels)
     local bom = line:sub(1, 3) == "\239\187\191" and 3 or 0
     local first = 0
     local segment = M.parse_line(line, known)
+    -- a timestamp whose space has been trimmed off the end of the line has no text either
+    local bare = not segment and M.parse_line(line .. " ", known)
     if segment then
       first = segment.text_col0 + bom
+    elseif bare and bare.text == "" then
+      first = #line
     elseif first_stamp and lnum > first_stamp then
       local _, text = speaker_label_of(line, known)
       if text then
