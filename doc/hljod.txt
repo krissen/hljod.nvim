@@ -1,0 +1,886 @@
+*hljod.txt*	Proofread transcripts in Neovim while listening
+
+hljod.nvim                                                *hljod* *hljod.nvim*
+
+mpv plays the recording and the editor controls it. The line you hear is
+highlighted, and each save writes the revised subtitles from your text.
+
+==============================================================================
+CONTENTS                                                      *hljod-contents*
+
+  1. Introduction                                           |hljod-intro|
+  2. Tasks                                                  |hljod-tasks|
+  3. Keys                                                    |hljod-keys|
+  4. Commands                                            |hljod-commands|
+  5. Settings                                              |hljod-config|
+  6. Lua functions and highlights                             |hljod-api|
+  7. Files and formats                                      |hljod-files|
+  8. Health and limitations                                |hljod-health|
+
+==============================================================================
+1. INTRODUCTION                                                  *hljod-intro*
+
+You need a recording, its WhisperX subtitles (`<clip>.srt`, or the JSON) and a
+proofreading file, `<clip>_proof.txt`, with one line per segment: >
+
+    [mm:ss.cc] SPEAKER_00: text
+<
+Requirements:
+
+- Neovim 0.12 or newer.
+- `mpv` on `PATH`.
+- `ffmpeg` on `PATH` for the waveform in Neovim. Without it the waveform stays
+  empty and everything else works.
+- Optional: mini.diff (part of mini.nvim) to compare with the machine text,
+  see |hljod-compare|.
+
+The plugin does nothing until it is set up: >lua
+
+    require("hljod").setup({})
+<
+==============================================================================
+2. TASKS                                                         *hljod-tasks*
+
+------------------------------------------------------------------------------
+Create the proofreading file                                      *hljod-init*
+
+Run |:HljodInit| with any file of the clip: the srt, the JSON, the audio or
+the proofreading file. Without an argument it takes the current buffer. It
+writes `<clip>_proof.txt` next to the recording and never overwrites a file.
+You can also write the file yourself, see |hljod-format|.
+
+The text comes from `<clip>_raw.json`, else `<clip>.json`, else `<clip>.srt`.
+A JSON with no usable segments gives a warning, and the srt is used. A segment
+without a speaker gets the speaker of its words when they all agree, and
+otherwise no label.
+
+When you open a clip that has WhisperX output but no proofreading file, a
+message names |:HljodInit|. It comes once per buffer, and every time with
+|:HljodAttach|.
+
+                                                           *hljod-init-pauses*
+With pauses from hljod ~
+
+hljod (https://github.com/krissen/hljod) can write the file with the pauses
+between words already in it. Set |hljod-config-hljod_command|: >lua
+
+    require("hljod").setup({
+      hljod_command = { "python3", "/path/to/hljod/transcript2pandoc.py" },
+    })
+<
+|:HljodInit| then takes the lines from hljod when the clip has a JSON. You can
+go on working; a message tells you when the file is there. If the command
+fails, no file is written and the message says why. `:HljodInit!` writes the
+file without pauses instead. It does not wait for a run that is under way, and
+a file that appears meanwhile is never overwritten. A clip with only an srt,
+or a JSON the plugin cannot read, works as without hljod. Existing files are
+not changed.
+
+------------------------------------------------------------------------------
+Open and listen                                                 *hljod-listen*
+
+Open `<clip>_proof.txt`. The plugin attaches to it, finds the audio and
+`<clip>.srt` next to it, and writes your revised subtitles to
+`<clip>_proof.srt` at each save. One recording can be attached to one buffer
+at a time.
+
+Play/pause (|hljod-action-play_pause|) starts mpv and plays. |:HljodStart|
+starts mpv paused. The line you hear is highlighted. To jump, put the cursor
+on a line and press |hljod-action-play_from_line|.
+
+Playback that you resume with play/pause starts a few seconds earlier, see
+|hljod-config-resume_rewind_seconds|.
+
+In Visual mode, play from line plays the selected lines once and pauses.
+
+|:HljodStop| stops mpv. The buffer stays attached and the keys stay.
+|:HljodDetach| lets the buffer go, also when you enter it again;
+|:HljodAttach| or |:HljodStart| takes it back.
+
+------------------------------------------------------------------------------
+Loop a passage                                                    *hljod-loop*
+
+When something sounds wrong, press the loop key (|hljod-action-loop_toggle|).
+Playback goes back 20 s and loops 30 s, and the cursor moves to the line you
+hear. Press the key again to go on. When the passage is checked, shift the
+loop back or forward. In Visual mode the loop key loops the selected lines; a
+loop that is on gets the new bounds.
+
+A segment ends where the next timestamped line starts, the last one where the
+audio ends. Settings: |hljod-config-loop_back_seconds|,
+|hljod-config-loop_seconds|, |hljod-config-loop_shift_seconds|.
+
+------------------------------------------------------------------------------
+Add a missed reply                                               *hljod-reply*
+
+|hljod-action-speaker_reply| opens an empty reply below the cursor line, for
+the other speaker, as `o` opens a line.
+
+|hljod-action-speaker_interject| puts a reply inside a turn: the line is cut
+before the cursor word, an empty line for the other speaker comes between, and
+the rest keeps its speaker. You can type the reply and leave Insert mode, or
+`<Tab>` on to the third line.
+
+The label comes as a snippet with the number selected: type a digit to change
+the speaker, then `<Tab>` to the text. A number is written the way the clip's
+labels are: `1` becomes `SPEAKER_01`. A label you never fill in would be text
+of the speaker above, so the plugin leaves no empty one.
+
+------------------------------------------------------------------------------
+Split a turn at a word                                           *hljod-split*
+
+|hljod-action-speaker_split| gives the word under the cursor, and all after
+it, to the other speaker on a new line. On a space the next word moves. A mark
+is never cut in two: inside a sound, a comment or emphasis, the whole mark
+moves.
+
+Split and interject do nothing, and say why, when the cursor is in the
+timestamp or the label, on the first word of the text, or when nothing
+follows.
+
+------------------------------------------------------------------------------
+Change a speaker                                                *hljod-switch*
+
+|hljod-action-speaker_switch| gives the cursor line the next speaker the clip
+knows. With two speakers it is the other one. With more, each press takes the
+next: `SPEAKER_nn` by number, then names in alphabetic order. With one known
+speaker it takes the next free `SPEAKER_nn`. `UNKNOWN` is never taken. Only
+the label changes, and a line without one gets it in front of its text.
+
+Other lines keep their speaker. A plain line below that followed the changed
+line gets its old speaker written out, if a label or the transcript says who
+that was. If it was only carried over from the line before, nothing is written
+and a message names the line. A plain line below the last `UNKNOWN` turn
+follows the new speaker, and a message names it. An `UNKNOWN:` line does not
+follow: the switch is refused until you give it a speaker. A switch that would
+leave a name without a timestamped line, so that its other lines became text,
+is refused too: add the name to `speakers` in `corrections.json`.
+
+A blank line, an empty label, a line before the first timestamp and a line
+with a timestamp that cannot be read are not changed. With the cursor on such
+a broken line, or below it up to the next timestamp, none of the four speaker
+keys does anything, and a message names the broken line.
+
+------------------------------------------------------------------------------
+More about the speaker keys                                   *hljod-speakers*
+
+The suggested speaker is the one who spoke last before the new line and is not
+the speaker of the cursor line. If there is none, the nearest other speaker
+below, then one from the clip's JSON or `corrections.json`, then the next free
+`SPEAKER_nn`, or `SPEAKER_00`.
+
+A speaker change you make with these keys is one undo step, and no count is
+taken. The keys that write a new line (reply, interject, split) do not work in
+a macro, where they stop with an error; if keys had been typed ahead, they
+went into the cursor line and `u` removes them. Changing a speaker works in a
+macro, and `.` does not repeat it. Nothing happens in a buffer that is not
+modifiable.
+
+If you save while still writing the label, the number is completed first. An
+autosave that fires during Insert mode writes it as typed; it is completed
+when you leave Insert mode, and the buffer is then modified again.
+
+A label the clip does not know (a new name, or a label without its colon or
+space) makes the line text of the speaker above. A message says so once. Write
+`SPEAKER_nn` or a speaker of the clip, or add the name to `speakers` in
+`corrections.json`.
+
+Snippets use Neovim's own engine, or LuaSnip, see
+|hljod-config-snippet_engine|. With blink.cmp, `snippets = { preset =
+"luasnip" }` and `<Tab>` as `{ "snippet_forward", "fallback" }` jumps with
+both engines.
+
+------------------------------------------------------------------------------
+Put in a pause                                                   *hljod-pause*
+
+|hljod-action-pause_put| puts a pause in before the cursor word, with the
+length the machine measured. It is written as dots, one more than the number
+of half seconds (`..` is half a second, `...` one second), in the place of a
+comma or full stop before it; `?` and `!` stay. From 15 s it is written
+`[ingen transkription, N s]`. A pause already there is replaced.
+
+With no certain match to the machine's words, no word times, or a gap under
+half a second, you get `..` and a message that nothing was measured; a pause
+already there is left as it is. A count gives the length by hand, in half
+seconds: 3 gives `....`; above 20 it is written in figures, like `(10.5 s)`.
+In the timestamp, the label, on the first word or inside a mark you get a
+message and no edit. `.` repeats it.
+
+------------------------------------------------------------------------------
+Marks around a word                                              *hljod-marks*
+
+A raised or lowered voice is written with arrows round the word: `↑så↑`,
+`↓så↓`. With nvim-surround installed
+(https://github.com/kylechui/nvim-surround), they are surrounds in
+proofreading buffers: `ysiwu` and `ysiwn` put them round a word, `yssu` round
+the line, `S` in Visual mode round the selection, `dsu` removes them and
+`csun` turns up into down. Without nvim-surround there are no keys for them.
+
+A surround of your own on `u` or `n` is kept. To add a mark or remove one, see
+|hljod-config-marks|. The keys do not look at where the cursor is, so take
+care in the timestamp and the label: the save check finds most mistakes there,
+but not a changed digit in a lost timestamp.
+
+If nvim-surround loads after the file is opened, the buffer is set up when it
+has loaded. If your `setup()` of nvim-surround comes much later than that,
+open the file again.
+
+The marks in your text are shown: emphasis is underlined, and the signs of all
+marks are toned down, so the words stand out. A mark that is not closed, and
+`**so**`, show nothing, and neither does anything in the timestamp or label. A
+mark over two lines of one reply shows on both. Nothing is hidden. See
+|hljod-config-marks_display| and |hl-HljodNote|.
+
+With |hljod-config-window| the subtitles in mpv's window keep your marks. In
+`<clip>_proof.srt` a sign that mpv would take for markup (`<laughs>`, `{...}`)
+is followed by an invisible character. The proofreading file is not changed.
+
+------------------------------------------------------------------------------
+Compare with the machine text                                  *hljod-compare*
+
+|hljod-action-compare_toggle| shows the difference from the machine text word
+by word, with mini.diff. It is off at first. Set mini.diff up with the source
+that does nothing, since hljod sets the text itself: >lua
+
+    local diff = require("mini.diff")
+    diff.setup({ source = diff.gen_source.none() })
+<
+Pauses that you left as hljod wrote them show as unchanged: when your file has
+pauses and |hljod-config-hljod_command| is set, the file is compared with
+hljod's lines instead of the srt, as long as more than a sixth of hljod's
+pauses are left. A file without pauses is compared with the srt. If the
+command is gone or fails, pauses show as changes.
+
+With |hljod-config-window| mpv shows the machine text as a second subtitle.
+
+------------------------------------------------------------------------------
+Annotate                                                      *hljod-annotate*
+
+Bookmark, tag and comment a passage without changing the text. A tag or
+comment takes the segment of the cursor line, the loop span while a loop is
+on, or the selected lines. A bookmark is the playing position, or the span of
+a loop or selection. A tag is one code from your code list, or free text. Edit
+and delete work on the annotation of the cursor line and ask which one if
+there are several.
+
+The code list is `codes.txt`, one code per line, blank lines and lines
+starting with `#` skipped. It is searched for from the folder of the
+proofreading file and upwards, or set with |hljod-config-annotation_codes|.
+Codes are used exactly as written; case matters.
+
+Signs or text beside the lines show where the annotations are. They are off at
+first, see |hljod-config-annotation_display|.
+
+------------------------------------------------------------------------------
+Find what you have not heard                                    *hljod-review*
+
+The plugin logs which parts of the recording were played. A segment counts as
+listened when playback at or below 150 % covered all of it (within 0.05 s at
+each end), see |hljod-config-coverage_max_speed|. The winbar shows the share
+of the spoken time that you have listened to.
+
+|hljod-action-next_unreviewed| and |hljod-action-prev_unreviewed| move the
+cursor to the next or previous segment not yet listened to, with a count, and
+wrap with a message. When all is heard the cursor stays. Playback is not
+touched. The part playing now counts once you pause, seek or stop. In a buffer
+without a recording nothing moves.
+
+Only playing counts: a line that needed no edit is not heard, and an edited
+line need not be.
+
+------------------------------------------------------------------------------
+How long did it take                                          *hljod-worktime*
+
+|:HljodWorktime| shows the working time on the recording, in all and per day.
+Time counts while the proofreading buffer is current, Neovim has the focus and
+something happens: a key, an edit or playback. A pause counts in full when it
+is at most five minutes and not at all when it is longer, see
+|hljod-config-worktime_idle_minutes|. Try another limit with `:HljodWorktime
+2`; the log is the same whatever the limit. A loop without a key counts as a
+pause.
+
+It cannot know whether you were in another program if your terminal does not
+report focus (in tmux, `set -g focus-events on`); such a session is given as
+"at most". It does not count work outside the buffer: mpv's window, another
+buffer, paper. Time when the machine slept is not counted, and two Neovims on
+one file do not count the same time twice.
+
+------------------------------------------------------------------------------
+Save and the warnings                                             *hljod-save*
+
+Saving writes `<clip>_proof.srt` and reloads it in mpv. It also checks your
+file for edits that hljod refuses when it turns the file into
+`corrections.json` (`transcript2pandoc.py --proof`). The check never stops the
+save.
+
+Problems are diagnostics, with the source `hljod`: `]d` and `[d` move between
+them, `<C-w>d` shows what to write, and `:lua vim.diagnostic.setloclist()`
+lists them. An error is what hljod refuses, a warning is what it reads
+otherwise than you meant, and an info is a line that could not be checked.
+What concerns the whole file is on the first line. The check runs when the
+file is opened and at each save, not while you type. A save with problems
+gives one short message. See |hljod-config-save_warnings|, and
+`vim.diagnostic.config()` for how they look.
+
+You are warned about:
+
+- a timestamp that was edited, so that no segment starts there (a file that
+  fits only with a shift is refused too when its first line names a segment at
+  its own time);
+- a segment whose timestamp and words are both gone from the line above (a
+  removed timestamp that keeps its words is fine);
+- a segment missing at the start of the file, or an empty file when the
+  transcript has text;
+- text added to a segment that has none in the transcript;
+- an unknown speaker label on a timestamped line: known are the speakers of
+  the JSON and of `corrections.json`, and `SPEAKER_00` style (write
+  `[00:01.00] : text` for text without a speaker);
+- a damaged label at the start of a line, see |hljod-damaged-label|;
+- a timestamp or label inside a line, as `J` leaves behind;
+- two or more asterisks in a row (`**so**`): emphasis is one, `*so*`;
+- two segments that start at the same time, when one is changed or a new reply
+  follows it (0.001 s apart is enough);
+- one line for two segments that start within about 0.02 s of each other (put
+  the other line back, with only its timestamp if the text should go);
+- in `corrections.json`: `global` rules; `insert` rules with times (one with
+  `"untimed": true` is replaced by the file and may stay); a key that names
+  several segments; a note whose key names no segment, or on an untimed insert
+  whose reply is gone; a name in `speakers` for a label no segment has; a
+  `parts` rule that no longer fits or is not valid; a merge by hand of a
+  segment without a start time; a note on a part, missed reply or untimed
+  insert whose place is gone.
+
+Bad timestamps, lines before the first timestamp and empty labels are reported
+too, and so is a label without text that the subtitles leave out.
+
+                                                       *hljod-damaged-label*
+A damaged label is for example `SPEAKER_: Yes`, `SPEAKER 01: Yes`,
+`SPEAKER_O1: Yes`, `SPEAKR_01: Yes`, `speaker_01: Yes`, `SPEAKER_01 Yes` or
+`SPEAKER_01:Yes`. Only what no sentence begins with counts: `Speaker: Anna`
+may be speech. If the words are text, write `[00:01.00] : SPEAKER_01 yes`.
+Until you mend it, the subtitles have the whole line as text. A damaged label
+inside a line is not looked for.
+
+Accepted without a warning: a speaker change between any two words (also
+several, and a missed reply in the middle of a segment), a first line with a
+label and no text (its words go to the next speaker), and lines below a
+segment that has no text in the transcript (they are missed replies; text on
+the timestamped line is not accepted). The transcription marks are not changed
+words, see |hljod-mark-list|.
+
+The check uses `<clip>_raw.json` or `<clip>.json`. Without one, only damaged
+labels and a timestamp, label or `**` inside a line are found.
+`corrections.json` is read when exactly one of `<clip>_corrections.json` and
+`corrections.json` is next to the clip; a file that cannot be read gives a
+message and a warning. An edit that hljod cannot pin down, because the same
+words recur in one speaker's part of a segment, is not checked. A very large
+run of joined lines may be left unchecked. After a line that cannot be read,
+its row and the row above a timestamp that matched nothing are not judged, and
+in a file that starts with one only the unreadable lines are. `parts`, notes
+and names are checked when nothing else is found.
+
+                                                             *hljod-mark-list*
+Transcription marks the check knows ~
+
+- `*so*` emphasis
+- `<laughs>` something heard or happening
+- `[hesitant:]` how what follows is said
+- `[refers to the headmaster]` your own comment
+- `..` or more dots, or `(2s)` / `(2 s)`: a pause
+- `=` after a word: the speaker goes straight on
+- `↑so↑`, `↓so↓` raised and lowered voice
+- `(so)` uncertain hearing
+- `( )` or `[ohörbart]` inaudible words
+
+A pause or `=` may replace the comma or full stop before it. The dots the
+machine wrote may become another pause, a comma, a full stop or nothing; its
+other signs count as words.
+
+==============================================================================
+3. KEYS                                                           *hljod-keys*
+
+The keys are `<localleader>` and a suffix, mapped only in proofreading
+buffers, in Normal mode (|hljod-config-keys_modes|). Play from line, loop and
+the three keys that add an annotation also work in Visual mode. |:HljodHelp|
+shows them as they are mapped for you, by group. `q` or `<Esc>` closes it.
+
+Change the prefix with |hljod-config-keys_prefix|, or one key with
+|hljod-config-keys|. The names `seek_back_3`, `speed_70` and so on name the
+key, not the amount, which your settings decide. With which-key.nvim the keys
+are listed under `+hljod`. The winbar shows the mode (`LISTEN`, `LOOP`,
+`STOPPED`, `COMPARE`), the speed and the main keys.
+
+PLAYBACK
+
+<localleader><Space>                                 *hljod-action-play_pause*
+    Play or pause.
+<localleader><CR>                                *hljod-action-play_from_line*
+    Play from the cursor line. Visual: play the selected lines once.
+<localleader>r                                  *hljod-action-play_from_start*
+    Play from the start.
+<localleader>h                                      *hljod-action-seek_back_3*
+    Back 3 s (|hljod-config-seek_back_seconds|).
+<localleader>l                                   *hljod-action-seek_forward_3*
+    Forward 3 s (|hljod-config-seek_forward_seconds|).
+<localleader>7                                         *hljod-action-speed_70*
+    Speed 70 % (|hljod-config-speed_presets|).
+<localleader>0                                        *hljod-action-speed_100*
+    Speed 100 %.
+<localleader>8                                        *hljod-action-speed_140*
+    Speed 140 %.
+<localleader>+                                    *hljod-action-speed_step_up*
+    Speed up 3 percentage points.
+<localleader>-                                  *hljod-action-speed_step_down*
+    Speed down 3 percentage points.
+
+LOOP
+
+<localleader>b                                      *hljod-action-loop_toggle*
+    Loop on or off. Visual: loop the selected lines.
+<localleader>k                                  *hljod-action-loop_shift_back*
+    Shift the loop back.
+<localleader>j                               *hljod-action-loop_shift_forward*
+    Shift the loop forward.
+
+SPEAKER LINES
+
+<localleader>o                                    *hljod-action-speaker_reply*
+    New reply below, other speaker.
+<localleader>i                                *hljod-action-speaker_interject*
+    Reply of the other speaker at the cursor word.
+<localleader>I                                    *hljod-action-speaker_split*
+    Split the line here; the rest is the other speaker's.
+<localleader>p                                   *hljod-action-speaker_switch*
+    Change the speaker of the line.
+
+MOVING AND READING
+
+<localleader>f                                    *hljod-action-follow_toggle*
+    Cursor follows the audio, on or off. Insert or Replace mode turns it off.
+<localleader>v                                   *hljod-action-compare_toggle*
+    Compare with the machine text, on or off.
+<localleader>n                                  *hljod-action-next_unreviewed*
+    Next segment not listened to (takes a count).
+<localleader>N                                  *hljod-action-prev_unreviewed*
+    Previous segment not listened to (takes a count).
+
+MARKS
+
+<localleader>w                                        *hljod-action-pause_put*
+    Put a pause in before the cursor word.
+
+ANNOTATIONS
+
+<localleader>m                                *hljod-action-annotate_bookmark*
+    Bookmark. Visual: the selected lines.
+<localleader>t                                     *hljod-action-annotate_tag*
+    Tag with a code. Visual: the selected lines.
+<localleader>c                                 *hljod-action-annotate_comment*
+    Comment. Visual: the selected lines.
+<localleader>e                                    *hljod-action-annotate_edit*
+    Edit the tag or comment on the line.
+<localleader>x                                  *hljod-action-annotate_delete*
+    Delete an annotation on the line.
+<localleader>a                                 *hljod-action-annotate_display*
+    Annotation signs on or off.
+
+THE REST
+
+<localleader>s                                             *hljod-action-stop*
+    Stop mpv.
+<localleader>d                                           *hljod-action-detach*
+    Let the buffer go.
+<localleader>.                                             *hljod-action-help*
+    Show the keys.
+
+==============================================================================
+4. COMMANDS                                                   *hljod-commands*
+
+:HljodInit[!] [path]                                              *:HljodInit*
+    Create the proofreading file. `!`: without hljod's pauses.
+:HljodAttach [audio]                                            *:HljodAttach*
+    Attach this buffer, optionally to a given audio file.
+:HljodDetach                                                    *:HljodDetach*
+    Let the buffer go.
+:HljodStart                                                      *:HljodStart*
+    Start mpv, paused.
+:HljodStop                                                        *:HljodStop*
+    Stop mpv.
+:HljodPlayPause                                              *:HljodPlayPause*
+    Play or pause.
+:HljodPlayFromStart                                      *:HljodPlayFromStart*
+    Play from the start.
+:HljodPlayFromLine                                        *:HljodPlayFromLine*
+    Play from the cursor line.
+:HljodSeekBack                                                *:HljodSeekBack*
+    Back by `seek_back_seconds`.
+:HljodSeekForward                                          *:HljodSeekForward*
+    Forward by `seek_forward_seconds`.
+:HljodSpeedSet {percent}                                      *:HljodSpeedSet*
+    Set the speed.
+:HljodSpeedStepUp                                          *:HljodSpeedStepUp*
+    One step faster.
+:HljodSpeedStepDown                                      *:HljodSpeedStepDown*
+    One step slower.
+:HljodLoopToggle                                            *:HljodLoopToggle*
+    Loop on or off.
+:HljodLoopShiftForward                                *:HljodLoopShiftForward*
+    Shift the loop forward.
+:HljodLoopShiftBack                                      *:HljodLoopShiftBack*
+    Shift the loop back.
+:HljodCompareToggle                                      *:HljodCompareToggle*
+    Compare with the machine text.
+:HljodFollowToggle                                        *:HljodFollowToggle*
+    Cursor follows the audio.
+:HljodBookmark                                                *:HljodBookmark*
+    Bookmark. Takes a range.
+:HljodTag [code]                                                   *:HljodTag*
+    Tag. Takes a range.
+:HljodComment [text]                                           *:HljodComment*
+    Comment. Takes a range.
+:HljodAnnotationEdit [text]                             *:HljodAnnotationEdit*
+    Edit on the cursor line.
+:HljodAnnotationDelete                                *:HljodAnnotationDelete*
+    Delete on the cursor line.
+:HljodAnnotationsToggle                              *:HljodAnnotationsToggle*
+    Annotation signs on or off.
+:HljodNextUnreviewed [count]                            *:HljodNextUnreviewed*
+    Next not listened to.
+:HljodPrevUnreviewed [count]                            *:HljodPrevUnreviewed*
+    Previous not listened to.
+:HljodSpeakerReply                                        *:HljodSpeakerReply*
+    New reply below.
+:HljodSpeakerInterject                                *:HljodSpeakerInterject*
+    Reply at the cursor word.
+:HljodSpeakerSplit                                        *:HljodSpeakerSplit*
+    Split the line here.
+:HljodSpeakerSwitch                                      *:HljodSpeakerSwitch*
+    Change the speaker of the line.
+:HljodWorktime [minutes]                                      *:HljodWorktime*
+    Show the working time.
+:HljodHelp                                                        *:HljodHelp*
+    Show the keys.
+
+==============================================================================
+5. SETTINGS                                                     *hljod-config*
+
+Settings go in `require("hljod").setup({ ... })`. The defaults are shown. For
+example, Swedish file names and key prefix: >lua
+
+    require("hljod").setup({
+      proof_suffix = "_korr",
+      keys_prefix = "§",
+      waveform_rows = 8,
+      loop_back_seconds = 15,
+    })
+<
+FILES
+
+proof_suffix = "_proof"                            *hljod-config-proof_suffix*
+    Suffix of proofreading files and revised subtitles.
+files = { "*_proof.txt" }                                 *hljod-config-files*
+    Buffer names that attach by themselves. Follows `proof_suffix` when not
+    set.
+audio_exts = { ".mp3", ".wav", ".m4a", ".flac" }     *hljod-config-audio_exts*
+    Extensions tried for the audio.
+hljod_command = nil                               *hljod-config-hljod_command*
+    hljod's command as a list, see |hljod-init-pauses|.
+hljod_timeout = 60                                *hljod-config-hljod_timeout*
+    Seconds the command may take.
+
+PLAYBACK
+
+window = false                                           *hljod-config-window*
+    mpv's own window, with waveform and subtitles.
+subs_original = true                              *hljod-config-subs_original*
+    Load the machine srt as mpv's second subtitle.
+mpv_args_extra = {}                              *hljod-config-mpv_args_extra*
+    Extra arguments for mpv.
+seek_back_seconds = 3                         *hljod-config-seek_back_seconds*
+    Seconds the seek back key goes.
+seek_forward_seconds = 3                   *hljod-config-seek_forward_seconds*
+    Seconds the seek forward key goes.
+speed_presets = { 70, 100, 140 }                  *hljod-config-speed_presets*
+    Percent of the three speed keys.
+speed_step_percent = 3                       *hljod-config-speed_step_percent*
+    Percentage points of one speed step.
+speed_min = 0.1                                       *hljod-config-speed_min*
+    Lowest speed (1 is normal).
+speed_max = 4.0                                       *hljod-config-speed_max*
+    Highest speed.
+resume_rewind_seconds = 5                 *hljod-config-resume_rewind_seconds*
+    Play/pause resumes this much earlier; 0 turns it off. See |hljod-rewind|.
+follow_cursor = false                             *hljod-config-follow_cursor*
+    Move the cursor with the audio. Insert or Replace mode turns it off; the
+    cursor waits in Visual, operator-pending and command-line mode.
+srt_last_seconds = 10                          *hljod-config-srt_last_seconds*
+    Assumed length of the last segment until the length of the audio is known.
+
+LOOP
+
+loop_back_seconds = 20                        *hljod-config-loop_back_seconds*
+    How far back the loop starts.
+loop_seconds = 30                                  *hljod-config-loop_seconds*
+    Length of the loop.
+loop_shift_seconds = nil                     *hljod-config-loop_shift_seconds*
+    Step when shifting; nil is `loop_seconds`.
+loop_mark = "sign"                                    *hljod-config-loop_mark*
+    Mark the loop with "sign", "line", "both" or "none". With "sign", set
+    'signcolumn' to `yes` (or `yes:2`, which leaves room for the diff sign) so
+    the text does not move.
+
+WAVEFORM
+
+waveform_editor = true                          *hljod-config-waveform_editor*
+    Waveform above the buffer.
+waveform_rows = 6                                 *hljod-config-waveform_rows*
+    Rows of waveform.
+waveform_span_rows = 1                       *hljod-config-waveform_span_rows*
+    Rows for the loop span; 0 hides.
+waveform_time_rows = 1                       *hljod-config-waveform_time_rows*
+    Rows for the time; 0 hides.
+waveform_view_seconds = 120               *hljod-config-waveform_view_seconds*
+    Seconds in view.
+waveform_bucket_seconds = 0.1           *hljod-config-waveform_bucket_seconds*
+    Time of one peak.
+
+COLOURS AND MESSAGES
+
+hl_group = "CursorLine"                                *hljod-config-hl_group*
+    Highlight of the line you hear.
+loop_range_hl = "HljodLoopLine"                   *hljod-config-loop_range_hl*
+    Highlight of the loop lines.
+waveform_pos_hl = "CursorLine"                  *hljod-config-waveform_pos_hl*
+    Highlight of the position.
+waveform_loop_hl = "Visual"                    *hljod-config-waveform_loop_hl*
+    Highlight of the loop in the waveform.
+notify = true                                            *hljod-config-notify*
+    Short messages about speed, loop, seek, follow and compare. false, or a
+    table such as `{ loop = false }`.
+
+KEYS
+
+keys_prefix = "<localleader>"                       *hljod-config-keys_prefix*
+    Prefix of all keys.
+keys = {}                                                  *hljod-config-keys*
+    Whole keys by action name, `false` to leave one out, e.g. `{ play_pause =
+    "<F5>" }`.
+keys_modes = { "n" }                                 *hljod-config-keys_modes*
+    Modes of the keys. Visual is added where it applies.
+
+LISTENING AND WORK
+
+coverage_max_speed = 1.5                     *hljod-config-coverage_max_speed*
+    Fastest speed that counts as listened; false for any. Faster playing is
+    logged with its speed, so you can change the limit later.
+worktime = true                                        *hljod-config-worktime*
+    Log working time. false stops the log; what is logged can still be shown.
+worktime_idle_minutes = 5                 *hljod-config-worktime_idle_minutes*
+    Longest pause counted as work.
+
+TEXT, ANNOTATIONS AND SPEAKERS
+
+diff_overlay = true                                *hljod-config-diff_overlay*
+    Allow the compare with mini.diff.
+save_warnings = "diagnostics"                     *hljod-config-save_warnings*
+    "diagnostics" (and one short message), "messages" (one per problem, eight
+    at most) or "both".
+marks_display = true                              *hljod-config-marks_display*
+    Show the transcription marks.
+marks = u = ↑, n = ↓                                      *hljod-config-marks*
+    Surrounds with nvim-surround: one character per key, each `{ before,
+    after, desc }` or false. Parts you leave out keep their value.
+annotation_creator = ""                      *hljod-config-annotation_creator*
+    Name written on new annotations; empty writes none.
+annotation_codes = nil                         *hljod-config-annotation_codes*
+    Path of the code list; nil searches for `codes.txt`.
+annotation_display = false                   *hljod-config-annotation_display*
+    "sign", "text" or "both" beside the lines; the key toggles "sign" when
+    false.
+snippet_engine = "builtin"                       *hljod-config-snippet_engine*
+    "builtin" (`vim.snippet`) or "luasnip". LuaSnip is loaded only when
+    chosen.
+
+                                                                *hljod-rewind*
+Every resume with play/pause goes the full length back, also past where you
+started, so several short pauses add up. It does not go past the start of the
+file, of the loop, or of the lines you played from Visual mode. There is no
+rewind when you moved while paused (seek, play from line, loop on or shifted,
+a seek in mpv), at the end of the file or at the first start. Turning the loop
+off moves nothing.
+
+==============================================================================
+6. LUA FUNCTIONS AND HIGHLIGHTS                                    *hljod-api*
+
+All are on `require("hljod")`. `{bufnr}` is the buffer, the current one when
+left out. `{cb}` is called when mpv has answered.
+
+hljod.setup({opts})                                            *hljod.setup()*
+    Set up the plugin, see |hljod-config|.
+hljod.init({target}, {opts})                                    *hljod.init()*
+    Create the proofreading file; `{ plain = true }` without pauses.
+hljod.attach({bufnr}, {audio})                                *hljod.attach()*
+    Attach a buffer to its recording.
+hljod.detach({bufnr})                                         *hljod.detach()*
+    Let the buffer go.
+hljod.get_session({bufnr})                               *hljod.get_session()*
+    The playback session of the buffer, or nil.
+hljod.start({bufnr})                                           *hljod.start()*
+    Start mpv, paused.
+hljod.stop({bufnr})                                             *hljod.stop()*
+    Stop mpv.
+hljod.toggle_pause({bufnr}, {cb})                       *hljod.toggle_pause()*
+    Play or pause.
+hljod.play_from_line({bufnr}, {cb})                   *hljod.play_from_line()*
+    Play from the cursor line.
+hljod.play_from_start({bufnr}, {cb})                 *hljod.play_from_start()*
+    Play from the start.
+hljod.play_range({first}, {last}, {bufnr}, {cb})          *hljod.play_range()*
+    Play lines once.
+hljod.loop_range({first}, {last}, {bufnr}, {cb})          *hljod.loop_range()*
+    Loop lines.
+hljod.toggle_loop({bufnr}, {cb})                         *hljod.toggle_loop()*
+    Loop on or off.
+hljod.shift_loop({direction}, {bufnr}, {cb})              *hljod.shift_loop()*
+    Shift the loop, 1 or -1.
+hljod.seek_relative({seconds}, {bufnr}, {cb})          *hljod.seek_relative()*
+    Move in time.
+hljod.set_speed_percent({percent}, {bufnr}, {cb})  *hljod.set_speed_percent()*
+    Set speed.
+hljod.speed_step({points}, {bufnr}, {cb})                 *hljod.speed_step()*
+    Change the speed.
+hljod.toggle_compare({bufnr})                         *hljod.toggle_compare()*
+    Compare with the machine text.
+hljod.toggle_follow({bufnr})                           *hljod.toggle_follow()*
+    Cursor follows the audio.
+hljod.goto_unreviewed({direction}, {count})          *hljod.goto_unreviewed()*
+    1 next, -1 previous.
+hljod.annotate({motivation}, {opts}, {bufnr})               *hljod.annotate()*
+    "bookmarking", "tagging" or "commenting"; `{opts}` may have `first`,
+    `last` and `value`.
+hljod.toggle_annotations({bufnr})                 *hljod.toggle_annotations()*
+    Signs on or off.
+hljod.speaker_reply()                                  *hljod.speaker_reply()*
+    New reply below.
+hljod.speaker_interject()                          *hljod.speaker_interject()*
+    Reply at the cursor word.
+hljod.speaker_split()                                  *hljod.speaker_split()*
+    Split the line here.
+hljod.speaker_switch()                                *hljod.speaker_switch()*
+    Change the speaker.
+hljod.pause_put({count})                                   *hljod.pause_put()*
+    Put a pause in; count in half seconds.
+hljod.help()                                                    *hljod.help()*
+    Show the keys.
+
+HIGHLIGHT GROUPS
+
+Your colour scheme or `:highlight` goes before these defaults.
+
+HljodLoopLine                                               *hl-HljodLoopLine*
+    Lines of the loop; linked to Visual.
+HljodAnnotationSign                                   *hl-HljodAnnotationSign*
+    Annotation sign; linked to DiagnosticInfo.
+HljodAnnotationText                                   *hl-HljodAnnotationText*
+    Annotation text; linked to Comment.
+HljodEmphasis                                               *hl-HljodEmphasis*
+    Emphasised words; underlined.
+HljodNote                                                       *hl-HljodNote*
+    Signs of the marks; linked to Comment.
+
+EVENT
+
+User autocommand                                        *HljodSegmentsChanged*
+
+The `User` event `HljodSegmentsChanged` comes when the segments or the length
+of the recording have changed. `data.bufnr` is the buffer.
+
+==============================================================================
+7. FILES AND FORMATS                                             *hljod-files*
+
+The files lie next to the recording: `<clip>_proof.txt`, `<clip>_proof.srt`,
+`<clip>_coverage.jsonl`, `<clip>_worktime.jsonl` and
+`<clip>_annotations.jsonl`.
+
+------------------------------------------------------------------------------
+The proofreading file                                           *hljod-format*
+
+`[mm:ss.cc] SPEAKER_00: text`. The time starts the segment, and the next
+timestamped line ends it. A line without a time belongs to the segment above:
+
+- a line that starts with a known label and `: ` changes speaker there. Known
+  are `SPEAKER_00` style, a speaker of the clip (its JSON, or `speakers` in
+  `corrections.json`) and a label used on a timestamped line. "She said: yes"
+  is plain text, and a colon inside square brackets never ends a label;
+- any other line goes on with the same speaker.
+
+A comment that begins with a digit, such as `[2 people laugh]`, is text when
+it has a word in it; `[00:o1.00]`, `[12]` and `[12:30 ...` are taken for
+damaged timestamps and warned about. An empty label is warned about and
+skipped. A timestamped line without a speaker is `[mm:ss.cc] text`; when the
+text itself has `: `, it is written `[mm:ss.cc] : She said: yes`. A line of
+the srt is taken as written, so `Anna: hi` is the speaker Anna. Blank lines
+are skipped. Lines before the first timestamp are warned about and left out of
+the subtitles. In the srt a change of speaker is its own `[SPEAKER_01]: Yes.`
+line in the same cue.
+
+The recording should be one that seeks exactly, such as a constant bit rate
+mp3.
+
+------------------------------------------------------------------------------
+Listening log                                                 *hljod-coverage*
+
+`<clip>_coverage.jsonl`: one JSON object per played span, added to and never
+rewritten: >json
+
+    {"start":12.5,"end":47.25,"speed":1,"mode":"play","created":"..."}
+<
+`start` and `end` are seconds of the recording; `mode` is `play` or `loop`. A
+span is written when you pause, seek, wrap a loop, change speed, switch loop
+mode, stop or detach, when mpv exits and when Neovim quits. A line that cannot
+be read is skipped with one warning. The share in hljod's own report can
+differ a little, since it ends the last segment at its own end. Seconds heard
+again after a rewind are logged as their own span.
+
+------------------------------------------------------------------------------
+Working time log                                         *hljod-worktime-file*
+
+`<clip>_worktime.jsonl` holds times only: when the buffer had the focus, and
+when there were keys or edits, playback and loops. What you typed is never
+written. A line is written when you leave the buffer or Neovim, and at most
+once a minute otherwise, so a crash loses about a minute.
+
+------------------------------------------------------------------------------
+Annotations file                                      *hljod-annotations-file*
+
+`<clip>_annotations.jsonl` has one W3C Web Annotation
+(https://www.w3.org/TR/annotation-model/) per line, anchored in the time of
+the recording only. A bookmark, a tag and a comment are separate lines, so a
+tag maps to one code in a QDA tool. >json
+
+    {"@context":"http://www.w3.org/ns/anno.jsonld",
+     "id":"urn:uuid:3f1c0000-0000-4000-8000-000000000000",
+     "type":"Annotation","motivation":"tagging",
+     "created":"2026-12-15T09:12:00Z",
+     "body":{"type":"TextualBody","purpose":"tagging","value":"trygghet"},
+     "target":{"source":"intervju03.wav","selector":{
+       "type":"FragmentSelector",
+       "conformsTo":"http://www.w3.org/TR/media-frags/",
+       "value":"t=12.5,47.25"}}}
+<
+(Shown on several lines here.) `t=start,end` is a span, `t=start` a bookmark.
+The file is rewritten whole at each change, sorted by start. Lines the plugin
+cannot use are kept after the others, and fields it does not know are kept.
+`creator` is written only when you set it.
+
+==============================================================================
+8. HEALTH AND LIMITATIONS                                       *hljod-health*
+
+`:checkhealth hljod` checks Neovim, mpv, ffmpeg, the optional plugins and your
+settings. Only what the plugin cannot work without is an error.
+
+Typing does not pause playback. Exact seeking is checked for constant bit rate
+mp3; other files may seek less exactly. The waveform is read once per attach,
+about 0.7 s per 10 minutes of audio.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
