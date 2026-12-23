@@ -197,7 +197,45 @@ function M.speaker_digits(label)
   return label:match("^SPEAKER_(%d+)$")
 end
 
---- Parse one line. Returns { start, speaker, text, text_col0 } or nil.
+--- What parse_line reads out of a line without `known`, or false for a line without a timestamp.
+--- `bare` is the label of a "[ts] LABEL:" line that only `known` can make a label, `bare_col` its
+--- text_col0 then.
+local function read_line(line)
+  line = M.normalize_line(line)
+  local minutes, seconds, fraction, rest, at = M.split_timestamp(line)
+  if not minutes then
+    return false
+  end
+  local speaker, text, text_at = M.split_label(rest)
+  local col = at - 1
+  local bare = nil
+  if speaker then
+    col = col + text_at - 1
+  else
+    local label = M.empty_label(rest)
+    if label and M.speaker_digits(label) then
+      speaker, text = label, ""
+      col = #line
+    else
+      speaker = ""
+      text = rest
+      bare = label
+    end
+  end
+  -- Trailing whitespace is not syntax; strip it from the parsed reply.
+  local kept = M.strip(text)
+  local start = tonumber(minutes) * 60 + tonumber(seconds) + tonumber("0." .. fraction)
+  -- Leading spaces are the separator's (the label's colon takes all of them).
+  return { start = start, speaker = speaker, text = kept, text_col0 = col, bare = bare, bare_col = #line }
+end
+
+-- Every change of a buffer reads all its lines again, so what a line gave is kept, by its text.
+-- Each new text is an entry (one per key typed), so all are dropped at the limit; the next reading
+-- is then a full one.
+local MEMORY_LIMIT = 32768
+local memory, remembered = {}, 0
+
+--- Parse one line. Returns { start, speaker, text, text_col0 } or nil, a new table every time.
 --- text_col0 is the 0-based byte column where the text part starts.
 --- `known` is an optional set of speaker labels: "[ts] LABEL:" with nothing after the colon is
 --- a label with no text when LABEL is a SPEAKER_00-style label or in `known` (hljod reads it so
@@ -207,35 +245,21 @@ function M.parse_line(line, known)
   if type(line) ~= "string" then
     return nil
   end
-  line = M.normalize_line(line)
-  local minutes, seconds, fraction, rest, at = M.split_timestamp(line)
-  if not minutes then
+  local read = memory[line]
+  if read == nil then
+    if remembered >= MEMORY_LIMIT then
+      memory, remembered = {}, 0
+    end
+    read = read_line(line)
+    memory[line], remembered = read, remembered + 1
+  end
+  if not read then
     return nil
   end
-  local speaker, text, text_at = M.split_label(rest)
-  local col = at - 1
-  if speaker then
-    col = col + text_at - 1
-  else
-    local label = M.empty_label(rest)
-    if label and (M.speaker_digits(label) or (known and known[label])) then
-      speaker, text = label, ""
-      col = #line
-    else
-      speaker = ""
-      text = rest
-    end
+  if read.bare and known and known[read.bare] then
+    return { start = read.start, speaker = read.bare, text = "", text_col0 = read.bare_col }
   end
-  -- Trailing whitespace is not syntax; strip it from the parsed reply.
-  local kept = M.strip(text)
-  local start = tonumber(minutes) * 60 + tonumber(seconds) + tonumber("0." .. fraction)
-  -- Leading spaces are the separator's (the label's colon takes all of them).
-  return {
-    start = start,
-    speaker = speaker,
-    text = kept,
-    text_col0 = col,
-  }
+  return { start = read.start, speaker = read.speaker, text = read.text, text_col0 = read.text_col0 }
 end
 
 --- The labels that make a line a speaker change: those on timestamped lines of the buffer, plus
