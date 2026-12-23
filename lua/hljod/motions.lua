@@ -704,21 +704,42 @@ local function past(row, col)
   return col + char_len(line, col)
 end
 
+--- Run `restore` (which must stand being run twice) when the mode next changes, which is when the
+--- operator is done. The scheduled call is for where no event comes: after interrupt(), and with
+--- 'eventignore'.
+local function after_operator(restore)
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    once = true,
+    callback = function()
+      restore()
+    end,
+  })
+  vim.schedule(restore)
+end
+
+-- The Visual marks to put back, per buffer, until that is done.
+local marks = {}
+
 --- An operator that goes through a Visual area of ours must not leave it as the last one (`'<`,
---- `'>`, `gv`): Neovim 0.12 does, so the marks are put back when the operator is done.
+--- `'>`, `gv`): Neovim 0.12 does. Call before the area is made; what it returns is called after.
 local function keep_visual_marks()
   if vim.api.nvim_get_mode().mode:sub(1, 2) ~= "no" then
-    return
+    return function() end
   end
   local bufnr, from, to = vim.api.nvim_get_current_buf(), vim.fn.getpos("'<"), vim.fn.getpos("'>")
-  vim.schedule(function()
-    if vim.api.nvim_buf_is_valid(bufnr) and from[2] > 0 then
-      vim.api.nvim_buf_call(bufnr, function()
-        pcall(vim.fn.setpos, "'<", from)
-        pcall(vim.fn.setpos, "'>", to)
-      end)
-    end
-  end)
+  return function()
+    marks[bufnr] = marks[bufnr] or { from, to } -- the first one's, if they are not back yet
+    after_operator(function()
+      local kept = marks[bufnr]
+      marks[bufnr] = nil
+      if kept and kept[1][2] > 0 and vim.api.nvim_buf_is_valid(bufnr) then
+        vim.api.nvim_buf_call(bufnr, function()
+          pcall(vim.fn.setpos, "'<", kept[1])
+          pcall(vim.fn.setpos, "'>", kept[2])
+        end)
+      end
+    end)
+  end
 end
 
 --- Whether the operator shifts lines. A shift of a Visual area shifts `count` times where a shift
@@ -750,17 +771,18 @@ local function carry_out(plan)
         to = char_start(line, to - 1)
       end
     end
-    keep_visual_marks()
+    local marked = keep_visual_marks()
     vim.api.nvim_win_set_cursor(0, { plan.row, plan.from })
     vim.cmd("normal! " .. kind)
     vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, to) or to })
+    marked()
     return
   end
   if plan.kind == "grow" then
     vim.api.nvim_win_set_cursor(0, { plan.row, plan.col })
     return
   end
-  local anchor = nil
+  local anchor, marked = nil, nil
   if mode:sub(1, 2) == "no" then
     local force = mode:sub(3, 3)
     local origin = vim.api.nvim_win_get_cursor(0)
@@ -771,7 +793,7 @@ local function carry_out(plan)
       return
     end
     if plan.inclusive and force ~= "v" and force ~= "V" and force ~= "\22" then
-      keep_visual_marks()
+      marked = keep_visual_marks()
       vim.cmd("normal! v")
       if exclusive() then
         -- the character under the end of the area is not in it, so the end goes one character
@@ -779,6 +801,7 @@ local function carry_out(plan)
         -- moves back
         if not back then
           vim.api.nvim_win_set_cursor(0, { plan.row, past(plan.row, plan.col) })
+          marked()
           return
         end
         vim.cmd("normal! o")
@@ -792,6 +815,9 @@ local function carry_out(plan)
     anchor = vim.fn.getpos("v")
   end
   vim.api.nvim_win_set_cursor(0, { plan.row, plan.col })
+  if marked then
+    marked() -- after the last `normal!`, which changes the mode too
+  end
   if
     plan.adjust
     and anchor
@@ -925,11 +951,13 @@ local function cancel_operator()
   if not REFUSES_EMPTY[vim.v.operator] then
     return false
   end
-  local cpoptions = vim.o.cpoptions
-  vim.o.cpoptions = cpoptions .. "E"
-  vim.schedule(function()
-    vim.o.cpoptions = cpoptions
-  end)
+  -- only an `E` of ours is taken out again, so two cancels in a row cannot leave one behind
+  if not vim.o.cpoptions:find("E", 1, true) then
+    vim.o.cpoptions = vim.o.cpoptions .. "E"
+    after_operator(function()
+      vim.o.cpoptions = (vim.o.cpoptions:gsub("E", ""))
+    end)
+  end
   return vim.fn.reg_executing() == ""
 end
 

@@ -326,6 +326,49 @@ T["an operator leaves the marks of the last Visual area as they were"] = functio
   end
 end
 
+T["two cancels before the event loop gets a turn leave 'cpoptions' as it was"] = function()
+  local prefix = "[00:00.00] SPEAKER_00: "
+  local cpoptions = vim.o.cpoptions
+  for _, keys in ipairs({ ".", "@q" }) do
+    open({ prefix .. "a b c" })
+    vim.fn.setreg("q", "db")
+    type_at(1, #prefix + 2, "db")
+    vim.api.nvim_win_set_cursor(0, { 1, #prefix })
+    pcall(vim.cmd, "normal " .. keys) -- the interrupt() that ends a macro reaches the caller
+    pcall(vim.cmd, "normal " .. keys) -- the interrupt() that ends a macro reaches the caller
+    vim.wait(20)
+    eq({ keys, vim.o.cpoptions, lines_now()[1] }, { keys, cpoptions, prefix .. "b c" })
+  end
+end
+
+T["what is put back after an operator is back before the next keys"] = function()
+  local prefix = "[00:00.00] SPEAKER_00: "
+  local function marks()
+    return { vim.fn.getpos("'<")[3], vim.fn.getpos("'>")[3] }
+  end
+  for _, again in ipairs({ "dw", ".", "vl\27" }) do
+    open({ prefix .. "a b c d e f" })
+    type_at(1, #prefix + 4, "vl\27")
+    local before = marks()
+    vim.api.nvim_win_set_cursor(0, { 1, #prefix })
+    vim.cmd("normal de")
+    vim.cmd("normal " .. vim.keycode(again == "vl\27" and "vl<Esc>" or again))
+    if again == "vl\27" then
+      before = marks()
+    end
+    vim.wait(20)
+    eq({ again, marks() }, { again, before })
+  end
+  -- a cancel by `.`: nothing of it is left for the script that goes on
+  open({ prefix .. "a b c" })
+  local cpoptions = vim.o.cpoptions
+  type_at(1, #prefix + 2, "db")
+  vim.api.nvim_win_set_cursor(0, { 1, #prefix })
+  vim.cmd("normal .")
+  eq(vim.o.cpoptions, cpoptions)
+  vim.wait(20)
+end
+
 T["a character is Vim's, with what is composed onto it"] = function()
   local prefix = "[00:00.00] SPEAKER_00: "
   -- a heart with a variation selector, a joined emoji, a decomposed å
