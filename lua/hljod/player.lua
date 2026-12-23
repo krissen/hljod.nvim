@@ -628,6 +628,7 @@ local function on_detach(session)
   session.play_until = nil
   session.compare_on = false
   session.ref_base = nil
+  session.pause_ref = nil
   session.speed_choice = nil
   session.speed_cache = nil
   session.follow_cursor = nil

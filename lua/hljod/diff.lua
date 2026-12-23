@@ -66,6 +66,9 @@ local function has_pauses(lines)
   return false
 end
 
+--- Each fetch has its own number, so that an answer to one that was dropped cannot land in a later one.
+local fetches = 0
+
 --- Fetch hljod's lines with pauses for the compare reference, once per session and only for a file that has
 --- pauses in it (a file without them is compared as it always was and the command is not run). The overlay
 --- is redone when they arrive. A command that fails leaves the overlay as it is, without a message.
@@ -82,10 +85,12 @@ function M.request_pause_ref(session, bufnr)
   if not json then
     return
   end
-  session.pause_ref = "pending"
+  fetches = fetches + 1
+  local fetch = fetches
+  session.pause_ref = fetch
   hljod_cmd.proof(json, function(_, lines)
     -- A session that is gone, or one whose buffer moved on, has nothing to redo.
-    if session.pause_ref ~= "pending" then
+    if session.pause_ref ~= fetch then
       return
     end
     session.pause_ref = lines or false

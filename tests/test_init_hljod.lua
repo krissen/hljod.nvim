@@ -4,6 +4,7 @@ local config = require("hljod.config")
 local diff = require("hljod.diff")
 local hljod = require("hljod")
 local parser = require("hljod.parser")
+local player = require("hljod.player")
 local helpers = dofile("tests/helpers.lua")
 
 local FIXTURE = "tests/fixtures/samtal/"
@@ -482,6 +483,50 @@ T["a command that is gone leaves the overlay as it is, without a message"] = fun
   end, "the fetch to give up")
   MiniTest.expect.equality(diff.ref_lines(session, buf), diff.ref_lines(session_for(PAUSES), 1))
   MiniTest.expect.equality(#captured, 0)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end
+
+T["detach drops the fetched lines, so the next buffer of the session asks again"] = function()
+  local dir = setup_clip("hc-detach")
+  vim.fn.writefile(PLAIN, dir .. "/samtal_proof.txt")
+  vim.fn.writefile({ "" }, dir .. "/samtal.mp3")
+  vim.cmd.edit(dir .. "/samtal_proof.txt")
+  local buf = vim.api.nvim_get_current_buf()
+  local session = hljod.attach(buf, dir .. "/samtal.mp3")
+  session.pause_ref = PAUSES
+  player.detach_buffer(buf)
+  MiniTest.expect.equality(session.pause_ref, nil)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end
+
+T["the answer of an earlier fetch does not land in a new one"] = function()
+  local dir, canned = setup_clip("hc-token")
+  -- The first run answers first, with other lines than the second.
+  vim.fn.writefile(PLAIN, canned .. ".1")
+  config.setup({
+    waveform_editor = false,
+    hljod_command = {
+      "sh",
+      "-c",
+      'if mkdir "$0.first" 2>/dev/null; then sleep 0.3; cat "$0.1"; else sleep 1; cat "$0"; fi',
+      canned,
+    },
+  })
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, dir .. "/samtal_proof.txt")
+  local session = session_for(PAUSES)
+  session.bufnr = buf
+  diff.request_pause_ref(session, buf)
+  helpers.wait_until(function()
+    return vim.fn.isdirectory(canned .. ".first") == 1
+  end, "the first run")
+  -- What detach does.
+  session.pause_ref = nil
+  diff.request_pause_ref(session, buf)
+  helpers.wait_until(function()
+    return type(session.pause_ref) == "table"
+  end, "the lines with pauses")
+  MiniTest.expect.equality(session.pause_ref, HLJOD)
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 
