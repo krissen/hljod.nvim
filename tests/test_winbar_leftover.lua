@@ -253,4 +253,17 @@ T["two windows with the same status line keep their own winbar"] = function()
   MiniTest.expect.equality(winbar(), "ONE")
 end
 
+T["a winbar taken at a switch is not used after it"] = function()
+  other()
+  vim.wo.winbar = "OLD"
+  vim.cmd("enew")
+  -- The switch is over once the event loop has run.
+  vim.wait(20)
+  vim.wo.winbar = "NEW"
+  vim.api.nvim_buf_set_name(0, dir .. "/a_proof.txt")
+  hljod.attach()
+  hljod.detach()
+  MiniTest.expect.equality(winbar(), "NEW")
+end
+
 return T

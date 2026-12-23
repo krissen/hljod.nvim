@@ -46,6 +46,12 @@ function M.capture_candidate(win, opt)
   local value = get_opt(win, opt)
   candidates[win] = candidates[win] or {}
   candidates[win][opt] = not ours(value) and value or nil
+  -- It holds for this switch only: what the user sets afterwards is newer.
+  vim.schedule(function()
+    if candidates[win] then
+      candidates[win][opt] = nil
+    end
+  end)
 end
 
 function M.activate(win, bufnr, opt)
