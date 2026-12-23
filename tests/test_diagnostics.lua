@@ -15,7 +15,11 @@ local T = MiniTest.new_set({
     pre_once = function()
       config.setup({})
     end,
-    post_case = ch.stop_all,
+    post_case = function()
+      ch.stop_all()
+      -- A proofreading buffer left here would attach, without its audio, in a later file that enters it.
+      vim.cmd("silent! %bwipeout!")
+    end,
   },
 })
 
