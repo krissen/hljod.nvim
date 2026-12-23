@@ -294,6 +294,84 @@ T["the gap between different speakers' words is none"] = function()
   eq(plan.warn, true)
 end
 
+-- A pause or stop that is there already, in every form hljod reads, with the cursor on every byte of
+-- what stands between the two words and of the word after: one pause is left, the marks and words
+-- are as they were. { as typed, what stays of it, the stop that stays in front of a marker }
+local THERE = {
+  { "dag ", "dag", "" },
+  { "dag, ", "dag", "," },
+  { "dag. ", "dag", "." },
+  { "dag? ", "dag?", "" },
+  { "dag,\194\160", "dag", ",", "\194\160" },
+  { "dag , ", "dag", "," },
+  { "dag= ", "dag", "" },
+  { "dag = ", "dag", "" },
+  { "dag (..) ", "dag", "" },
+  { "dag.. ", "dag", "*" },
+  { "dag... ", "dag", "*" },
+  { "dag ... ", "dag", "*" },
+  { "dag ...", "dag", "*" },
+  { "dag (2 s) ", "dag", "" },
+  { "dag (2s) ", "dag", "" },
+  { "dag (2,5 s). ", "dag", "" },
+  { "dag. (2 s) ", "dag", "." },
+  { "dag, [ingen transkription, 9 s] ", "dag", "," },
+  { "dag [ingen transkription, 16 s] ", "dag", "" },
+  { "*dag,* ", "*dag*", "," },
+  { "*dag..* ", "*dag*", "*" },
+  { "*dag.* (2 s) ", "*dag*", "." },
+  { "\226\134\145dag,\226\134\145 ", "\226\134\145dag\226\134\145", "," },
+  { "\226\134\147dag.\226\134\147 ", "\226\134\147dag\226\134\147", "." },
+  { "(dag,) ", "(dag)", "," },
+}
+
+T["a pause or stop that is there is replaced wherever the cursor is on it"] = function()
+  local cells, wrong = 0, {}
+  local lead = STAMP .. "Det var en "
+  for _, form in ipairs(THERE) do
+    for _, next_word in ipairs({ "men", "Men" }) do
+      local typed, core, stop, space = form[1], form[2], form[3], form[4]
+      local line = lead .. typed .. next_word .. " huset"
+      if stop == "*" then -- the stop of a pause
+        stop = next_word == "Men" and "." or ""
+      end
+      space = space or " "
+      -- { gap, count, what stands between the two words afterwards }
+      for _, case in ipairs({
+        { 1.2, nil, "..." .. space },
+        { 20, nil, stop .. " [ingen transkription, 20 s]" .. space },
+        { 1.2, 3, "...." .. space },
+        { 1.2, 21, " (10.5 s)" .. space },
+      }) do
+        local ctx = ctx_of(segment("Det var en dag " .. next_word .. " huset", { 0.1, 0.1, 0.1, case[1], 0.1 }))
+        local want = lead .. core .. case[3] .. next_word .. " huset"
+        -- From the first byte after the word (with its own stops) to the last of the word after it.
+        local from = #lead + typed:find("[ \194]")
+        for col1 = from, line:find(" huset", 1, true) - 1 do
+          cells = cells + 1
+          local plan = pause.plan({ line }, 1, col1 - 1, case[2], ctx)
+          local got = apply(line, plan) or (line == want and want) or plan.reason
+          if got ~= want then
+            wrong[#wrong + 1] = ("%q col %d gap %s count %s: %q"):format(line, col1, case[1], tostring(case[2]), got)
+          end
+        end
+      end
+    end
+  end
+  eq({ #wrong, wrong[1], wrong[2], wrong[3] }, { 0 }, { fail_reason = cells .. " cells" })
+  eq(cells > 1000, true, { fail_reason = cells .. " cells" })
+end
+
+T["the marks and words that are read are the same before and after"] = function()
+  for _, form in ipairs(THERE) do
+    local line = STAMP .. "Det var en " .. form[1] .. "men huset"
+    local plan = pause.plan({ line }, 1, line:find("men", 1, true) - 1, 3, nil)
+    local text = apply(line, plan):sub(#STAMP + 1)
+    local words = proof_rules.bare_words(table.concat(proof_rules.read_marks(text), " "))
+    eq(words, { "det", "var", "en", "dag", "men", "huset" }, { fail_reason = text })
+  end
+end
+
 T["15 s is compared as hljod compares it, without a tolerance"] = function()
   local machine = segment("dag men")
   machine.words[1].start, machine.words[1]["end"] = 30.0, 30.3

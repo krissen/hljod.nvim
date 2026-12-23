@@ -10,7 +10,8 @@
 -- so. A count is the number of half seconds, given by hand, and nothing is measured then.
 --
 -- The pause goes between two words: before the word the cursor is on (on a space, before the next
--- word), as the split keys cut. A pause that is already there is replaced, not added to.
+-- word), as the split keys cut; on a pause, before the word after it. A pause that is already there
+-- is replaced, not added to.
 
 local parser = require("hljod.parser")
 local proof_rules = require("hljod.proof_rules")
@@ -46,24 +47,78 @@ local function dots(steps)
   return string.rep(".", steps + 1)
 end
 
---- The pause that is already at the end of `head` (the text before the word the pause goes in
---- front of): a marker for a long gap, a pause in figures, or dots. Returns the text without it,
---- and what it was ("marker", "figures", "dots") or nil.
+-- A written pause that is a word or words of its own: the marker, figures and `(..)`.
+local PIECES = { "%[ingen transkription, %d+ s%]", "%(%d+[.,]?%d* ?s%)[.,]?", "%(%.%.+%)[.,]?" }
+
+--- The last byte of the pause that starts at byte `at` of `flat`, or nil: a written pause, dots, or
+--- a stop or "=" that stands alone.
+local function pause_at(flat, at)
+  for _, piece in ipairs(PIECES) do
+    local _, last = flat:find("^" .. piece, at)
+    if last then
+      return last
+    end
+  end
+  local _, last = flat:find("^%.%.+", at)
+  if last then
+    return last
+  end
+  _, last = flat:find("^[.,=]+", at)
+  if last and flat:find("^%s", last + 1) then
+    return last
+  end
+end
+
+--- `text` without the closing marks `*`, `)` and the arrows it ends with: its length.
+local function before_closers(text)
+  local last = #text
+  while last > 0 do
+    if text:find("^[*)]", last) then
+      last = last - 1
+    elseif last > 2 and text:find("^\226\134[\145\147]", last - 2) then
+      last = last - 3
+    else
+      break
+    end
+  end
+  return last
+end
+
+--- What the pause replaces at the end of `head` (flat text before the word it goes in front of):
+--- written pauses, and stops, dots and a joining "=", also those inside closing marks (hljod's
+--- _PRINTED_PAUSE: stop, then close). Returns the bytes of `head` that stay as they are, the closing
+--- marks that followed what was taken away, the stops taken (the one nearest the word last), and
+--- whether there was a pause.
 local function without_pause(head)
-  local stripped = head:gsub("%s+$", "")
-  local before = stripped:gsub("%s*%[ingen transkription, %d+ s%]$", "")
-  if before ~= stripped then
-    return before, "marker"
+  local last, closers, stops, paused = #head, "", {}, false
+  while true do
+    local text = head:sub(1, last):match("^(.-)%s*$")
+    local at
+    for _, piece in ipairs(PIECES) do
+      at = at or text:find(piece .. "$")
+    end
+    if at then
+      paused = true
+    else
+      local core = text:sub(1, before_closers(text))
+      for _, piece in ipairs(PIECES) do
+        at = at or core:find(piece .. "$")
+      end
+      if at then
+        paused = true
+      else
+        at = core:find("[.,=]+$")
+        if not at then
+          return #text, closers, stops, paused
+        end
+        local run = core:sub(at)
+        stops[#stops + 1] = run
+        paused = paused or run:find("..", 1, true) ~= nil
+      end
+      closers = text:sub(#core + 1) .. closers
+    end
+    last = at - 1
   end
-  before = stripped:gsub("%s*%(%d+[.,]?%d* ?s%)[.,]?$", "")
-  if before ~= stripped then
-    return before, "figures"
-  end
-  local stops = stripped:match("[.,]+$")
-  if stops and stops:find("%.%.") then
-    return stripped, "dots"
-  end
-  return stripped, nil
 end
 
 --- Whether `char`, the first character of a word, is a lower-case letter.
@@ -105,7 +160,23 @@ function M.plan(lines, lnum, col0, count, ctx)
   if not target then
     return { reason = "no word follows the cursor on this line; put the cursor on the word after the pause" }
   end
-  if target == 1 then
+  -- Spaces as the word spans see them (a no-break space is one), byte for byte.
+  local flat = parser.flat_spaces(line)
+  -- With the cursor on a pause, the pause goes before the word that follows it.
+  local start = words[target][1]
+  for _, word in ipairs(words) do
+    local stop = word[1] <= start and pause_at(flat, word[1])
+    if stop and start <= stop then
+      start = flat:match("^%s*()", stop + 1)
+    end
+  end
+  while words[target] and words[target][2] < start do
+    target = target + 1
+  end
+  if not words[target] then
+    return { reason = "no word follows the pause on this line; a pause goes between two words" }
+  end
+  if target == 1 and start == words[1][1] then
     return { reason = "the cursor is on the first word of the line; a pause goes between two words" }
   end
   local said, before = speaker.words_of_reply(lines, parts, part)
@@ -115,23 +186,17 @@ function M.plan(lines, lnum, col0, count, ctx)
     }
   end
 
-  -- What stands before the word: the word before it with its stops, and the pause that may be there.
+  -- What stands before the word: the word before it, and the pause and stops that may be there.
   local text_start = text_col0 + 1
-  local head_end = words[target][1] - 1 -- the byte before the word the pause goes in front of
-  local head = line:sub(text_start, head_end)
-  local core, existing = without_pause(head)
-  -- The word before it, without the stops (and spaces) that end it and without dots of a pause.
-  local bare, removed = core:gsub("[%s.,]+$", ""), core:match("[%s.,]+$") or ""
-  local stops = removed:gsub("%s", "")
-  if stops:find("%.%.") then
-    existing = existing or "dots"
-  end
-  if bare == "" then
+  local head = flat:sub(text_start, start - 1)
+  local kept, closers, stops, paused = without_pause(head)
+  if kept == 0 then
     return { reason = "there is no word before the cursor word to put the pause after" }
   end
-  local first = text_col0 + #bare -- 0-based end of the word before, which the replaced bytes start at
-  local last = text_col0 + #head:gsub("%s+$", "")
-  local next_char = pyunicode.char_at(line, words[target][1])
+  local first = text_col0 + kept -- 0-based end of what stays, where the replaced bytes start
+  local last = text_col0 + #head:match("^(.-)%s*$")
+  local bare = line:sub(text_start, first) .. closers
+  local next_char = pyunicode.char_at(line, start)
 
   local text, note
   if count and count > 0 then
@@ -141,20 +206,21 @@ function M.plan(lines, lnum, col0, count, ctx)
       text = dots(count)
     end
   else
-    -- The words are laid out from the text up to the end of the word before: any pause that is
-    -- there is no word.
-    local gap, why = proof_rules.gap_before(lines, lnum, bare, ctx)
+    -- The words are laid out without what the pause replaces: a stop that stands alone is no word.
+    local without = vim.list_slice(lines)
+    without[lnum] = line:sub(1, first) .. closers .. " " .. line:sub(start)
+    local gap, why = proof_rules.gap_before(without, lnum, bare, ctx)
     -- The gap itself, as hljod compares it: the tolerance is only for counting half seconds.
     if gap and gap >= GAP_THRESHOLD then
-      local keep = stops
-      if stops:find("%.%.") then
+      local keep = (stops[#stops] or ""):gsub("=", "")
+      if table.concat(stops):find("..", 1, true) then
         keep = (bare:sub(-1):match("[?!]") or lower_case(next_char)) and "" or "."
       end
       text = keep .. " [ingen transkription, " .. py_round(gap) .. " s]"
     elseif gap and gap + 1e-6 >= STEP then
       text = dots(math.floor((gap + 1e-6) / STEP))
       note = string.format("a pause of %.1f s", gap)
-    elseif existing then
+    elseif paused then
       return {
         reason = "a pause is already there and its length was not measured ("
           .. (gap and "the gap is under half a second" or why or "no match")
@@ -167,6 +233,10 @@ function M.plan(lines, lnum, col0, count, ctx)
         .. "): .. is put in, half a second. A count puts in a length by hand"
     end
   end
+  text = closers .. text
+  if last == start - 1 then
+    text = text .. " " -- the pause stood against the word
+  end
   local replaced = line:sub(first + 1, last)
   if replaced == text then
     return { reason = "the pause is already as long as it is measured" }
@@ -176,7 +246,7 @@ function M.plan(lines, lnum, col0, count, ctx)
     first = first,
     last = last,
     text = text,
-    cursor = words[target][1] - 1 + (#text - (last - first)),
+    cursor = start - 1 + (#text - (last - first)),
     note = note,
     warn = note ~= nil and note:find("not measured", 1, true) ~= nil,
   }

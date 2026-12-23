@@ -1528,7 +1528,7 @@ def pause_key_cases(t2p):
     case("a question mark and two stops", [written[0], written[1]], segments)
     # What the key puts in without a measure: two dots, and a count by hand (dots, then figures).
     plain = [timed_segment(text), timed_segment("Nästa.", start=60.0)]
-    for form in ["dag.. men", "dag.... men", "dag" + "." * 21 + " men", "dag (10.5 s) men", "dag (10 s) men"]:
+    for form in ["*dag*... men", "(dag)... men", "\u2191dag\u2191... men", "*dag*, [ingen transkription, 20 s] men", "dag.. men", "dag.... men", "dag" + "." * 21 + " men", "dag (10.5 s) men", "dag (10 s) men"]:
         case(f"by hand, {form}", [stamp + text.replace("dag, men", form), "[01:00.00] SPEAKER_00: Nästa."], plain)
     case("by hand, in a machine segment with no word times", [stamp + text.replace("dag, men", "dag.. men"), "[01:00.00] SPEAKER_00: Nästa."], [{"start": 0.0, "end": 5.0, "text": text, "speaker": "SPEAKER_00"}, timed_segment("Nästa.", start=60.0)])
     # The pause in a line with a change of speaker and a reply between, and in a clip file.
