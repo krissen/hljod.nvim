@@ -266,4 +266,18 @@ T["a winbar taken at a switch is not used after it"] = function()
   MiniTest.expect.equality(winbar(), "NEW")
 end
 
+for label, update in pairs({ [""] = false, [", and the status line written again"] = true }) do
+  T["a winbar set over the status line stays at detach" .. label] = function()
+    other()
+    vim.wo.winbar = "OLD"
+    local a = proof("a")
+    vim.wo.winbar = "THEIRS"
+    if update then
+      status.update(hljod.get_session(a))
+    end
+    hljod.detach(a)
+    MiniTest.expect.equality(winbar(), "THEIRS")
+  end
+end
+
 return T

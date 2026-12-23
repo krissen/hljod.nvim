@@ -92,6 +92,9 @@ function M.set(win, bufnr, opt, value)
     local cand = candidates[win] and candidates[win][opt]
     entry = { prev = users_value(win, bufnr, opt, cand or current), bufnr = bufnr }
     saved[win][opt] = entry
+  elseif entry.bufnr == bufnr and not ours(current) then
+    -- The user set one over ours: that is the one to put back.
+    entry.prev = current
   end
   entry.bufnr = bufnr
   for kind, id in pairs({ win = win, buf = bufnr }) do
@@ -103,8 +106,9 @@ function M.set(win, bufnr, opt, value)
   end
 end
 
---- Restore a window-local option if it was saved for bufnr.
-function M.restore(win, bufnr, opt)
+--- Restore a window-local option if it was saved for bufnr. With `keep_users`, a value the user has set
+--- over ours stays.
+function M.restore(win, bufnr, opt, keep_users)
   local w = saved[win]
   if not w or not w[opt] then
     return
@@ -123,12 +127,12 @@ function M.restore(win, bufnr, opt)
       candidates[win] = nil
     end
   end
-  if vim.api.nvim_win_is_valid(win) then
+  if vim.api.nvim_win_is_valid(win) and not (keep_users and not ours(get_opt(win, opt))) then
     set_opt(win, opt, prev)
   end
 end
 
---- Restore option in all windows where it was saved for bufnr.
+--- Restore option in all windows where it was saved for bufnr, at detach.
 function M.restore_all_for_buf(bufnr, opt)
   local wins = {}
   for win, opts in pairs(saved) do
@@ -137,7 +141,7 @@ function M.restore_all_for_buf(bufnr, opt)
     end
   end
   for _, win in ipairs(wins) do
-    M.restore(win, bufnr, opt)
+    M.restore(win, bufnr, opt, true)
   end
 end
 
