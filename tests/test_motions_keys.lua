@@ -294,6 +294,27 @@ T["sentences: counts walk over line ends, and stop at the last character of the 
   eq(type_at(2, #"[00:02.00] SPEAKER_01: ", "99("), { 1, #"[00:01.00] SPEAKER_00: " })
 end
 
+T["a forced `is` and `as` take what Vim's take"] = function()
+  local prefix, text = "[00:01.00] SPEAKER_00: ", "Ett. Två. Tre."
+  for _, col in ipairs({ 0, text:find("Två") - 1, text:find("Tre") - 1 }) do
+    for _, keys in ipairs({ "dvis", "dvas", "dVis", "dVas", "d<C-v>is", "d<C-v>as" }) do
+      open({ text }, false)
+      type_at(1, col, keys)
+      local native = { lines_now()[1], (vim.fn.getreg('"'):gsub("%s+$", "")), vim.fn.getregtype('"'):sub(1, 1) }
+      open({ prefix .. text })
+      type_at(1, #prefix + col, keys)
+      local ours = { lines_now()[1], (vim.fn.getreg('"'):gsub("%s+$", "")), vim.fn.getregtype('"'):sub(1, 1) }
+      -- `V` takes the line, prefix and all
+      if keys:sub(2, 2) == "V" then
+        ours[2] = ours[2]:sub(#prefix + 1)
+      else
+        ours[1] = ours[1]:sub(#prefix + 1)
+      end
+      eq({ keys, col, ours }, { keys, col, native })
+    end
+  end
+end
+
 T["an operator leaves the marks of the last Visual area as they were"] = function()
   for _, keys in ipairs({ "cwX<Esc>", "de", "dis", "dw" }) do
     open({ "[00:00.00] a b c d" })

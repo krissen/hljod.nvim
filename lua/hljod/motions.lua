@@ -737,10 +737,23 @@ local function carry_out(plan)
     if mode:find("^[vV\22]") then
       vim.cmd("normal! \27")
     end
+    local to, kind = plan.to, "v"
+    local force = mode:sub(1, 2) == "no" and mode:sub(3, 3) or ""
+    if force ~= "" then
+      -- as Vim's own objects: `V` takes the line, `v` and CTRL-V take the character after the
+      -- object too, and `v` with none after it leaves the last one out
+      kind = force
+      local line = vim.api.nvim_buf_get_lines(0, plan.row - 1, plan.row, false)[1]
+      if past(plan.row, to) < #line then
+        to = past(plan.row, to)
+      elseif force == "v" then
+        to = char_start(line, to - 1)
+      end
+    end
     keep_visual_marks()
     vim.api.nvim_win_set_cursor(0, { plan.row, plan.from })
-    vim.cmd("normal! v")
-    vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, plan.to) or plan.to })
+    vim.cmd("normal! " .. kind)
+    vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, to) or to })
     return
   end
   if plan.kind == "grow" then
