@@ -42,7 +42,7 @@ Usage:
       mode, with the cases and the harness scripts of this one (what does a new case find in an
       older version?). What DIR2 is too old to be asked is printed as SKIPPED and not compared
 
-DIR is a hljod checkout, krissen/hljod@65df291 or later (it holds transcript2pandoc.py;
+DIR is a hljod checkout, krissen/hljod@9fd4e64 or later (it holds transcript2pandoc.py;
 reading it is enough, nothing is installed). Needs python3 and nvim on PATH. Rules hljod refuses that
 hljod.nvim does not check (see docs/design.md) are reported as "not checked"
 and do not fail the run.
@@ -50,6 +50,7 @@ and do not fail the run.
 
 import argparse
 import collections
+import inspect
 import itertools
 import json
 import os
@@ -126,8 +127,8 @@ LATE = {
 }
 # What hljod.nvim does not decide: an edit hljod refuses with a text no rule matches.
 UNCHECKED = {"not checked"}
-# The hljod version the rules are mirrored from; an older one reads a damaged speaker label as text.
-HLJOD_VERSION = "krissen/hljod@65df291"
+# The hljod version the rules are mirrored from; an older one refuses the lines below a segment without text.
+HLJOD_VERSION = "krissen/hljod@9fd4e64"
 NOTES_PREFIX = "noter i den befintliga korrigeringsfilen kan inte föras över: "
 NOTES_SUFFIX = " (ta bort dem ur filen eller återställ texten de hör till)"
 
@@ -3610,8 +3611,9 @@ def main():
         import transcript2pandoc as t2p
     except ModuleNotFoundError as exc:
         sys.exit(f"cannot import transcript2pandoc from {args.hljod} ({exc}): it must be a checkout of {HLJOD_VERSION} or later")
-    if not hasattr(t2p, "_damage_by_hand"):
-        sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (it has no _damage_by_hand)")
+    proof_runs = getattr(t2p, "_proof_runs", None)
+    if proof_runs is None or "silent" not in inspect.signature(proof_runs).parameters:
+        sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (_proof_runs has no silent)")
 
     if args.chars:
         sys.exit(0 if check_chars(args.checkout) else 1)
