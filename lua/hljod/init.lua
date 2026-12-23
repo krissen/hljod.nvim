@@ -724,18 +724,21 @@ function M.setup(user_config)
   config.setup(user_config)
   worktime.setup()
   local group = vim.api.nvim_create_augroup("Hljod", { clear = true })
-  vim.api.nvim_create_autocmd("BufLeave", {
-    group = group,
-    callback = function()
-      winstate.capture_candidate(vim.api.nvim_get_current_win(), "winbar")
-    end,
-  })
   vim.api.nvim_create_autocmd("BufWinEnter", {
     group = group,
     callback = function()
       local win = vim.api.nvim_get_current_win()
       local buf = vim.api.nvim_get_current_buf()
       winstate.restore_if_stale(win, buf, "winbar")
+    end,
+  })
+  -- BufEnter and WinEnter too: a window can get our line without BufWinEnter (a split, :new).
+  vim.api.nvim_create_autocmd({ "BufWinEnter", "BufEnter", "WinEnter" }, {
+    group = group,
+    callback = function()
+      if not player.get_session_for_buffer(vim.api.nvim_get_current_buf()) then
+        winstate.scrub(vim.api.nvim_get_current_win(), "winbar")
+      end
     end,
   })
   local patterns = config.current.files

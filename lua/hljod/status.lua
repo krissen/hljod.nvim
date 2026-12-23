@@ -87,6 +87,10 @@ function M.clear(session)
     winstate.deactivate(win, session.bufnr, "winbar")
   end
   winstate.restore_all_for_buf(session.bufnr, "winbar")
+  -- A split of the buffer copied the line without saving anything.
+  for _, win in ipairs(vim.fn.win_findbuf(session.bufnr)) do
+    winstate.scrub(win, "winbar")
+  end
 end
 
 --- Restore winbar for a buffer in one window (used on BufWinLeave).
