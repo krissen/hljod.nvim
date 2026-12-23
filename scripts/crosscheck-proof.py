@@ -3570,7 +3570,8 @@ def main():
         import transcript2pandoc as t2p
     except ModuleNotFoundError as exc:
         sys.exit(f"cannot import transcript2pandoc from {args.hljod} ({exc}): it must be a checkout of {HLJOD_VERSION} or later")
-    if "silent" not in inspect.signature(t2p._proof_runs).parameters:
+    proof_runs = getattr(t2p, "_proof_runs", None)
+    if proof_runs is None or "silent" not in inspect.signature(proof_runs).parameters:
         sys.exit(f"{args.hljod} is older than {HLJOD_VERSION}, whose rules hljod.nvim mirrors (_proof_runs has no silent)")
 
     if args.chars:
