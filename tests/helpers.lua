@@ -404,4 +404,20 @@ function M.wrong_type_cases(valid)
   return cases
 end
 
+--- A mini.test `filter_cases` for part `i` of `n` (spec "i/n"): every n-th case in collection
+--- order, so the n parts together are every case exactly once. nil (no filter) without a spec.
+function M.shard(spec)
+  if spec == nil or spec == "" then
+    return nil
+  end
+  local i, n = spec:match("^(%d+)/(%d+)$")
+  i, n = tonumber(i), tonumber(n)
+  assert(i and i >= 1 and i <= n, "HLJOD_TEST_SHARD must be i/n with 1 <= i <= n, got " .. spec)
+  local seen = 0
+  return function()
+    seen = seen + 1
+    return (seen - 1) % n == i - 1
+  end
+end
+
 return M
