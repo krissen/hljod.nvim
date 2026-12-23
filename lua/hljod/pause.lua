@@ -14,6 +14,7 @@
 
 local parser = require("hljod.parser")
 local proof_rules = require("hljod.proof_rules")
+local pyunicode = require("hljod.pyunicode")
 local speaker = require("hljod.speaker")
 
 local M = {}
@@ -130,7 +131,7 @@ function M.plan(lines, lnum, col0, count, ctx)
   end
   local first = text_col0 + #bare -- 0-based end of the word before, which the replaced bytes start at
   local last = text_col0 + #head:gsub("%s+$", "")
-  local next_word = line:sub(words[target][1], words[target][2])
+  local next_char = pyunicode.char_at(line, words[target][1])
 
   local text, note
   if count and count > 0 then
@@ -146,7 +147,7 @@ function M.plan(lines, lnum, col0, count, ctx)
     if gap and gap + 1e-6 >= GAP_THRESHOLD then
       local keep = stops
       if stops:find("%.%.") then
-        keep = (bare:sub(-1):match("[?!]") or lower_case(next_word:sub(1, 1))) and "" or "."
+        keep = (bare:sub(-1):match("[?!]") or lower_case(next_char)) and "" or "."
       end
       text = keep .. " [ingen transkription, " .. py_round(gap) .. " s]"
     elseif gap and gap + 1e-6 >= STEP then

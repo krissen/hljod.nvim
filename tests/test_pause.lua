@@ -121,6 +121,27 @@ T["a pause that is already there is replaced, not added to"] = function()
   eq(apply(capital[1], plan_at(capital, "Men", ctx)), STAMP .. "Det var en dag. [ingen transkription, 16 s] Men huset.")
 end
 
+T["the case of the next word is that of its whole first character"] = function()
+  for _, case in ipairs({
+    { "att", "" },
+    { "Att", "." },
+    { "är", "" },
+    { "Är", "." },
+    { "åt", "" },
+    { "Åt", "." },
+    { "öga", "" },
+    { "Öga", "." },
+  }) do
+    local word, stop = case[1], case[2]
+    local text = "Det var en dag... " .. word .. " huset."
+    local ctx = ctx_of(segment(text, { 0.1, 0.1, 0.1, 16, 0.1 }))
+    eq(
+      apply(STAMP .. text, plan_at({ STAMP .. text }, word, ctx)),
+      STAMP .. text:gsub("dag%.%.%.", "dag" .. stop .. " [ingen transkription, 16 s]")
+    )
+  end
+end
+
 T["the cursor decides where: before the word it is on, on a space before the next word"] = function()
   local lines = { STAMP .. TEXT }
   local ctx = gap_after_dag(1.0)
