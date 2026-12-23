@@ -1497,6 +1497,46 @@ def pause_cases(t2p):
     return cases
 
 
+def pause_key_cases(t2p):
+    """Cases for the key that puts a measured pause in (hljod.nvim#50): the line as the key leaves
+    it for each gap (the same table is in tests/test_pause.lua), which must be what hljod's
+    --write-proof writes for the same gap, and accepted; and the forms of a pause that is put in
+    by hand or without a measure (dots, a time in figures, a pause where the machine has none)."""
+    cases = []
+
+    def case(name, lines, segments, expected=()):
+        cases.append((f"pause key: {name}", lines, {"segments": segments}, None, None if expected is None else set(expected)))
+
+    text = "Det var en dag, men huset. Alltså"
+    stamp = "[00:00.00] SPEAKER_00: "
+    forms = [
+        (0.5, "dag.. men"), (0.99, "dag.. men"), (1.0, "dag... men"), (1.2, "dag... men"), (1.5, "dag.... men"),
+        (2.0, "dag..... men"), (4.2, "dag......... men"), (14.9, "dag" + "." * 30 + " men"),
+        (15.0, "dag, [ingen transkription, 15 s] men"), (20.4, "dag, [ingen transkription, 20 s] men"),
+        (22.5, "dag, [ingen transkription, 22 s] men"),
+    ]
+    for gap, form in forms:
+        segments = [timed_segment(text, [0.1, 0.1, 0.1, gap, 0.1, 0.1]), timed_segment("Nästa.", start=60.0)]
+        written = hljod_proof_lines(t2p, {"segments": segments})
+        key = stamp + text.replace("dag, men", form)
+        assert written[0] == key, f"the key writes {key!r}, hljod writes {written[0]!r} for a gap of {gap} s"
+        case(f"{gap} s, {form}", [key, written[1]], segments)
+    # A pause that replaces another, a stop kept before a question mark, and the sentence end.
+    segments = [timed_segment("Hur då? Nej, så. Ja!", [0.1, 1.0, 1.0, 1.0]), timed_segment("Nästa.", start=60.0)]
+    written = hljod_proof_lines(t2p, {"segments": segments})
+    assert written[0] == stamp + "Hur då?... Nej... så... Ja!", written[0]
+    case("a question mark and two stops", [written[0], written[1]], segments)
+    # What the key puts in without a measure: two dots, and a count by hand (dots, then figures).
+    plain = [timed_segment(text), timed_segment("Nästa.", start=60.0)]
+    for form in ["*dag*... men", "(dag)... men", "\u2191dag\u2191... men", "*dag*, [ingen transkription, 20 s] men", "dag.. men", "dag.... men", "dag" + "." * 21 + " men", "dag (10.5 s) men", "dag (10 s) men"]:
+        case(f"by hand, {form}", [stamp + text.replace("dag, men", form), "[01:00.00] SPEAKER_00: Nästa."], plain)
+    case("by hand, in a machine segment with no word times", [stamp + text.replace("dag, men", "dag.. men"), "[01:00.00] SPEAKER_00: Nästa."], [{"start": 0.0, "end": 5.0, "text": text, "speaker": "SPEAKER_00"}, timed_segment("Nästa.", start=60.0)])
+    # The pause in a line with a change of speaker and a reply between, and in a clip file.
+    machine_row = [timed_segment("Hej alla. Det var en dag, men huset. Alltså", [0.1, 0.1, 0.1, 0.1, 0.1, 3.0, 0.1, 0.1]), timed_segment("Nästa.", start=60.0)]
+    case("a reply between, the pause on a line below it", ["[00:00.00] SPEAKER_00: Hej alla.", "SPEAKER_01: Mm.", "SPEAKER_00: Det var en dag....... men huset.", "Alltså", "[01:00.00] SPEAKER_00: Nästa."], machine_row, None)
+    return cases
+
+
 def crowded_transcript(rng):
     """Invented segments on top of each other, some without text or without a speaker, as hljod's
     tests/test_pauses.py makes them (hljod#51)."""
@@ -2178,6 +2218,7 @@ def builtin_cases(t2p):
         *damaged_label_cases(t2p),
         *space_cases(),
         *pause_cases(t2p),
+        *pause_key_cases(t2p),
         *crowded_cases(t2p),
         *empty_segment_cases(),
         *untouched_cases(),

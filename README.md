@@ -194,6 +194,11 @@ A label that is left on the new line and that the reader does not know (a name t
 
 `snippet_engine` chooses the engine: `"builtin"` (the default) is Neovim's `vim.snippet`, `"luasnip"` is LuaSnip. LuaSnip is never loaded unless chosen; chosen but not installed, it gives one notice and the built-in engine is used. `<Tab>` is Neovim's own snippet jump with the built-in engine. A completion plugin that maps `<Tab>` keeps working: blink.cmp with `snippets = { preset = "luasnip" }` and `<Tab>` as `{ "snippet_forward", "fallback" }` jumps with both engines.
 
+
+### Pauses
+
+`<localleader>w` (wait) puts a pause in before the word the cursor is on (on a space, before the next word), with the length the machine measured: the gap between the two words in the clip's JSON. It is written as `hljod --write-proof` writes the same gap: one dot more than the half seconds (`..` for half a second, `...` for one second), in the place of the comma or full stop that ends the word before it (`dag, men` becomes `dag... men`; a question or exclamation mark stays in front of the dots), and for a gap of 15 s or more the marker `[ingen transkription, N s]` after the word. A pause that is already there is replaced, not added to: with the cursor on it the pause goes before the word after it, and a joining `=`, `(..)`, and dots or a comma or full stop just inside `*`, `↑`, `↓` or `)` are taken too. The line is matched to the machine's words as the compare does; with no certain match (also where a repeated word may have been taken away), no word times or a gap under half a second the key puts in `..` and says that the length was not measured (a pause that is already there is then left as it is). A count is the number of half seconds, given by hand, and nothing is measured then (`3<localleader>w` puts in `....`; above 20 it is written in figures, `(10.5 s)`). The cursor in the timestamp, the label, on the first word of the line or inside a mark (a sound, a comment, an emphasis) gives a message and no edit. It is one undo step and `.` repeats it at the cursor, with the same count.
+
 ## Marks around a word
 
 Raised and lowered voice are marked with arrows around a word, `↑så↑` and `↓så↓`, and the save check reads them as the word itself. Arrows are hard to type on a Swedish keyboard, so in a proofreading buffer they are surrounds of [nvim-surround](https://github.com/kylechui/nvim-surround): `ysiwu` puts `↑` around the word under the cursor and `ysiwn` puts `↓`, `yssu` takes the whole line, `S` in visual mode takes the selection, `dsu` takes the arrows away and `csun` changes `↑` to `↓`, all with dot repeat and as one undo step, also around å, ä and ö.
@@ -234,6 +239,7 @@ A common prefix, `<localleader>` by default, followed by a short suffix. `<local
 | Put a reply of the other speaker in at the cursor word; the rest of the line keeps its speaker | `<localleader>i` |
 | Split the cursor line at the cursor word; the rest goes to the other speaker | `<localleader>I` |
 | Change the speaker of the cursor line to the next one the reader knows | `<localleader>p` |
+| Put a measured pause in before the cursor word (a count: half seconds by hand) | `<localleader>w` |
 | Help | `<localleader>.` (or `:HljodHelp`) |
 
 ### Words and sentences

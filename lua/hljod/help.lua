@@ -60,7 +60,7 @@ M.GROUPS = {
   },
   {
     title = "Marks",
-    actions = {},
+    actions = { "pause_put" },
     notes = {
       function()
         local lines = marks.help_lines()
@@ -107,6 +107,7 @@ local TEXT = {
   speaker_interject = "reply of the other speaker at the cursor word",
   speaker_split = "split the line here, the rest is the other speaker's",
   speaker_switch = "change the speaker of this line",
+  pause_put = "pause before this word (a count: half seconds)",
 }
 
 local function text_of(action)
