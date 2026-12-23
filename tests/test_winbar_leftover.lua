@@ -5,7 +5,7 @@ local hljod = require("hljod")
 local player = require("hljod.player")
 local helpers = dofile("tests/helpers.lua")
 
-local dir, bars
+local dir
 
 local function winbar(win)
   return vim.api.nvim_get_option_value("winbar", { win = win or 0, scope = "local" })
@@ -21,8 +21,9 @@ local function proof(name)
   return vim.api.nvim_get_current_buf()
 end
 
+-- No extension: a filetype would bring in the ftplugins of whoever runs the tests.
 local function other()
-  vim.cmd.edit(path("notes.md"))
+  vim.cmd.edit(path("notes"))
 end
 
 local function back(buf)
@@ -163,7 +164,7 @@ local T = MiniTest.new_set({
         vim.fn.writefile({ "[00:00.00] SPEAKER_00: one" }, dir .. "/" .. name .. "_proof.txt")
         vim.fn.writefile({ "" }, dir .. "/" .. name .. ".mp3")
       end
-      vim.fn.writefile({ "notes" }, dir .. "/notes.md")
+      vim.fn.writefile({ "notes" }, dir .. "/notes")
       hljod.setup({ window = false, waveform_editor = false })
     end,
     post_case = function()
