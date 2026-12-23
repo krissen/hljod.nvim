@@ -27,7 +27,7 @@ local function run(way, cell)
   vim.cmd("new")
   vim.cmd("silent! only")
   vim.wo.winbar = ""
-  hljod.setup({ window = false, waveform_editor = false, files = (cell.auto and not cell.plain) and nil or {} })
+  hljod.setup({ window = false, waveform_editor = false, files = (not cell.auto or cell.plain) and {} or nil })
   local snapshots, bufs, first = {}, {}, nil
   local function snap()
     local out = {}
@@ -61,6 +61,9 @@ local function run(way, cell)
       vim.wo.winbar = cell.before
     end
     if not cell.plain then
+      if cell.auto then
+        assert(hljod.get_session(buf), "not attached by the edit")
+      end
       hljod.attach(buf)
     end
     if cell.over and not first then
