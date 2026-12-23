@@ -692,6 +692,10 @@ local function plan_object(around)
   if not at then
     return { kind = "cancel" }
   end
+  -- `as` on the blanks after the last sentence fails, as in Vim
+  if around and mode:sub(1, 2) == "no" and not pieces[at].sentence and not pieces[at + 1] then
+    return { kind = "cancel" }
+  end
   local from, to = range_of(pieces, at, count, around)
   if anchor and pieces[from].first == char_start(view.lines[row], pieces[to].last) then
     -- Vim: a range of one character (a single space) is no progress: the selection grows, with that
