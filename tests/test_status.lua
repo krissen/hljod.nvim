@@ -96,6 +96,7 @@ T["winbar is restored when leaving the proofreading buffer and reapplied on retu
   local win = vim.api.nvim_get_current_win()
   -- Leave proofreading buffer so the window shows a normal buffer.
   vim.cmd("enew")
+  local other = vim.api.nvim_get_current_buf()
   -- User sets a custom winbar before entering the proofreading buffer.
   vim.api.nvim_set_option_value("winbar", "MYBAR", { win = win, scope = "local" })
   -- Enter proofreading buffer: HLJOD saves MYBAR and applies its winbar.
@@ -103,8 +104,8 @@ T["winbar is restored when leaving the proofreading buffer and reapplied on retu
   local bar = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
   MiniTest.expect.equality(bar:find("HLJOD", 1, true) ~= nil, true)
 
-  -- Switch to another buffer in same window: winbar must restore.
-  vim.cmd("enew")
+  -- Back to that buffer in the same window: its winbar is there again.
+  vim.cmd.buffer(other)
   local bar_after = vim.api.nvim_get_option_value("winbar", { win = win, scope = "local" })
   MiniTest.expect.equality(bar_after, "MYBAR")
 

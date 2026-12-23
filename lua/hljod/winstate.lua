@@ -1,14 +1,11 @@
--- Window-local UI state owned by a proofreading buffer.
--- Saves the previous value per window before setting, restores it when
--- the buffer leaves the window or on cleanup. Never leaves plugin state
--- in a window that is no longer showing the proofreading buffer.
+-- Window-local UI state owned by a proofreading buffer. Keeps the user's value our line replaced, and puts
+-- one back only where ours is still showing. Any other value is the user's, or the one Neovim gave the
+-- window for the buffer in it, and stays.
 
 local M = {}
 
--- saved[win][opt] = { prev = <value>, bufnr = <owner bufnr> }
+-- saved[win][opt] = { own = <the user's value with that buffer>, bufnr = <owner bufnr> }
 local saved = {}
--- candidates[win][opt] = value seen at BufLeave (before buffer switch resets it)
-local candidates = {}
 -- active[win][opt] = bufnr while the buffer is actually shown in the window
 local active = {}
 -- users.win[win][opt] and users.buf[bufnr][opt] = the user's value our last one replaced there.
@@ -37,23 +34,6 @@ local function users_value(win, bufnr, opt, value)
   return kept or users.win[win] and users.win[win][opt] or ""
 end
 
---- Capture the current option value as the restore candidate for a window.
---- Call on BufLeave so we have the value before buffer-switch side effects.
-function M.capture_candidate(win, opt)
-  if not vim.api.nvim_win_is_valid(win) then
-    return
-  end
-  local value = get_opt(win, opt)
-  candidates[win] = candidates[win] or {}
-  candidates[win][opt] = not ours(value) and value or nil
-  -- It holds for this switch only: what the user sets afterwards is newer.
-  vim.schedule(function()
-    if candidates[win] then
-      candidates[win][opt] = nil
-    end
-  end)
-end
-
 function M.activate(win, bufnr, opt)
   active[win] = active[win] or {}
   active[win][opt] = bufnr
@@ -77,7 +57,7 @@ function M.is_active(win, bufnr, opt)
   return active[win] and active[win][opt] == bufnr
 end
 
---- Save previous value (once) and set a window-local option for bufnr.
+--- Keep the user's value (current, unless ours is there) and set a window-local option for bufnr.
 function M.set(win, bufnr, opt, value)
   if not vim.api.nvim_win_is_valid(win) then
     return
@@ -88,47 +68,44 @@ function M.set(win, bufnr, opt, value)
   saved[win] = saved[win] or {}
   local current = get_opt(win, opt)
   local entry = saved[win][opt]
-  if entry == nil then
-    local cand = candidates[win] and candidates[win][opt]
-    entry = { prev = users_value(win, bufnr, opt, cand or current), bufnr = bufnr }
+  if entry == nil or entry.bufnr ~= bufnr then
+    entry = { own = users_value(win, bufnr, opt, current), bufnr = bufnr }
     saved[win][opt] = entry
-  elseif entry.bufnr == bufnr and not ours(current) then
-    -- The user set one over ours: that is the one to put back.
-    entry.prev = current
+  elseif not ours(current) then
+    -- The user set one over ours.
+    entry.own = current
   end
-  entry.bufnr = bufnr
   for kind, id in pairs({ win = win, buf = bufnr }) do
     users[kind][id] = users[kind][id] or {}
-    users[kind][id][opt] = entry.prev
+    users[kind][id][opt] = entry.own
   end
   if current ~= value then
     set_opt(win, opt, value)
   end
 end
 
---- Restore a window-local option if it was saved for bufnr. With `keep_users`, a value the user has set
---- over ours stays.
-function M.restore(win, bufnr, opt, keep_users)
+--- Forget what was saved for bufnr in a window, and take our value out of it.
+function M.restore(win, bufnr, opt)
   local w = saved[win]
   if not w or not w[opt] then
     return
   end
-  if bufnr ~= nil and w[opt].bufnr ~= bufnr then
+  local entry = w[opt]
+  if bufnr ~= nil and entry.bufnr ~= bufnr then
     return
   end
-  local prev = w[opt].prev
   w[opt] = nil
   if next(w) == nil then
     saved[win] = nil
   end
-  if candidates[win] then
-    candidates[win][opt] = nil
-    if next(candidates[win]) == nil then
-      candidates[win] = nil
-    end
+  if not vim.api.nvim_win_is_valid(win) then
+    return
   end
-  if vim.api.nvim_win_is_valid(win) and not (keep_users and not ours(get_opt(win, opt))) then
-    set_opt(win, opt, prev)
+  -- The window's own entry, not users.buf: two windows on one buffer may have had different values.
+  if vim.api.nvim_win_get_buf(win) == entry.bufnr and ours(get_opt(win, opt)) then
+    set_opt(win, opt, entry.own)
+  else
+    M.scrub(win, opt)
   end
 end
 
@@ -141,7 +118,7 @@ function M.restore_all_for_buf(bufnr, opt)
     end
   end
   for _, win in ipairs(wins) do
-    M.restore(win, bufnr, opt, true)
+    M.restore(win, bufnr, opt)
   end
 end
 
