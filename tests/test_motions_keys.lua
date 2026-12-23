@@ -369,6 +369,29 @@ T["what is put back after an operator is back before the next keys"] = function(
   vim.wait(20)
 end
 
+T["a key that fails in a macro ends the macro, not the command that runs it"] = function()
+  local prefix = "[00:00.00] SPEAKER_00: "
+  -- `w` with nowhere to go, plain and in Visual mode (where the macro must not touch the numbers):
+  -- the `x` after it is not run
+  for _, macro in ipairs({ "$wx", "v$wx" }) do
+    open({ prefix .. "ett 1", prefix .. "två 2" })
+    vim.cmd("2")
+    open({ prefix .. "ett 1" })
+    vim.fn.setreg("q", macro)
+    vim.cmd("messages clear")
+    local ok = pcall(vim.cmd, "%normal @q")
+    local reported = vim.api.nvim_exec2("messages", { output = true }).output
+    vim.cmd("normal! " .. vim.keycode("<Esc>"))
+    eq({ macro, ok, reported, lines_now()[1] }, { macro, true, "", prefix .. "ett 1" })
+  end
+  -- `.` that cancels, in a macro over lines: that line is left, the next one is done
+  open({ prefix .. "a b c", "   ", prefix .. "d e f" })
+  type_at(1, #prefix, "dw")
+  vim.fn.setreg("q", "0" .. #prefix .. "l.")
+  vim.cmd("2,3normal @q")
+  eq(lines_now(), { prefix .. "b c", "   ", prefix .. "e f" })
+end
+
 T["a character is Vim's, with what is composed onto it"] = function()
   local prefix = "[00:00.00] SPEAKER_00: "
   -- a heart with a variation selector, a joined emoji, a decomposed å

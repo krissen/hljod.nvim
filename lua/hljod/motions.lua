@@ -191,10 +191,14 @@ local function is_native(view, row, col)
   return col < first and stop > first
 end
 
+-- A command that no mode has: Vim beeps at it, which drops a pending operator, leaves `.` as it was
+-- and ends a macro, and says nothing and does not stop `:%normal` or `:g`.
+local FAIL = "[\1"
+
 --- Fail as a motion that cannot move does: it ends a macro (outside a macro nothing is said).
 local function end_macro()
   if vim.fn.reg_executing() ~= "" then
-    error("", 0)
+    vim.api.nvim_feedkeys(FAIL, "ni", false)
   end
 end
 
@@ -958,7 +962,8 @@ local function cancel_operator()
       vim.o.cpoptions = (vim.o.cpoptions:gsub("E", ""))
     end)
   end
-  return vim.fn.reg_executing() == ""
+  end_macro()
+  return true
 end
 
 --- What the call that operator-pending mode maps to runs: the plan is made when Vim runs it, not
@@ -993,9 +998,8 @@ local function add(lhs, modes, group, planner, desc)
     local plan = planner()
     if plan.kind == "native" and not plan.stamped then
       return plan.key -- a file without timestamps: Vim's own key, also for `.`
-    elseif plan.kind == "cancel" and vim.fn.reg_executing() == "" then
-      -- as quiet as a failing motion of Vim's, and no change for `.` to repeat
-      return vim.keycode("<Esc>")
+    elseif plan.kind == "cancel" then
+      return FAIL
     end
     -- Vimscript's interrupt() says nothing; an error from Lua would print its traceback
     return ("<Cmd>if !v:lua.require'hljod.motions'.run(%d) | call interrupt() | endif<CR>"):format(index)
