@@ -54,17 +54,13 @@ local function view_of(bufnr)
   return view
 end
 
+-- A character here is Vim's: with what is composed onto it (a variation selector, a joined emoji,
+-- a combining ring).
+
 --- The byte column of the character that holds byte `col` of `line` (0-based).
 local function char_start(line, col)
-  col = math.min(col, #line - 1)
-  while col > 0 do
-    local byte = line:byte(col + 1)
-    if byte < 0x80 or byte >= 0xC0 then
-      break
-    end
-    col = col - 1
-  end
-  return math.max(col, 0)
+  col = math.max(math.min(col, #line - 1), 0)
+  return math.max(vim.fn.byteidx(line, vim.fn.charidx(line, col)), 0)
 end
 
 --- The stops of the words in the text of line `lnum`: { starts, ends } (0-based byte columns of
@@ -83,7 +79,7 @@ local function stops_of(view, lnum, big)
   local first, stop = view.reader.span(lnum)
   local starts, ends = {}, {}
   local previous, last, offset = 0, 0, first
-  for char in view.lines[lnum]:sub(first + 1, stop):gmatch("[^\128-\191][\128-\191]*") do
+  for _, char in ipairs(vim.fn.split(view.lines[lnum]:sub(first + 1, stop), "\\zs")) do
     local class = view.classes[char]
     if not class then
       class = vim.fn.charclass(char)
@@ -210,17 +206,7 @@ end
 
 --- The byte length of the character at byte column `col` of `line` (0 past the end).
 local function char_len(line, col)
-  local byte = line:byte(col + 1)
-  if not byte then
-    return 0
-  elseif byte >= 0xF0 then
-    return 4
-  elseif byte >= 0xE0 then
-    return 3
-  elseif byte >= 0xC0 then
-    return 2
-  end
-  return 1
+  return #vim.fn.matchstr(line, ".", col)
 end
 
 --- Whether the end of a Visual area leaves out the character under the cursor ('selection').

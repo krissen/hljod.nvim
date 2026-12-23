@@ -294,6 +294,25 @@ T["sentences: counts walk over line ends, and stop at the last character of the 
   eq(type_at(2, #"[00:02.00] SPEAKER_01: ", "99("), { 1, #"[00:01.00] SPEAKER_00: " })
 end
 
+T["a character is Vim's, with what is composed onto it"] = function()
+  local prefix = "[00:00.00] SPEAKER_00: "
+  -- a heart with a variation selector, a joined emoji, a decomposed å
+  for _, text in ipairs({
+    "\226\157\164\239\184\143 ja",
+    "\240\159\145\169\226\128\141\240\159\148\172 ja",
+    "sa\204\138 ja",
+  }) do
+    for _, keys in ipairs({ "dw", "de", "dve", "x", "wx", "ex", "$bx" }) do
+      open({ text }, false)
+      type_at(1, 0, keys)
+      local native = { lines_now()[1], vim.fn.getreg('"') }
+      open({ prefix .. text })
+      type_at(1, #prefix, keys)
+      eq({ keys, lines_now()[1]:sub(#prefix + 1), vim.fn.getreg('"') }, { keys, native[1], native[2] })
+    end
+  end
+end
+
 T["sentences: a count one past the NUL lands on it only where the buffer ends a sentence"] = function()
   -- `v` lets the cursor stand on the NUL; from the last character, one step reaches it
   for _, case in ipairs({ { "Ett. Ja", 0 }, { "Ett. Ja.", 1 }, { 'Ett. "Ja?" ', 1 } }) do
