@@ -185,6 +185,25 @@ T["text added to a segment without text is refused"] = function()
   expect.equality(with_machine({ "[00:00.00] SPEAKER_00:" }, data), {})
 end
 
+T["lines below a segment without text are replies the machine missed (hljod#40)"] = function()
+  local data = {
+    segments = {
+      { start = 0, text = "", speaker = "SPEAKER_00" },
+      { start = 5, text = "Tack.", speaker = "SPEAKER_01" },
+    },
+  }
+  local function below(first, ...)
+    local lines = { "[00:00.00] SPEAKER_00:" .. first, ... }
+    lines[#lines + 1] = "[00:05.00] SPEAKER_01: Tack."
+    return with_machine(lines, data)
+  end
+  expect.equality(below("", "SPEAKER_01: Ja."), {})
+  expect.equality(below("", "SPEAKER_00: Ja."), {})
+  expect.equality(below("", "Ja."), {})
+  expect.equality(below("", "SPEAKER_01: Ja.", "SPEAKER_00: Nej."), {})
+  expect.equality(below(" Mm.", "SPEAKER_01: Ja."), { "text_added_to_empty@1" })
+end
+
 T["words are split like Python does (no-break space counts as a space)"] = function()
   local data = {
     segments = {
