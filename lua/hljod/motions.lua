@@ -172,9 +172,9 @@ end
 --
 -- Every key first makes a plan from what is typed and what the buffer says, and then the plan is
 -- carried out. In operator-pending mode a mapping is an expression that returns a call, and the
--- call makes the plan and carries it out (Vim keeps the call for `.`, so a repeat plans again); a
--- plan that says "Vim's own key" feeds the key to the front of the typeahead. In the other modes
--- one callback does both.
+-- call makes the plan and carries it out, whatever it is (Vim keeps the call for `.`, so a repeat
+-- plans again). A plan that cannot be carried out there is cancelled (see `cancel_operator`). In
+-- the other modes one callback does both.
 --
 -- A plan is { kind = "native" } (Vim's own key), { kind = "cancel" } (a failing key: it cancels the
 -- operator and ends a macro), or { kind = "go", row, col, inclusive, jump, count, key } (put the
@@ -341,8 +341,7 @@ local function plan_word(key)
   local origin = vim.api.nvim_win_get_cursor(0)
   local row, col = origin[1], origin[2]
   if is_native(view, row, col) or (operator and view.lines[row] == "") then
-    -- an empty line is Vim's own too: `dw` there takes the line, and there is no prefix to take
-    return { kind = "native", key = key, count = count }
+    return { kind = "native", key = key, count = count, stamped = view.reader.stamped }
   end
   local first, stop = view.reader.span(row)
   if operator and stop <= first then
@@ -389,7 +388,7 @@ local function plan_sentence(key)
   local origin = vim.api.nvim_win_get_cursor(0)
   local row, col = origin[1], origin[2]
   if is_native(view, row, col) or (operator and view.lines[row] == "") then
-    return { kind = "native", key = key, count = count }
+    return { kind = "native", key = key, count = count, stamped = view.reader.stamped }
   end
   local first, stop = view.reader.span(row)
   if operator and stop <= first then
@@ -610,7 +609,7 @@ local function plan_object(around)
   local origin = vim.api.nvim_win_get_cursor(0)
   local row, col = origin[1], origin[2]
   if is_native(view, row, col) then
-    return { kind = "native", key = (around and "a" or "i") .. "s", count = count }
+    return { kind = "native", key = (around and "a" or "i") .. "s", count = count, stamped = view.reader.stamped }
   end
   -- A cursor on the NUL after the last character ('virtualedit') is on the last character here. Vim's
   -- own results there depend on the mode and on what comes before the line.
@@ -698,14 +697,15 @@ local function carry_out(plan)
   local anchor = nil
   if mode:sub(1, 2) == "no" then
     local force = mode:sub(3, 3)
+    local origin = vim.api.nvim_win_get_cursor(0)
+    local back = plan.row < origin[1] or (plan.row == origin[1] and plan.col < origin[2])
     if plan.inclusive and force ~= "v" and force ~= "V" and force ~= "\22" then
-      local origin = vim.api.nvim_win_get_cursor(0)
       vim.cmd("normal! v")
       if exclusive() then
         -- the character under the end of the area is not in it, so the end goes one character
         -- further: the cursor when the key moves forward, the place the key was typed when it
         -- moves back
-        if plan.row > origin[1] or (plan.row == origin[1] and plan.col >= origin[2]) then
+        if not back then
           vim.api.nvim_win_set_cursor(0, { plan.row, past(plan.row, plan.col) })
           return
         end
@@ -738,36 +738,132 @@ local function carry_out(plan)
   end
 end
 
---- Do what a key's plan says, in operator-pending mode or not: Vim's own key (fed to the front of
---- the typeahead there), a cancel, or the move.
+--- Vim's own key outside operator-pending mode, or in the other modes a cancel or the move.
 local function apply(plan)
-  local operator = vim.api.nvim_get_mode().mode:sub(1, 2) == "no"
   if plan.kind == "native" then
-    if operator then
-      vim.api.nvim_feedkeys((plan.count > 1 and tostring(plan.count) or "") .. plan.key, "ni", false)
-    else
-      local before = vim.api.nvim_win_get_cursor(0)
-      vim.cmd("normal! " .. plan.count .. plan.key)
-      if vim.deep_equal(before, vim.api.nvim_win_get_cursor(0)) then
-        end_macro() -- `:normal` does not say that the key failed
-      end
+    local before = vim.api.nvim_win_get_cursor(0)
+    vim.cmd("normal! " .. plan.count .. plan.key)
+    if vim.deep_equal(before, vim.api.nvim_win_get_cursor(0)) then
+      end_macro() -- `:normal` does not say that the key failed
     end
   elseif plan.kind == "cancel" then
-    if operator then
-      vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "ni", false)
-    end
     end_macro()
   else
     carry_out(plan)
   end
 end
 
+local BACKWARD = { b = true, B = true, ge = true, gE = true, ["("] = true }
+local INCLUSIVE = { e = true, E = true, ge = true, gE = true }
+
+--- Vim's own key under an operator, from inside our call (the key itself cannot be given to Vim
+--- there, and `.` must run the call to plan again): the motion is made with `normal!`, with what
+--- Vim does differently for an operator (`cw`, and `w` over a line end or at the end of the
+--- buffer). Returns false where the key fails.
+local function native_operator(plan)
+  local key, count = plan.key, plan.count
+  local force = vim.api.nvim_get_mode().mode:sub(3, 3)
+  local change = vim.v.operator == "c"
+  local origin = vim.api.nvim_win_get_cursor(0)
+  if key == "is" or key == "as" then
+    vim.cmd("normal! v" .. count .. key)
+    local start, stop = vim.fn.getpos("v"), vim.fn.getpos(".")
+    if start[2] > stop[2] then
+      start, stop = stop, start
+    end
+    -- Vim's delete takes the lines whole when the object spans several and only blanks are left of
+    -- them, which it does not do for a Visual area
+    if
+      vim.v.operator == "d"
+      and stop[2] > start[2]
+      and vim.fn.getline(start[2]):sub(1, start[3] - 1):match("^%s*$")
+      and vim.fn.getline(stop[2]):sub(stop[3] + char_len(vim.fn.getline(stop[2]), stop[3] - 1)):match("^%s*$")
+    then
+      vim.cmd("normal! V")
+    end
+    return true
+  end
+  local function move(times, motion)
+    if times > 0 then
+      vim.cmd("normal! " .. times .. motion)
+    end
+    return vim.api.nvim_win_get_cursor(0)
+  end
+  local function line_of(row)
+    return vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1]
+  end
+  local function class_at(line, col)
+    local class = vim.fn.charclass(vim.fn.matchstr(line, ".", col))
+    return (key == "W" and class ~= 0) and 1 or class
+  end
+  local inclusive, to = INCLUSIVE[key] or false, nil
+  local line = line_of(origin[1])
+  local words = key == "w" or key == "W"
+  if words and change and class_at(line, origin[2]) ~= 0 and vim.o.cpoptions:find("_", 1, true) then
+    local at_end = class_at(line, origin[2] + char_len(line, origin[2])) ~= class_at(line, origin[2])
+    to = move(at_end and count - 1 or count, key == "W" and "E" or "e")
+    inclusive = true
+  elseif words then
+    local from = move(count - 1, key)
+    to = move(1, key)
+    local last = vim.api.nvim_buf_line_count(0)
+    local from_line = line_of(from[1])
+    if to[1] > from[1] and from_line ~= "" then
+      to, inclusive = { from[1], char_start(from_line, #from_line - 1) }, true
+    elseif to[1] == last and to[2] + char_len(line_of(last), to[2]) >= #line_of(last) then
+      -- the end of the buffer: the last character is taken too, unless a word begins there
+      local at = line_of(last)
+      inclusive = vim.deep_equal(to, from)
+        or (to[2] > 0 and class_at(at, char_start(at, to[2] - 1)) == class_at(at, to[2]))
+    end
+  else
+    to = move(count, key)
+  end
+  vim.api.nvim_win_set_cursor(0, origin)
+  if not inclusive and vim.deep_equal(to, origin) then
+    return false
+  end
+  if force == "v" and inclusive and not BACKWARD[key] then
+    local at = line_of(to[1])
+    to, inclusive = { to[1], to[2] > 0 and char_start(at, to[2] - 1) or 0 }, false
+  end
+  carry_out({ kind = "go", row = to[1], col = to[2], inclusive = inclusive })
+  return true
+end
+
 local PLANNERS = {}
 
+-- The operators that Vim itself refuses on an empty range, with 'cpoptions' `E`.
+local REFUSES_EMPTY = { y = true, d = true, c = true, ["g~"] = true, gu = true, gU = true }
+
+--- Cancel the pending operator from inside our call, where the cursor has not moved. For the
+--- operators above, the empty range is refused by Vim as its own, so that no change is left for
+--- `.` to repeat (a `c` left there would start an insert that has no text). Returns false when the
+--- call has to interrupt() as well: to end a macro, or for an operator that takes an empty range.
+local function cancel_operator()
+  if not REFUSES_EMPTY[vim.v.operator] then
+    return false
+  end
+  local cpoptions = vim.o.cpoptions
+  vim.o.cpoptions = cpoptions .. "E"
+  vim.schedule(function()
+    vim.o.cpoptions = cpoptions
+  end)
+  return vim.fn.reg_executing() == ""
+end
+
 --- What the call that operator-pending mode maps to runs: the plan is made when Vim runs it, not
---- before, so that `.` (which Vim repeats by running the same call) plans again.
+--- before, so that `.` (which Vim repeats by running the same call) plans again. false: the key
+--- fails, and the call interrupts.
 function M.run(index)
-  apply(PLANNERS[index]())
+  local plan = PLANNERS[index]()
+  if plan.kind == "cancel" then
+    return cancel_operator()
+  elseif plan.kind == "native" then
+    return native_operator(plan) or cancel_operator()
+  end
+  carry_out(plan)
+  return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -785,16 +881,15 @@ local function add(lhs, modes, group, planner, desc)
     apply(planner())
   end
   local function expression()
-    -- Vim's own key and a cancel are returned as keys: a call would let the operator run on an
-    -- empty range first (`>` would indent the line).
     local plan = planner()
-    if plan.kind == "native" then
-      return plan.key
-    elseif plan.kind == "cancel" then
-      end_macro()
+    if plan.kind == "native" and not plan.stamped then
+      return plan.key -- a file without timestamps: Vim's own key, also for `.`
+    elseif plan.kind == "cancel" and vim.fn.reg_executing() == "" then
+      -- as quiet as a failing motion of Vim's, and no change for `.` to repeat
       return vim.keycode("<Esc>")
     end
-    return ("<Cmd>lua require('hljod.motions').run(%d)<CR>"):format(index)
+    -- Vimscript's interrupt() says nothing; an error from Lua would print its traceback
+    return ("<Cmd>if !v:lua.require'hljod.motions'.run(%d) | call interrupt() | endif<CR>"):format(index)
   end
   KEYS[index] =
     { lhs = lhs, modes = modes, group = group, desc = desc, plug = plug, callback = callback, expression = expression }
