@@ -7,6 +7,9 @@ local parser = require("hljod.parser")
 local helpers = dofile("tests/helpers.lua")
 
 local FIXTURE = "tests/fixtures/samtal/"
+-- What hljod (fe53bd7) prints for samtal_raw.json: the JSON's times, which samtal.srt is 0.09 s ahead of.
+--   transcript2pandoc.py samtal_raw.json --write-proof - > samtal_hljod.txt
+local HLJOD = vim.fn.readfile(FIXTURE .. "samtal_hljod.txt")
 
 local captured
 local orig_notify = vim.notify
@@ -75,7 +78,7 @@ local function setup_clip(name, canned_lines)
   local dir = helpers.fixture_dir(name)
   copy_fixture(dir, { "samtal_raw.json", "samtal.srt" })
   local canned = dir .. "/canned.txt"
-  vim.fn.writefile(canned_lines or with_pauses(vim.fn.readfile(FIXTURE .. "samtal_proof.txt")), canned)
+  vim.fn.writefile(canned_lines or HLJOD, canned)
   return dir, canned
 end
 
@@ -331,9 +334,9 @@ local function changed_lines(lines, ref)
   return changed
 end
 
-local function session_for(lines, pause_ref)
+local function session_for(lines, pause_ref, srt)
   return {
-    original_srt = FIXTURE .. "samtal.srt",
+    original_srt = srt or FIXTURE .. "samtal.srt",
     bufnr = 1,
     lines = lines,
     pause_ref = pause_ref,
@@ -341,7 +344,43 @@ local function session_for(lines, pause_ref)
 end
 
 local PLAIN = vim.fn.readfile(FIXTURE .. "samtal_proof.txt")
-local PAUSES = with_pauses(PLAIN)
+local PAUSES = with_pauses(HLJOD)
+
+--- An srt with the JSON's own times, as diarisera writes it beside the JSON.
+local function aligned_srt()
+  local data = vim.json.decode(table.concat(vim.fn.readfile(FIXTURE .. "samtal_raw.json"), "\n"))
+  local function stamp(t)
+    local ms = math.floor(t * 1000 + 0.5)
+    return string.format("00:%02d:%02d,%03d", math.floor(ms / 60000), math.floor(ms / 1000) % 60, ms % 1000)
+  end
+  local out = {}
+  for i, segment in ipairs(data.segments) do
+    local text = "[" .. segment.speaker .. "]: " .. vim.trim(segment.text)
+    vim.list_extend(out, { tostring(i), stamp(segment.start) .. " --> " .. stamp(segment["end"]), text, "" })
+  end
+  local path = helpers.fixture_dir("hc-aligned") .. "/samtal.srt"
+  vim.fn.writefile(out, path)
+  return path
+end
+
+for _, alignment in ipairs({ "srt 0.09 s earlier", "srt with the JSON's times" }) do
+  local srt = alignment == "srt 0.09 s earlier" and FIXTURE .. "samtal.srt" or nil
+  T["an unedited file from hljod shows no change (" .. alignment .. ")"] = function()
+    srt = srt or aligned_srt()
+    local ref = diff.ref_lines(session_for(HLJOD, HLJOD, srt), 1)
+    MiniTest.expect.equality(#HLJOD, 19)
+    MiniTest.expect.equality(changed_lines(HLJOD, ref), 0)
+  end
+
+  T["a file made from the srt is compared with the srt (" .. alignment .. ")"] = function()
+    srt = srt or aligned_srt()
+    local made = parser.srt_to_proof_lines(table.concat(vim.fn.readfile(srt), "\n"))
+    for _, lines in ipairs({ made, edit_words(made, 0.5), edit_words(made, 1) }) do
+      local now = diff.ref_lines(session_for(lines, nil, srt), 1)
+      MiniTest.expect.equality(diff.ref_lines(session_for(lines, HLJOD, srt), 1), now)
+    end
+  end
+end
 
 T["a file with pauses is compared with the lines with pauses"] = function()
   local ref = diff.ref_lines(session_for(PAUSES, PAUSES), 1)

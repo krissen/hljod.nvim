@@ -97,9 +97,10 @@ function M.request_pause_ref(session, bufnr)
 end
 
 --- The reference base: the machine srt's lines, or hljod's lines with pauses when the file is the one that
---- has them. Only the rows where the two differ can tell, and a row counts for the reference whose text the
---- file's line at that time equals. Fewer than the pauses' share, or a tie, keeps the srt: a file without
---- pauses, and every file when nothing was fetched, is compared exactly as before.
+--- has them. A row counts for the reference whose text the file's line at that time equals: where the two
+--- differ, and where the srt has no cue at that time (an srt that is cut or shifted against the JSON), which
+--- counts for hljod's. Fewer than the pauses' share, or a tie, keeps the srt: a file without pauses, and every
+--- file when nothing was fetched, is compared exactly as before.
 local function choose_base(srt_base, pause_ref, file_lines)
   if type(pause_ref) ~= "table" or #srt_base == 0 then
     return srt_base
@@ -111,7 +112,7 @@ local function choose_base(srt_base, pause_ref, file_lines)
     local srt_text = cs and text_near(srt_texts, cs)
     local file_text = cs and text_near(file_texts, cs)
     local text = line:gsub("^%[[^%]]+%]%s*", "", 1)
-    if srt_text and file_text and srt_text ~= text then
+    if file_text and srt_text ~= text then
       for_pauses = for_pauses + (file_text == text and 1 or 0)
       for_srt = for_srt + (file_text == srt_text and 1 or 0)
     end
