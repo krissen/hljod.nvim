@@ -11,6 +11,7 @@
 --   note  the plugin notes at init how the file was made. Intact, the note is right. Lost, or a file made outside the
 --         plugin, the reference is B.
 --   plugin  hljod.diff.ref_lines as built: the vote against the machine srt (the reference today), on a session.
+-- The plugin also settles a tie by the pauses the file still has.
 -- The figure per cell is the share of the file's lines the chosen reference is identical to (a line that is not is
 -- shown as changed in the overlay), next to the share the right reference would give.
 local harness = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/harness.lua")
@@ -167,7 +168,7 @@ local dir = vim.fn.tempname()
 vim.fn.mkdir(dir, "p")
 local cells = {}
 local function add(key, field, value)
-  cells[key] = cells[key] or { n = 0, vote = 0, note = 0, lost = 0, right = 0, picked = 0, plugin = 0 }
+  cells[key] = cells[key] or { n = 0, vote = 0, note = 0, lost = 0, right = 0, picked = 0, plugin = 0, plugin_ok = 0 }
   cells[key][field] = cells[key][field] + value
 end
 
@@ -183,7 +184,7 @@ for seed = 1, seeds do
     { name = "none", base = b, right = b },
   }
   for _, kind in ipairs(kinds) do
-    for _, share in ipairs({ 0, 0.1, 0.5, 0.9 }) do
+    for _, share in ipairs({ 0, 0.1, 0.5, 0.9, 1 }) do
       local variants = { { "as made", kind.base } }
       if kind.name == "pauses" then
         variants[#variants + 1] = { "pauses taken away (50%)", remove_pauses(kind.base, 0.5) }
@@ -194,7 +195,7 @@ for seed = 1, seeds do
         -- The edit of words comes after the hand-made pause changes, as a proofreader works through the file.
         local file = edit_words(variant[2], share)
         local picked = vote(file, a, b)
-        local key = string.format("%-7s edited %2d%%  %s", kind.name, share * 100, variant[1])
+        local key = string.format("%-7s edited %3d%%  %s", kind.name, share * 100, variant[1])
         add(key, "n", 1)
         add(key, "right", same_share(file, kind.right))
         add(key, "vote", same_share(file, picked))
@@ -202,7 +203,10 @@ for seed = 1, seeds do
         add(key, "note", same_share(file, kind.right))
         add(key, "lost", same_share(file, b))
         local session = { original_srt = dir .. "/c" .. seed .. ".srt", bufnr = 1, lines = file, pause_ref = a }
-        add(key, "plugin", same_share(file, diff.ref_lines(session, 1)))
+        local ref = diff.ref_lines(session, 1)
+        add(key, "plugin", same_share(file, ref))
+        -- The share of identical lines says nothing when every line is edited; which reference was taken does.
+        add(key, "plugin_ok", vim.deep_equal(ref, kind.right) and 1 or 0)
       end
     end
   end
@@ -212,28 +216,30 @@ local keys = vim.tbl_keys(cells)
 table.sort(keys)
 print(
   string.format(
-    "%-46s %8s %8s %8s %8s %8s %8s",
+    "%-46s %8s %8s %8s %8s %8s %8s %8s",
     "file (seeds=" .. seeds .. ")",
     "right",
     "vote",
     "voteOK",
     "note",
     "lost",
-    "plugin"
+    "plugin",
+    "pluginOK"
   )
 )
 for _, key in ipairs(keys) do
   local c = cells[key]
   print(
     string.format(
-      "%-46s %7.0f%% %7.0f%% %7.0f%% %7.0f%% %7.0f%% %7.0f%%",
+      "%-46s %7.0f%% %7.0f%% %7.0f%% %7.0f%% %7.0f%% %7.0f%% %7.0f%%",
       key,
       100 * c.right / c.n,
       100 * c.vote / c.n,
       100 * c.picked / c.n,
       100 * c.note / c.n,
       100 * c.lost / c.n,
-      100 * c.plugin / c.n
+      100 * c.plugin / c.n,
+      100 * c.plugin_ok / c.n
     )
   )
 end
@@ -241,6 +247,7 @@ print(
   "right: share of lines the right reference equals. vote: same for the reference the vote picked; voteOK: how often the vote picked the right one."
 )
 print("plugin: same for what hljod.diff.ref_lines gives (the srt is the reference it votes against).")
+print("pluginOK: how often it took the right one.")
 print(
   "note: intact note (always the right one). lost: the note lost, or the file made outside the plugin (reference without pauses)."
 )

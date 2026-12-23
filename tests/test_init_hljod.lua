@@ -412,6 +412,24 @@ T["the reference is chosen by the lines that can tell the two apart"] = function
   end
 end
 
+T["with every line edited, the pauses the file still has choose the reference"] = function()
+  local lines = edit_words(PAUSES, 1)
+  local ref = diff.ref_lines(session_for(lines, PAUSES), 1)
+  -- Only the edited word of each line differs: no pause shows as a change.
+  for i, line in ipairs(ref) do
+    MiniTest.expect.equality(line:gsub("%S+$", ""), (lines[i]:gsub("%S+$", "")))
+  end
+end
+
+T["one pause typed where hljod has one does not take a file from the srt"] = function()
+  local srt = aligned_srt()
+  local lines = parser.srt_to_proof_lines(table.concat(vim.fn.readfile(srt), "\n"))
+  lines[2] = PAUSES[2]
+  lines = edit_words(lines, 1)
+  local now = diff.ref_lines(session_for(lines, nil, srt), 1)
+  MiniTest.expect.equality(diff.ref_lines(session_for(lines, PAUSES, srt), 1), now)
+end
+
 T["a tie takes the reference the overlay has now"] = function()
   local now = diff.ref_lines(session_for(PLAIN), 1)
   -- A file whose differing lines match neither reference.
