@@ -1,6 +1,5 @@
 -- :checkhealth hljod: what is an error, what is a warning, and that a missing tool or plugin
 -- the plugin works without is never an error.
-local config = require("hljod.config")
 local health = require("hljod.health")
 local hljod = require("hljod")
 
