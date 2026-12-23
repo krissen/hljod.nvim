@@ -2,7 +2,9 @@
 -- while the compare toggle is on (design points c and e). Everything here is
 -- pcall-guarded; without mini.diff the plugin works exactly as before.
 local config = require("hljod.config")
+local hljod_cmd = require("hljod.hljod_cmd")
 local parser = require("hljod.parser")
+local paths = require("hljod.paths")
 
 local M = {}
 
@@ -23,6 +25,108 @@ local function load_mini_diff(session)
     return nil
   end
   return mini_diff
+end
+
+local function stamp_cs(line)
+  local minutes, seconds, fraction = line:match("^%[(%d+):(%d+)%.(%d+)%]")
+  if not minutes then
+    return nil
+  end
+  return (tonumber(minutes) * 60 + tonumber(seconds)) * 100 + tonumber(fraction)
+end
+
+--- Text after the stamp of each line, by the stamp's centisecond (the first line of a time wins).
+local function texts_by_time(lines)
+  local out = {}
+  for _, line in ipairs(lines) do
+    local cs = stamp_cs(line)
+    if cs and out[cs] == nil then
+      out[cs] = line:gsub("^%[[^%]]+%]%s*", "", 1)
+    end
+  end
+  return out
+end
+
+local function text_near(texts, cs)
+  for _, delta in ipairs({ 0, -1, 1, -2, 2 }) do
+    if texts[cs + delta] ~= nil then
+      return texts[cs + delta]
+    end
+  end
+  return nil
+end
+
+--- True when the file's lines look as if pauses had been put in: a run of dots after a word, or "(n s)".
+local function has_pauses(lines)
+  for _, line in ipairs(lines or {}) do
+    if line:find("%.%.") or line:find("%(%d+[%.,]?%d* s%)") then
+      return true
+    end
+  end
+  return false
+end
+
+--- Each fetch has its own number, so that an answer to one that was dropped cannot land in a later one.
+local fetches = 0
+
+--- Fetch hljod's lines with pauses for the compare reference, once per session and only for a file that has
+--- pauses in it (a file without them is compared as it always was and the command is not run). The overlay
+--- is redone when they arrive. A command that fails leaves the overlay as it is, without a message.
+function M.request_pause_ref(session, bufnr)
+  if session.pause_ref ~= nil or not hljod_cmd.configured() or not has_pauses(session.lines) then
+    return
+  end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then
+    return
+  end
+  local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
+  local json = paths.find_sources(dir, stem, config.current.proof_suffix).json
+  if not json then
+    return
+  end
+  fetches = fetches + 1
+  local fetch = fetches
+  session.pause_ref = fetch
+  hljod_cmd.proof(json, function(_, lines)
+    -- A session that is gone, or one whose buffer moved on, has nothing to redo.
+    if session.pause_ref ~= fetch then
+      return
+    end
+    session.pause_ref = lines or false
+    if lines and session.compare_on and session.bufnr == bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+      session.ref_lines = nil
+      M.set_overlay(session, bufnr, true)
+    end
+  end)
+end
+
+--- The reference base: the machine srt's lines, or hljod's lines with pauses when the file is the one that
+--- has them. Only the pauses tell: of those hljod wrote that the srt's text does not have, the file's lines at
+--- the same times must still have more than a sixth (scripts/measure-compare-ref.lua). Otherwise the srt: a
+--- file without pauses, and every file when nothing was fetched, is compared as before. How the rest of a line
+--- was edited does not count, so a nearly finished file is still compared with its pauses.
+local function choose_base(srt_base, pause_ref, file_lines)
+  if type(pause_ref) ~= "table" or #srt_base == 0 then
+    return srt_base
+  end
+  local srt_texts, file_texts = texts_by_time(srt_base), texts_by_time(file_lines)
+  local kept, all = 0, 0
+  for _, line in ipairs(pause_ref) do
+    local cs = stamp_cs(line)
+    local file_text = cs and text_near(file_texts, cs)
+    if file_text then
+      -- An srt that is cut or shifted against the JSON has nothing at this time.
+      local srt_text = text_near(srt_texts, cs) or ""
+      for pause in line:gmatch("%S*%.%.+") do
+        if not srt_text:find(pause, 1, true) then
+          all = all + 1
+          kept = kept + (file_text:find(pause, 1, true) and 1 or 0)
+        end
+      end
+    end
+  end
+  return kept * 6 > all and pause_ref or srt_base
 end
 
 function M.ref_lines(session, bufnr)
@@ -48,7 +152,7 @@ function M.ref_lines(session, bufnr)
       session.ref_base = base
     end
   end
-  local lines = vim.list_slice(base)
+  local lines = vim.list_slice(owns and choose_base(base, session.pause_ref, session.lines or {}) or base)
   -- Compare on text, not timestamps: the timestamp is the line's start
   -- and follows audio, not proofreading edits.
   -- pair each reference cue with a proofreading line by TIME (within 0.02 s),
@@ -118,6 +222,7 @@ function M.set_overlay(session, bufnr, enabled)
   if not mini_diff then
     return false
   end
+  M.request_pause_ref(session, bufnr)
   local ref_lines = M.ref_lines(session, bufnr)
   if #ref_lines == 0 then
     warn_once(session, "hljod: no original srt found for diff reference")

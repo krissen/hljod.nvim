@@ -7,6 +7,7 @@ local mark_display = require("hljod.mark_display")
 local marks = require("hljod.marks")
 local player = require("hljod.player")
 local help = require("hljod.help")
+local hljod_cmd = require("hljod.hljod_cmd")
 local status = require("hljod.status")
 local subs = require("hljod.subs")
 local waveform = require("hljod.waveform")
@@ -195,13 +196,65 @@ local function hint_missing_proof(bufnr, explicit)
   return true
 end
 
+local pending_inits = {}
+
+--- Write `payload` (the whole file, ending in a newline) to the new proofreading file without ever writing over
+--- one, and reload an empty buffer that is open on it. `count` and `from` are for the message. Returns
+--- (proof_path, status) as init does.
+local function write_new_file(proof, tail, payload, count, from, via)
+  local uv = vim.uv or vim.loop
+  -- "wx" is O_EXCL: still no overwrite if the file appeared meanwhile.
+  local fd = uv.fs_open(proof, "wx", 420)
+  if not fd then
+    notify(tail .. " already exists or cannot be written; not overwritten", vim.log.levels.WARN)
+    return nil, "error"
+  end
+  local written = uv.fs_write(fd, payload)
+  local closed = uv.fs_close(fd)
+  if type(written) ~= "number" or written < #payload or not closed then
+    -- Leave no partial file behind: it would block a retry.
+    uv.fs_unlink(proof)
+    notify(tail .. " could not be written completely; nothing was created", vim.log.levels.ERROR)
+    return nil, "error"
+  end
+  -- An empty buffer already open on the new file is stale; reload it.
+  local buf = vim.fn.bufnr(proof)
+  if buf > 0 and vim.api.nvim_buf_is_loaded(buf) and not vim.bo[buf].modified then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent! edit")
+    end)
+    -- The reload fires no TextChanged: an attached session would keep its
+    -- empty segment table until the first edit or save.
+    local session = player.get_session_for_buffer(buf)
+    if session then
+      player.rebuild_table(session, buf)
+    end
+  end
+  notify(
+    string.format(
+      "created %s from %s (%d lines%s)",
+      tail,
+      vim.fn.fnamemodify(from, ":t"),
+      count,
+      via and ", with hljod's pauses" or ""
+    )
+  )
+  return proof, "created"
+end
+
 --- Create <clip><proof_suffix>.txt next to the recording from the WhisperX
 --- output: the JSON when present (its segment starts are the times the
 --- downstream tools key on), else the srt. Never overwrites. `target` is
 --- any clip-related path; default is the current buffer. Returns
 --- (proof_path, status) with status "created", "exists", "no_source" or
 --- "error"; proof_path is nil for "no_source" and "error".
-function M.init(target)
+---
+--- With hljod_command set and a JSON the plugin can read, hljod writes the lines (with the pauses) and
+--- init returns nil, "pending" at once: the editor does not wait for the command. The result then goes to
+--- `opts.on_done(path, status)` and a notice. A failed command creates no file. `opts.plain` writes the file
+--- the plugin's own way, without pauses, whatever hljod_command says.
+function M.init(target, opts)
+  opts = opts or {}
   if target == nil or target == "" then
     target = vim.api.nvim_buf_get_name(vim.api.nvim_get_current_buf())
   end
@@ -216,6 +269,11 @@ function M.init(target)
     notify(tail .. " already exists; not overwritten")
     return sources.proof, "exists"
   end
+  -- A bang does not wait for the run: the file is opened exclusively, and the late answer leaves it alone.
+  if pending_inits[sources.proof] and not opts.plain then
+    notify(tail .. " is already being made by " .. hljod_cmd.name())
+    return nil, "pending"
+  end
   local lines, from = nil, nil
   if sources.json then
     local ok, data = pcall(vim.json.decode, read_file(sources.json) or "")
@@ -225,6 +283,34 @@ function M.init(target)
     elseif sources.srt then
       notify(vim.fn.fnamemodify(sources.json, ":t") .. " has no usable segments; using the srt", vim.log.levels.WARN)
     end
+  end
+  if from and not opts.plain and hljod_cmd.configured() then
+    pending_inits[sources.proof] = true
+    hljod_cmd.proof(sources.json, function(payload, hljod_lines, reason)
+      pending_inits[sources.proof] = nil
+      local path, outcome
+      if uv.fs_stat(sources.proof) then
+        notify(tail .. " already exists; not overwritten")
+        path, outcome = sources.proof, "exists"
+      elseif not payload then
+        notify(
+          string.format(
+            "HljodInit: %s; %s was not created. :HljodInit! writes it without the pauses, from %s",
+            reason,
+            tail,
+            vim.fn.fnamemodify(sources.json, ":t")
+          ),
+          vim.log.levels.ERROR
+        )
+        path, outcome = nil, "error"
+      else
+        path, outcome = write_new_file(sources.proof, tail, payload, #hljod_lines, sources.json, true)
+      end
+      if opts.on_done then
+        opts.on_done(path, outcome)
+      end
+    end)
+    return nil, "pending"
   end
   if not from and sources.srt then
     lines = parser.srt_to_proof_lines(read_file(sources.srt) or "")
@@ -247,36 +333,7 @@ function M.init(target)
     )
     return nil, (sources.json or sources.srt) and "error" or "no_source"
   end
-  -- "wx" is O_EXCL: still no overwrite if the file appeared meanwhile.
-  local fd = uv.fs_open(sources.proof, "wx", 420)
-  if not fd then
-    notify(tail .. " already exists or cannot be written; not overwritten", vim.log.levels.WARN)
-    return nil, "error"
-  end
-  local payload = table.concat(lines, "\n") .. "\n"
-  local written = uv.fs_write(fd, payload)
-  local closed = uv.fs_close(fd)
-  if type(written) ~= "number" or written < #payload or not closed then
-    -- Leave no partial file behind: it would block a retry.
-    uv.fs_unlink(sources.proof)
-    notify(tail .. " could not be written completely; nothing was created", vim.log.levels.ERROR)
-    return nil, "error"
-  end
-  -- An empty buffer already open on the new file is stale; reload it.
-  local buf = vim.fn.bufnr(sources.proof)
-  if buf > 0 and vim.api.nvim_buf_is_loaded(buf) and not vim.bo[buf].modified then
-    vim.api.nvim_buf_call(buf, function()
-      vim.cmd("silent! edit")
-    end)
-    -- The reload fires no TextChanged: an attached session would keep its
-    -- empty segment table until the first edit or save.
-    local session = player.get_session_for_buffer(buf)
-    if session then
-      player.rebuild_table(session, buf)
-    end
-  end
-  notify(string.format("created %s from %s (%d lines)", tail, vim.fn.fnamemodify(from, ":t"), #lines))
-  return sources.proof, "created"
+  return write_new_file(sources.proof, tail, table.concat(lines, "\n") .. "\n", #lines, from)
 end
 
 local function attach_buffer(bufnr, audio_override, explicit)
@@ -570,11 +627,12 @@ local function create_commands()
     attach_buffer(vim.api.nvim_get_current_buf(), audio, true)
   end, { nargs = "?", desc = "Attach this buffer to its audio file" })
   vim.api.nvim_create_user_command("HljodInit", function(opts)
-    M.init(opts.args)
+    M.init(opts.args, { plain = opts.bang })
   end, {
     nargs = "?",
+    bang = true,
     complete = "file",
-    desc = "Create the proofreading file from WhisperX output (never overwrites)",
+    desc = "Create the proofreading file from WhisperX output (never overwrites); ! without hljod's pauses",
   })
   vim.api.nvim_create_user_command("HljodPlayPause", function()
     M.toggle_pause()
