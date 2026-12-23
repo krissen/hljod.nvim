@@ -83,7 +83,7 @@ function M.request_pause_ref(session, bufnr)
     return
   end
   session.pause_ref = "pending"
-  hljod_cmd.proof(json, nil, function(_, lines)
+  hljod_cmd.proof(json, function(_, lines)
     -- A session that is gone, or one whose buffer moved on, has nothing to redo.
     if session.pause_ref ~= "pending" then
       return

@@ -265,7 +265,8 @@ function M.init(target, opts)
     notify(tail .. " already exists; not overwritten")
     return sources.proof, "exists"
   end
-  if pending_inits[sources.proof] then
+  -- A bang does not wait for the run: the file is opened exclusively, and the late answer leaves it alone.
+  if pending_inits[sources.proof] and not opts.plain then
     notify(tail .. " is already being made by " .. hljod_cmd.name())
     return nil, "pending"
   end
@@ -281,10 +282,13 @@ function M.init(target, opts)
   end
   if from and not opts.plain and hljod_cmd.configured() then
     pending_inits[sources.proof] = true
-    hljod_cmd.proof(sources.json, nil, function(payload, hljod_lines, reason)
+    hljod_cmd.proof(sources.json, function(payload, hljod_lines, reason)
       pending_inits[sources.proof] = nil
       local path, outcome
-      if not payload then
+      if uv.fs_stat(sources.proof) then
+        notify(tail .. " already exists; not overwritten")
+        path, outcome = sources.proof, "exists"
+      elseif not payload then
         notify(
           string.format(
             "HljodInit: %s; %s was not created. :HljodInit! writes it without the pauses, from %s",
@@ -295,9 +299,6 @@ function M.init(target, opts)
           vim.log.levels.ERROR
         )
         path, outcome = nil, "error"
-      elseif uv.fs_stat(sources.proof) then
-        notify(tail .. " already exists; not overwritten")
-        path, outcome = sources.proof, "exists"
       else
         path, outcome = write_new_file(sources.proof, tail, payload, #hljod_lines, sources.json, true)
       end

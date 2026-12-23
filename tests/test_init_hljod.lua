@@ -195,6 +195,60 @@ T["a file that appears while the command runs is not overwritten"] = function()
   MiniTest.expect.equality(vim.fn.readfile(dir .. "/samtal_proof.txt"), { "[00:00.00] SPEAKER_00: mine" })
 end
 
+-- One limit and one message on every Neovim, whatever the command does with its pipes and signals.
+local HANGS = {
+  { name = "a child that holds the pipes", script = "sleep 5; true" },
+  { name = "SIGTERM ignored", script = "trap '' TERM; sleep 5; true" },
+  { name = "SIGTERM answered with exit 0", script = "trap 'exit 0' TERM; while :; do sleep 0.1; done" },
+}
+
+for _, case in ipairs(HANGS) do
+  T["the limit holds for a command with " .. case.name] = function()
+    local dir = helpers.fixture_dir("hc-hang")
+    copy_fixture(dir, { "samtal_raw.json", "samtal.srt" })
+    local pidfile = dir .. "/pid"
+    config.setup({
+      waveform_editor = false,
+      hljod_command = { "sh", "-c", 'echo $$ > "$0"; ' .. case.script, pidfile },
+      hljod_timeout = 0.3,
+    })
+    local started = vim.uv.hrtime()
+    local path, status = init_and_wait(dir .. "/samtal.srt")
+    MiniTest.expect.equality((vim.uv.hrtime() - started) / 1e9 < 1.5, true)
+    MiniTest.expect.equality(path, nil)
+    MiniTest.expect.equality(status, "error")
+    MiniTest.expect.equality(messages():find("gave no answer within 0.3 s", 1, true) ~= nil, true)
+    local pid = tonumber(vim.fn.readfile(pidfile)[1])
+    helpers.wait_until(function()
+      return vim.uv.kill(pid, 0) ~= 0
+    end, "the command to be killed", 1000)
+    MiniTest.expect.equality(#captured, 1)
+  end
+end
+
+for _, case in ipairs({ { name = "output", script = 'cat "$0"' }, { name = "a failure", script = "exit 3" } }) do
+  T["a bang passes a pending run, whose late " .. case.name .. " leaves the file alone"] = function()
+    local dir, canned = setup_clip("hc-bang")
+    config.setup({ waveform_editor = false, hljod_command = { "sh", "-c", "sleep 1; " .. case.script, canned } })
+    local done
+    local _, first = hljod.init(dir .. "/samtal.srt", {
+      on_done = function(_, status)
+        done = status
+      end,
+    })
+    MiniTest.expect.equality(first, "pending")
+    local _, status = hljod.init(dir .. "/samtal.srt", { plain = true })
+    MiniTest.expect.equality(status, "created")
+    local plain = vim.fn.readfile(dir .. "/samtal_proof.txt")
+    helpers.wait_until(function()
+      return done ~= nil
+    end, "the late answer")
+    MiniTest.expect.equality(done, "exists")
+    MiniTest.expect.equality(vim.fn.readfile(dir .. "/samtal_proof.txt"), plain)
+    MiniTest.expect.equality(captured[#captured].msg:find("not overwritten", 1, true) ~= nil, true)
+  end
+end
+
 local FAILS = {
   {
     name = "command not found",

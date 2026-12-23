@@ -72,7 +72,7 @@ require("hljod").setup({
 
 The plugin adds `<clip>_raw.json --write-proof -` to the command. The editor does not wait for it: `:HljodInit` returns at once, and a notice tells when the file is there. A file hljod wrote is the file `--write-proof FILE` writes, byte for byte.
 
-If the command fails (not found, an exit code other than 0, nothing on stdout, output the plugin does not read as a proofreading file, no answer within `hljod_timeout`), no file is created. The message gives the reason, with the last line the command wrote on stderr, and names `:HljodInit!`, which writes the file without pauses, the plugin's own way, from the same JSON. A file that appears while the command runs is never written over.
+If the command fails (not found, killed by a signal, an exit code other than 0, nothing on stdout, output the plugin does not read as a proofreading file, no answer within `hljod_timeout`), no file is created. The message gives the reason, with the last line the command wrote on stderr, and names `:HljodInit!`, which writes the file without pauses, the plugin's own way, from the same JSON. `:HljodInit!` does not wait for a run that is under way, and a file that appears while the command runs is never written over.
 
 Without `hljod_command`, for a clip with only an srt, and for a JSON the plugin cannot read, everything is as without hljod. Existing files are not changed.
 

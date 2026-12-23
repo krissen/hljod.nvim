@@ -38,24 +38,31 @@ local function unreadable(lines)
   return nil
 end
 
---- Run the command on a clip's JSON with `--write-proof -` (and `extra` arguments) and hand the result to
---- `on_done(payload, reason)` on the main loop: the output as it came (a string that ends in a newline) and
---- its lines, or nil and why not. `payload` is the bytes hljod wrote, so a file made of it is the file
---- `--write-proof FILE` would have written.
-function M.proof(json_path, extra, on_done)
+--- Run the command on a clip's JSON with `--write-proof -` and hand the result to
+--- `on_done(payload, lines, reason)` on the main loop, once: the output as it came (a string that ends in a
+--- newline) and its lines, or nil, nil and why not. `payload` is the bytes hljod wrote, so a file made of it is
+--- the file `--write-proof FILE` would have written.
+function M.proof(json_path, on_done)
   local command = vim.deepcopy(config.current.hljod_command)
   local timeout = config.current.hljod_timeout
   vim.list_extend(command, { json_path, "--write-proof", "-" })
-  vim.list_extend(command, extra or {})
+  local timer, answered
   local function finish(payload, lines, reason)
+    if answered then
+      return
+    end
+    answered = true
+    if timer then
+      timer:stop()
+      timer:close()
+    end
     vim.schedule(function()
       on_done(payload, lines, reason)
     end)
   end
-  local ok, err = pcall(vim.system, command, { stdin = "", timeout = math.floor(timeout * 1000) }, function(result)
-    if result.code == 124 and result.signal == 15 then
-      return finish(nil, nil, string.format("%s gave no answer within %s s", command[1], timeout))
-    end
+  -- The limit is our own: the one of vim.system waits for the pipes to close on Neovim 0.12 (a child of the
+  -- command holds them) and only sends SIGTERM.
+  local ok, process = pcall(vim.system, command, { stdin = "" }, function(result)
     -- A killed process has code 0, so the code alone would take its cut-off output.
     if result.signal ~= 0 then
       return finish(nil, nil, string.format("%s was killed by signal %d", command[1], result.signal))
@@ -84,9 +91,16 @@ function M.proof(json_path, extra, on_done)
   end)
   if not ok then
     -- A missing program is thrown by vim.system, not reported in a result.
-    local message = tostring(err):gsub("^.-:%s*", "")
-    finish(nil, nil, string.format("cannot run %s (%s)", command[1], message))
+    local message = tostring(process):gsub("^.-:%s*", "")
+    return finish(nil, nil, string.format("cannot run %s (%s)", command[1], message))
   end
+  timer = (vim.uv or vim.loop).new_timer()
+  timer:start(math.floor(timeout * 1000), 0, function()
+    finish(nil, nil, string.format("%s gave no answer within %s s", command[1], timeout))
+    -- shortcut: only the command itself is killed, not what it started; a process group would, if hung
+    -- children turn up.
+    pcall(process.kill, process, "sigkill")
+  end)
 end
 
 return M
