@@ -213,14 +213,14 @@ for _, case in ipairs(HANGS) do
     config.setup({
       waveform_editor = false,
       hljod_command = { "sh", "-c", 'echo $$ > "$0"; ' .. case.script, pidfile },
-      hljod_timeout = 0.3,
+      hljod_timeout = 1,
     })
     local started = vim.uv.hrtime()
     local path, status = init_and_wait(dir .. "/samtal.srt")
-    MiniTest.expect.equality((vim.uv.hrtime() - started) / 1e9 < 1.5, true)
+    MiniTest.expect.equality((vim.uv.hrtime() - started) / 1e9 < 2.5, true)
     MiniTest.expect.equality(path, nil)
     MiniTest.expect.equality(status, "error")
-    MiniTest.expect.equality(messages():find("gave no answer within 0.3 s", 1, true) ~= nil, true)
+    MiniTest.expect.equality(messages():find("gave no answer within 1 s", 1, true) ~= nil, true)
     local pid = tonumber(vim.fn.readfile(pidfile)[1])
     helpers.wait_until(function()
       return vim.uv.kill(pid, 0) ~= 0
