@@ -540,6 +540,7 @@ function M.setup()
       state.timer:stop()
     end
   end)
+  M.sync() -- turned on again with the buffer already current; at startup nothing is attached yet
 end
 
 --- :HljodWorktime [minutes].

@@ -433,6 +433,15 @@ T["the heartbeat stops with the last detach and when the log is turned off"] = f
   eq(beats(child), 0)
 end
 
+T["turned on again, the log begins in the current buffer"] = function()
+  local child, stem = open({ config = { worktime = false } })
+  child.lua([[require("hljod.config").current.worktime = true; require("hljod.worktime").setup()]])
+  child.type_keys("j")
+  pass(child, 10)
+  child.cmd("doautocmd FocusLost")
+  eq(#logged(stem), 1)
+end
+
 T["worktime = false writes nothing, and the coverage file is left alone"] = function()
   local child, stem = open({ config = { worktime = false } })
   child.type_keys("j")
