@@ -12,9 +12,8 @@
 --     An empty line is the exception that is a stop in Vim, so there the oracle is Vim's key on
 --     the empty line itself.
 --   operator: there is nothing to take, so the operator is cancelled and nothing changes (the
---     reader's timestamps and labels, and every other line, as they were). The empty line is the
---     exception again: it has no prefix to take, and Vim's own key is what runs (`dw` takes the
---     line), so the oracle is Vim.
+--     reader's timestamps and labels, and every other line, as they were). The one exception: `dw`,
+--     `dW` and `d)` take an empty line, whatever the count, and only that line.
 --   text objects (`is`, `as`) likewise: nothing is selected, nothing taken.
 
 local eq = MiniTest.expect.equality
@@ -166,7 +165,7 @@ for _, kind in ipairs(KINDS) do
     eq(failures, {})
   end
 
-  T["operators, " .. kind[1] .. ": nothing to take, nothing changes (Vim's own on an empty line)"] = function()
+  T["operators, " .. kind[1] .. ": nothing to take, nothing changes (an empty line can be deleted)"] = function()
     local failures = {}
     local lines = buffer_of(kind[2])
     local operators = { "d", "y", "c", ">", "dv", "dV", "d<C-v>" }
@@ -175,19 +174,19 @@ for _, kind in ipairs(KINDS) do
         for _, operator in ipairs(operators) do
           for _, col in ipairs(columns(kind[2])) do
             local keys = operator .. count .. key .. "<Esc>"
-            open(lines, kind[2] ~= "" or true)
+            open(lines, true)
             local got = press(3, col, keys)
-            if kind[2] == "" then
-              -- Vim's own key: the oracle is Vim on the same buffer
-              open(lines, false)
-              local native = press(3, col, keys)
-              if not vim.deep_equal(got.lines, native.lines) or got.register ~= native.register then
-                failures[#failures + 1] =
-                  string.format("%s: %s want %s", keys, vim.inspect(got.lines), vim.inspect(native.lines))
+            local want, register = lines, ""
+            if kind[2] == "" and (key == "w" or key == "W" or key == ")") then
+              if operator == "d" then
+                want, register = { lines[1], lines[2], lines[4], lines[5] }, "\n"
+              elseif operator == "c" or operator == "y" then
+                register = "\n"
               end
-            elseif not vim.deep_equal(got.lines, lines) or got.register ~= "" then
+            end
+            if not vim.deep_equal(got.lines, want) or got.register ~= register then
               failures[#failures + 1] =
-                string.format("%s from col %d: %s register %q", keys, col, vim.inspect(got.lines[2]), got.register)
+                string.format("%s from col %d: %s register %q", keys, col, vim.inspect(got.lines), got.register)
             end
           end
         end

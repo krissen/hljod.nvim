@@ -333,6 +333,17 @@ local function operator_plan(view, spec, mode, origin, first, row, col, left, mo
   return { kind = "go", row = row, col = col, inclusive = inclusive }
 end
 
+--- An operator on an empty line, which has no prefix to lose but neighbours that do: `w`, `W` and
+--- `)` take the empty line, whatever the count, and nothing else is taken. A forced motion would
+--- reach into the line below, so it takes nothing either.
+local function empty_line_plan(view, row, key)
+  if (key ~= "w" and key ~= "W" and key ~= ")") or #vim.api.nvim_get_mode().mode > 2 then
+    return { kind = "cancel" }
+  end
+  -- the start of the line below: Vim makes such an exclusive motion linewise
+  return { kind = "go", row = math.min(row + 1, #view.lines), col = 0, inclusive = false }
+end
+
 --- The plan of a word key: `w b e ge W B E gE`.
 local function plan_word(key)
   local count, mode = vim.v.count1, vim.api.nvim_get_mode().mode
@@ -340,10 +351,13 @@ local function plan_word(key)
   local view = view_of(vim.api.nvim_get_current_buf())
   local origin = vim.api.nvim_win_get_cursor(0)
   local row, col = origin[1], origin[2]
-  if is_native(view, row, col) or (operator and view.lines[row] == "") then
+  if is_native(view, row, col) then
     return { kind = "native", key = key, count = count, stamped = view.reader.stamped }
   end
   local first, stop = view.reader.span(row)
+  if operator and view.lines[row] == "" then
+    return empty_line_plan(view, row, key)
+  end
   if operator and stop <= first then
     -- a line with no text (a label alone, a timestamp alone, blanks): nothing to take, and the
     -- range would go through the prefix to the text of a later line
@@ -387,10 +401,13 @@ local function plan_sentence(key)
   local view = view_of(vim.api.nvim_get_current_buf())
   local origin = vim.api.nvim_win_get_cursor(0)
   local row, col = origin[1], origin[2]
-  if is_native(view, row, col) or (operator and view.lines[row] == "") then
+  if is_native(view, row, col) then
     return { kind = "native", key = key, count = count, stamped = view.reader.stamped }
   end
   local first, stop = view.reader.span(row)
+  if operator and view.lines[row] == "" then
+    return empty_line_plan(view, row, key)
+  end
   if operator and stop <= first then
     return { kind = "cancel" } -- see plan_word
   end
