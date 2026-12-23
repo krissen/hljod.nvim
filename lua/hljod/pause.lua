@@ -144,7 +144,8 @@ function M.plan(lines, lnum, col0, count, ctx)
     -- The words are laid out from the text up to the end of the word before: any pause that is
     -- there is no word.
     local gap, why = proof_rules.gap_before(lines, lnum, bare, ctx)
-    if gap and gap + 1e-6 >= GAP_THRESHOLD then
+    -- The gap itself, as hljod compares it: the tolerance is only for counting half seconds.
+    if gap and gap >= GAP_THRESHOLD then
       local keep = stops
       if stops:find("%.%.") then
         keep = (bare:sub(-1):match("[?!]") or lower_case(next_char)) and "" or "."

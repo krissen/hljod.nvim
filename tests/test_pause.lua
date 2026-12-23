@@ -294,6 +294,16 @@ T["the gap between different speakers' words is none"] = function()
   eq(plan.warn, true)
 end
 
+T["15 s is compared as hljod compares it, without a tolerance"] = function()
+  local machine = segment("dag men")
+  machine.words[1].start, machine.words[1]["end"] = 30.0, 30.3
+  machine.words[2].start, machine.words[2]["end"] = 45.3, 45.6
+  machine.start, machine["end"] = 30.0, 45.6
+  local line = "[00:30.00] SPEAKER_00: dag men"
+  local plan = pause.plan({ line }, 1, #line - 1, nil, ctx_of(machine))
+  eq(plan.text, string.rep(".", 31))
+end
+
 -- In a buffer: one undo step, the cursor, and `.`.
 
 local function scratch(lines)
