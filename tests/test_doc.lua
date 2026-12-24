@@ -63,7 +63,14 @@ end
 
 --- Whether a tag is of a kind that must name something in the code.
 local function names_code(tag)
-  for _, pattern in ipairs({ "^:Hljod", "^<Plug>%(hljod%-", "^hljod%-config%-", "^hljod%-action%-", "^hljod%..*%(%)$", "^hl%-Hljod" }) do
+  for _, pattern in ipairs({
+    "^:Hljod",
+    "^<Plug>%(hljod%-",
+    "^hljod%-config%-",
+    "^hljod%-action%-",
+    "^hljod%..*%(%)$",
+    "^hl%-Hljod",
+  }) do
     if tag:match(pattern) then
       return true
     end
