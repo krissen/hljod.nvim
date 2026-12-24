@@ -6,7 +6,7 @@
 local M = {}
 
 local function suffix()
-  local bytes = vim.uv.random(4)
+  local bytes = assert(vim.uv.random(4))
   local hex = bytes:gsub(".", function(char)
     return string.format("%02x", char:byte())
   end)
