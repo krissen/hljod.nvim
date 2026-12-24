@@ -241,12 +241,15 @@ local memory, remembered = {}, 0
 ---@field text string
 ---@field text_col0 integer 0-based byte column of the text
 
---- A timestamped line; lnum and parts are set by parse_lines.
----@class hljod.Segment
+--- What parse_line reads out of a timestamped line.
+---@class hljod.Line
 ---@field start number
 ---@field speaker string
 ---@field text string
 ---@field text_col0 integer
+
+--- A line as parse_lines gives it, with what continues it.
+---@class hljod.Segment : hljod.Line
 ---@field lnum integer
 ---@field parts hljod.Part[]
 
@@ -260,7 +263,7 @@ local memory, remembered = {}, 0
 --- a label with no text when LABEL is a SPEAKER_00-style label or in `known` (hljod reads it so
 --- since krissen/hljod#26: the words of that segment go to the speaker of the next line), and
 --- otherwise text that happens to end in a colon.
----@return hljod.Segment?
+---@return hljod.Line?
 function M.parse_line(line, known)
   if type(line) ~= "string" then
     return nil
@@ -377,7 +380,7 @@ function M.parse_lines(lines, labels)
   local segments = {}
   local current = nil
   for i, line in ipairs(lines) do
-    local segment = M.parse_line(line, known)
+    local segment = M.parse_line(line, known) --[[@as hljod.Segment?]]
     if segment then
       segment.lnum = i
       segment.parts = {
