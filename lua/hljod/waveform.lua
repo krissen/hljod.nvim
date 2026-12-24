@@ -76,8 +76,8 @@ function M.compute_peaks(audio_path, on_done)
     return nil
   end
   local bucketizer = M.new_bucketizer(SAMPLE_RATE, config.current.waveform_bucket_seconds)
-  local stdout = vim.uv.new_pipe(false)
-  local stderr = vim.uv.new_pipe(false)
+  local stdout = assert(vim.uv.new_pipe(false))
+  local stderr = assert(vim.uv.new_pipe(false))
   local stderr_tail = {}
   local handle = nil
   local exit_code = nil
@@ -473,6 +473,8 @@ function M.open(session)
   end
   if session.wave_win and vim.api.nvim_win_is_valid(session.wave_win) then
     if vim.api.nvim_win_get_height(session.wave_win) ~= height then
+      -- deprecated from Neovim 0.13, whose replacement the supported versions lack
+      ---@diagnostic disable-next-line: deprecated
       vim.api.nvim_win_set_height(session.wave_win, height)
     end
     return M.update(session)
