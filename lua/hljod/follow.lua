@@ -76,6 +76,7 @@ function M.apply_loop_range(session)
     return
   end
   local first = parser.line_for_time(session.time_table, session.loop_a) or session.time_table[1]
+  ---@type { lnum: integer }?
   local last = parser.line_for_time(session.time_table, session.loop_b - 1e-6) or first
   if last then
     for _, segment in ipairs(session.segments) do
