@@ -61,6 +61,7 @@ end
 --- or after srt_last_seconds), so an annotation and the coverage of a line
 --- never disagree. Returns { segments (document order), spans (sorted;
 --- index, start, end_, lnum), by_index }.
+---@param session hljod.Session
 local function layout_of(bufnr, session)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local segments = parser.parse_lines(lines, session.clip_labels)
@@ -109,6 +110,7 @@ end
 --- selected lines (first..last), else the loop span while a loop is on,
 --- else the segment under the cursor. Returns start, end_, kind (the
 --- source of the span), or nil and a reason.
+---@param session hljod.Session
 local function loop_active(session)
   return session.loop_on and session.loop_a and session.loop_b and session.loop_b > session.loop_a
 end
@@ -476,6 +478,7 @@ local SIGN = { bookmarking = "b", tagging = "t", commenting = "c" }
 -- an event: the segment starts and the duration.
 local signature = {}
 
+---@param session hljod.Session
 local function mapping_signature(session)
   local starts = {}
   for i, segment in ipairs(session.segments or {}) do

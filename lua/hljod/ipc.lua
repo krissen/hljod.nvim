@@ -1,11 +1,27 @@
 -- Persistent mpv JSON IPC over a vim.uv pipe.
 -- One connection per session: observe_property registrations survive
 -- across commands only while the connection stays open.
+---@class hljod.Ipc
+---@field pipe? uv.uv_pipe_t
+---@field connected boolean
+---@field connecting boolean
+---@field closed boolean
+---@field buffer string
+---@field pending table<integer, function>
+---@field observers table
+---@field queue { command: any[], cb?: function }[]
+---@field next_id integer
+---@field timer? uv.uv_timer_t
+---@field on_close? function
+---@field on_event? function
+---@field connect_attempt integer
+---@field socket_path? string
 local Ipc = {}
 Ipc.__index = Ipc
 
 local DEFAULT_DELAYS = { 0, 50, 100, 200, 400, 800, 800, 800, 1000, 1000, 1500, 1500 }
 
+---@return hljod.Ipc
 function Ipc.new()
   return setmetatable({
     pipe = nil,

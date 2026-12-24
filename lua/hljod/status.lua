@@ -11,6 +11,7 @@ local function mmss(seconds)
 end
 M.mmss = mmss
 
+---@param session hljod.Session
 function M.format(session)
   local prefix = config.current.keys_prefix
   local mode
@@ -51,6 +52,7 @@ function M.format(session)
 end
 
 --- Apply the winbar for a buffer in a window that is showing it.
+---@param session hljod.Session
 function M.apply_win(session, win)
   if not session or not session.bufnr or not vim.api.nvim_buf_is_valid(session.bufnr) then
     return
@@ -65,6 +67,7 @@ function M.apply_win(session, win)
 end
 
 --- Update the winbar of every window actively showing a session buffer.
+---@param session hljod.Session
 function M.update(session)
   if not session or not session.bufnr or not vim.api.nvim_buf_is_valid(session.bufnr) then
     return
@@ -79,6 +82,7 @@ function M.update(session)
 end
 
 --- Clear the winbar for all windows where this buffer's status was set.
+---@param session hljod.Session
 function M.clear(session)
   if not session or not session.bufnr then
     return

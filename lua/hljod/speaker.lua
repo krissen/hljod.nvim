@@ -929,6 +929,7 @@ end
 
 --- The label of the written line, written with the width the clip's labels have, in the undo
 --- step of the line itself. Only the label is touched, and the cursor stays on its character.
+---@param session hljod.Session
 local function normalise_written(bufnr, lnum, session)
   local entry = written[bufnr]
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)

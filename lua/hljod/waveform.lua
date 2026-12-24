@@ -295,6 +295,7 @@ end
 
 -- Window management (one band window per session).
 
+---@param session hljod.Session
 local function effective_view(session)
   local cfg = config.current
   local width = 80
@@ -319,6 +320,7 @@ local function effective_view(session)
   return view_start, view_seconds, width
 end
 
+---@param session hljod.Session
 local function band_lines(session)
   local cfg = config.current
   local view_start, view_seconds, width = effective_view(session)
@@ -349,6 +351,7 @@ local function band_lines(session)
   return lines, view_start, view_seconds, width
 end
 
+---@param session hljod.Session
 function M.update(session)
   if not session.wave_win or not vim.api.nvim_win_is_valid(session.wave_win) then
     return false
@@ -444,6 +447,7 @@ function M.namespace()
   return namespace_id
 end
 
+---@param session hljod.Session
 function M.close(session)
   if session.wave_win and vim.api.nvim_win_is_valid(session.wave_win) then
     local wave_win = session.wave_win
@@ -461,6 +465,7 @@ end
 
 --- Open (or reuse) the band window for a session and draw it.
 --- The proof window keeps focus.
+---@param session hljod.Session
 function M.open(session)
   local height = config.waveform_height()
   if height <= 0 then
@@ -500,6 +505,7 @@ end
 --- registered session for its audio, whatever buffer is attached
 --- now. A rejected or failed computation clears peaks_started so a
 --- later ensure_peaks can recompute.
+---@param session hljod.Session
 function M.ensure_peaks(session)
   if session.peaks_started then
     return

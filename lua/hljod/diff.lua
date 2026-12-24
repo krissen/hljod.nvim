@@ -8,6 +8,7 @@ local paths = require("hljod.paths")
 
 local M = {}
 
+---@param session hljod.Session
 local function warn_once(session, message)
   if not session.diff_warned then
     session.diff_warned = true
@@ -72,6 +73,7 @@ local fetches = 0
 --- Fetch hljod's lines with pauses for the compare reference, once per session and only for a file that has
 --- pauses in it (a file without them is compared as it always was and the command is not run). The overlay
 --- is redone when they arrive. A command that fails leaves the overlay as it is, without a message.
+---@param session hljod.Session
 function M.request_pause_ref(session, bufnr)
   if session.pause_ref ~= nil or not hljod_cmd.configured() or not has_pauses(session.lines) then
     return
@@ -129,6 +131,7 @@ local function choose_base(srt_base, pause_ref, file_lines)
   return kept * 6 > all and pause_ref or srt_base
 end
 
+---@param session hljod.Session
 function M.ref_lines(session, bufnr)
   bufnr = bufnr or session.bufnr
   local owns = session.bufnr == bufnr
@@ -208,6 +211,7 @@ end
 
 --- Turn the overlay on (compare toggled on, or refreshed after an edit)
 --- or off (compare toggled off, or the buffer detached) for a buffer.
+---@param session hljod.Session
 function M.set_overlay(session, bufnr, enabled)
   if not enabled then
     -- Disabling is a cleanup path: never warn when mini.diff is absent.
