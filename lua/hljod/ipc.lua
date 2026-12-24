@@ -112,7 +112,7 @@ function Ipc:_process_line(line)
       observer(message.data, message.name)
     end)
   elseif message.event and message.event ~= "property-change" and self.on_event then
-    local on_event = self.on_event
+    local on_event = self.on_event ---@cast on_event -nil
     vim.schedule(function()
       on_event(message.event, message)
     end)
@@ -204,7 +204,7 @@ function Ipc:_try_connect(path, callbacks, delays)
     return
   end
   self.connect_attempt = self.connect_attempt + 1
-  local pipe = vim.uv.new_pipe(false)
+  local pipe = assert(vim.uv.new_pipe(false))
   pipe:connect(path, function(err)
     if self.closed then
       pcall(function()
@@ -225,7 +225,7 @@ function Ipc:_try_connect(path, callbacks, delays)
         self:_handle_close()
         return
       end
-      local timer = vim.uv.new_timer()
+      local timer = assert(vim.uv.new_timer())
       self.timer = timer
       timer:start(delays[attempt], 0, function()
         timer:close()
@@ -280,9 +280,9 @@ function Ipc.probe(path, cb)
     end)
     return
   end
-  local pipe = vim.uv.new_pipe(false)
+  local pipe = assert(vim.uv.new_pipe(false))
   local done = false
-  local timer = vim.uv.new_timer()
+  local timer = assert(vim.uv.new_timer())
   local function finish(result)
     if done then
       return
