@@ -1039,8 +1039,8 @@ tag maps to one code in a QDA tool. >json
 (Shown on several lines here.) `t=start,end` is a span, `t=start` a bookmark.
 The file is rewritten whole at each change, sorted by start. Lines the plugin
 cannot use are kept after the others, and fields it does not know are kept.
-`creator` is written only when you set it, so the plugin stores no personal
-data by default.
+`creator` is written only when you set it, so no name is stored by
+default.
 
 ==============================================================================
 8. HEALTH AND LIMITATIONS                                       *hljod-health*
