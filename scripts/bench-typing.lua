@@ -11,7 +11,8 @@
 -- often it is called, the lines read from the buffer and the lines parsed (not those parse_line had
 -- kept), which the load of the machine cannot change. Times of a function include what it calls.
 -- With "memory" only the Lua heap that parse_line keeps is measured: distinct lines of 60, 500 and
--- 10000 bytes are read until all are dropped, and the peak and the number of lines are printed.
+-- 10000 bytes are read until all are dropped, and the peak and the number of lines are printed, also for
+-- "[ts] text:" lines, whose text is kept twice.
 local count, keys = tonumber(arg[1]) or 4000, tonumber(arg[2]) or 60
 
 local flags = {}
@@ -21,7 +22,8 @@ end
 
 if flags.memory then
   package.path = "lua/?.lua;" .. package.path
-  for _, length in ipairs({ 60, 500, 10000 }) do
+  for _, case in ipairs({ { 60, "" }, { 500, "" }, { 10000, "" }, { 60, ":" }, { 500, ":" }, { 10000, ":" } }) do
+    local length, tail = case[1], case[2]
     package.loaded["hljod.parser"] = nil
     local parser = require("hljod.parser")
     collectgarbage()
@@ -31,8 +33,8 @@ if flags.memory then
     while true do
       for _ = 1, step do
         read = read + 1
-        local head = string.format("[00:00.00] SPEAKER_00: %d ", read)
-        parser.parse_line(head .. string.rep("a", length - #head))
+        local head = string.format("[00:00.00] %s%d ", tail == "" and "SPEAKER_00: " or "", read)
+        parser.parse_line(head .. string.rep("a", length - #head - #tail) .. tail)
       end
       collectgarbage()
       collectgarbage()
@@ -42,7 +44,15 @@ if flags.memory then
       end
       peak = used
     end
-    print(string.format("lines of %5d bytes: at most %.0f MB, dropped after about %d lines", length, peak, read - step))
+    print(
+      string.format(
+        "lines of %5d bytes%s: at most %.0f MB, dropped after about %d lines",
+        length,
+        tail,
+        peak,
+        read - step
+      )
+    )
   end
   return
 end
