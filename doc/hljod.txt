@@ -58,9 +58,10 @@ A JSON with no usable segments gives a warning, and the srt is used. A segment
 without a speaker gets the speaker of its words when they all agree, and
 otherwise no label.
 
-When you open a clip that has WhisperX output but no proofreading file, a
-message names |:HljodInit|. It comes once per buffer, and every time with
-|:HljodAttach|. An srt buffer only gets the message; it is not attached.
+When a clip has WhisperX output but no proofreading file, a message names
+|:HljodInit|. You get it when you open the missing `<clip>_proof.txt` (once
+per buffer), and each time you run |:HljodAttach| there or in the clip's srt.
+Opening the srt alone gives no message.
 
                                                            *hljod-init-pauses*
 With pauses from hljod ~
@@ -102,7 +103,7 @@ Both this and `<localleader>b` on a selection start mpv if it is not running,
 and leave Visual mode.
 
 |:HljodStop| stops mpv. The buffer stays attached and the keys stay.
-|:HljodDetach| lets the buffer go, also when you enter it again;
+|:HljodDetach| lets the buffer go, and entering it again does not attach it.
 |:HljodAttach| or |:HljodStart| takes it back.
 
 ------------------------------------------------------------------------------
@@ -178,9 +179,9 @@ start of that line.
 
 The label comes as a snippet with the number selected: type a digit to change
 the speaker, then `<Tab>` to the text. A number is written the way the clip's
-labels are: `1` becomes `SPEAKER_01`. A label you never fill in would be text
-of the speaker above, so the plugin leaves no empty one. What you typed is
-never shortened, and a label that the clip already has is kept as typed.
+labels are: `1` becomes `SPEAKER_01`. A label without a speaker would be text
+of the speaker above, so the plugin never writes an empty one. What you typed
+is never shortened, and a label that the clip already has is kept as typed.
 
 Only the text a key moves changes speaker. A plain line below the new line
 would follow the new speaker, so the first such line gets its old speaker
@@ -206,20 +207,28 @@ Change a speaker                                                *hljod-switch*
 `<localleader>p` gives the cursor line the next speaker the clip knows. With
 two speakers it is the other one. With more, each press takes the next:
 `SPEAKER_nn` by number, then names in alphabetic order. With one known speaker
-it takes the next free `SPEAKER_nn`. `UNKNOWN` is never taken. Only the label
-changes, and a line without one gets it in front of its text. A line that is
-only a label counts as using that name.
+it takes the next free `SPEAKER_nn`. `UNKNOWN` is never taken. On that line
+only the label changes; a line without one gets it in front of its text. A
+line that is only a label counts as using that name.
 
 Other lines keep their speaker. Presses in a row count as one change, also
-across a save, an undo and a redo, so this means the speaker they had before
-the first press. A plain line below that followed the changed line gets its
-old speaker written out, if a label or the JSON says who that was. If it was
-only carried over from the line before, nothing is written and a message names
-the line. A plain line below the last `UNKNOWN` turn follows the new speaker,
-and a message names it. An `UNKNOWN:` line does not follow: the switch is
-refused until you give it a speaker. A switch that would leave a name without
-a timestamped line, so that its other lines became text, is refused too: add
-the name to `speakers` in `corrections.json`.
+across a save, an undo and a redo: the other lines keep the speaker they had
+before the first press.
+
+A plain line below may have followed the changed line:
+
+- if a label or the JSON says who its speaker was, that label is written on
+  it;
+- if the speaker was only carried over from the line before, nothing is
+  written, and a message names the line;
+- if it follows the last `UNKNOWN` turn, it gets the new speaker, and a
+  message names it.
+
+The switch is refused, and nothing changes, when another line needs a name
+that only the changed line makes known: a speaker with no other timestamped
+line, and not in the clip's files. Give the speaker a timestamped line, or add
+the name to `speakers` in `corrections.json`. It is also refused for an
+`UNKNOWN:` line below that would be lost; give that line a speaker first.
 
 A blank line, an empty label, a line before the first timestamp and a line
 with a timestamp that cannot be read are not changed. With the cursor on such
@@ -238,8 +247,8 @@ A speaker change you make with these keys is one undo step, and no count is
 taken. The keys that write a new line (reply, interject, split) do not work in
 a macro, where they stop with an error; if keys had been typed ahead, they
 went into the cursor line and `u` removes them. Changing a speaker works in a
-macro, and `.` does not repeat it. Nothing happens in a buffer that is not
-modifiable.
+macro, and `.` does not repeat it. In a buffer that is not modifiable they
+change nothing and say so.
 
 If you save while still writing the label, the number is completed first. An
 autosave that fires during Insert mode writes it as typed; it is completed
@@ -318,8 +327,8 @@ Compare with the machine text                                  *hljod-compare*
 
 `<localleader>v` shows the difference from the machine text word by word, with
 mini.diff. It is off at first and does not depend on loop mode. Without
-mini.diff the key gives one message per session. Set mini.diff up with the
-source that does nothing, since hljod sets the text itself: >lua
+mini.diff the key gives one message for each recording. Set mini.diff up with
+the source that does nothing, since hljod sets the text itself: >lua
 
     local diff = require("mini.diff")
     diff.setup({ source = diff.gen_source.none() })
@@ -330,8 +339,6 @@ hljod's lines instead of the srt, as long as more than a sixth of hljod's
 pauses are left. A file without pauses is compared with the srt. Pauses you
 typed yourself count too, if enough of them match hljod's. If the command is
 gone or fails, pauses show as changes.
-
-With |hljod-config-window| mpv shows the machine text as a second subtitle.
 
 ------------------------------------------------------------------------------
 Annotate                                                      *hljod-annotate*
@@ -464,17 +471,21 @@ segment that has no text in the machine text (they are missed replies; text on
 the timestamped line is not accepted). The transcription marks are not changed
 words, see |hljod-mark-list|.
 
-The check uses `<clip>_raw.json` or `<clip>.json`. Without one, only damaged
-labels and a timestamp, label or `**` inside a line are found.
-`corrections.json` is read when exactly one of `<clip>_corrections.json` and
-`corrections.json` is next to the clip; a file that cannot be read gives a
-message and a warning. An edit that hljod cannot pin down, because the same
-words recur in one speaker's part of a segment, is not checked. A save does
-about a second of checking at most: a very large run of joined lines, and rows
-after it that need more, are not judged. The same file always gives the same
-warnings. After a line that cannot be read, its row and the row above a
-timestamp that matched nothing are not judged, and in a file that starts with
-one only the unreadable lines are. `parts`, notes and names are checked when
+The check uses `<clip>_raw.json` or `<clip>.json`. Without one, only what
+needs no machine text is found: a damaged label; a timestamp, a label or `**`
+inside a line; a timestamp that cannot be read; a line before the first
+timestamp; an empty label; and in `corrections.json` `global` rules, `insert`
+rules with times and a `parts` rule that is not valid. `corrections.json` is
+read when exactly one of `<clip>_corrections.json` and `corrections.json` is
+next to the clip; a file that cannot be read gives a message and a warning. An
+edit that hljod cannot pin down, because the same words recur in one speaker's
+part of a segment, is not checked. A save does about a second of checking at
+most. The smallest segments are judged first, so what is left out is the
+largest, such as a very long run of joined lines; each gets an info line. The
+same file always gives the same warnings. After a line that cannot be read,
+its segment is not judged, nor is the segment above a timestamp that matches
+nothing. In a file that starts with such a line no segment is judged. Whether
+a `parts` rule still fits, and the notes and names, are checked only when
 nothing else is found.
 
                                                              *hljod-mark-list*
@@ -729,7 +740,8 @@ hljod_timeout = 60                                *hljod-config-hljod_timeout*
 PLAYBACK
 
 window = false                                           *hljod-config-window*
-    mpv's own window, with waveform and subtitles.
+    mpv's own window, with waveform and subtitles. With `subs_original` the
+    machine text is a second subtitle there.
 subs_original = true                              *hljod-config-subs_original*
     Show the machine text (the srt) as mpv's second subtitle.
 mpv_args_extra = {}                              *hljod-config-mpv_args_extra*
@@ -751,7 +763,8 @@ resume_rewind_seconds = 5                 *hljod-config-resume_rewind_seconds*
 follow_cursor = false                             *hljod-config-follow_cursor*
     Move the cursor with the recording. Insert or Replace mode turns it off;
     the cursor waits in Visual, operator-pending and command-line mode. It
-    goes to the line you hear when you leave that mode.
+    goes to the line you hear when you leave that mode. It stays still while a
+    loop is on.
 srt_last_seconds = 10                          *hljod-config-srt_last_seconds*
     Assumed length of the last segment until the length of the audio is known.
 
@@ -832,9 +845,16 @@ save_warnings = "diagnostics"                     *hljod-config-save_warnings*
     at most) or "both".
 marks_display = true                              *hljod-config-marks_display*
     Show the transcription marks.
-marks = { u = ↑, n = ↓ }                                  *hljod-config-marks*
+marks = {...}                                             *hljod-config-marks*
     Surrounds with nvim-surround: one character per key, each
     `{ before, after, desc }` or false. Parts you leave out keep their value.
+    The default: >lua
+
+    marks = {
+      u = { before = "↑", after = "↑", desc = "raised voice" },
+      n = { before = "↓", after = "↓", desc = "lowered voice" },
+    }
+<
 annotation_creator = ""                      *hljod-config-annotation_creator*
     Name written on new annotations; empty writes none.
 annotation_codes = nil                         *hljod-config-annotation_codes*
@@ -852,8 +872,9 @@ started, so several short pauses add up. It does not go past the start of the
 file, of the loop, or of the lines you played from Visual mode. There is no
 rewind when you moved while paused (seek, play from line, loop on or shifted,
 a seek in mpv), at the end of the file or at the first start. Turning the loop
-off moves nothing. A `set_pause(session, false)` from a mapping of your own
-does not rewind.
+off moves nothing. To resume without it from a mapping of your own, call
+`require("hljod.player").set_pause(session, false)` with the session from
+|hljod.get_session()|.
 
 ==============================================================================
 6. LUA FUNCTIONS AND HIGHLIGHTS                                    *hljod-api*
@@ -1018,7 +1039,8 @@ tag maps to one code in a QDA tool. >json
 (Shown on several lines here.) `t=start,end` is a span, `t=start` a bookmark.
 The file is rewritten whole at each change, sorted by start. Lines the plugin
 cannot use are kept after the others, and fields it does not know are kept.
-`creator` is written only when you set it.
+`creator` is written only when you set it, so the plugin stores no personal
+data by default.
 
 ==============================================================================
 8. HEALTH AND LIMITATIONS                                       *hljod-health*

@@ -132,4 +132,19 @@ T["config.unset has every setting of the defaults table that is nil"] = function
   eq(missing(known, written), {})
 end
 
+T["the defaults in the help are the defaults"] = function()
+  local text = table.concat(vim.fn.readfile("doc/hljod.txt"), "\n")
+  local defaults = require("hljod.config").defaults
+  local seen = 0
+  for name, value in text:gmatch("\n([%w_]+) = ([^\n]-) +%*hljod%-config%-") do
+    -- A table too long for the line stands in a code block under it.
+    if value == "{...}" then
+      value = text:match("\n    " .. name .. " = (%b{})")
+    end
+    eq({ name, assert(loadstring("return " .. value))() }, { name, defaults[name] })
+    seen = seen + 1
+  end
+  eq(seen, vim.tbl_count(defaults) + #require("hljod.config").unset)
+end
+
 return T
