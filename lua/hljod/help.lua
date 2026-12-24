@@ -263,6 +263,8 @@ local function layout(win, buf)
     row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
   })
+  -- The footer says which lines are shown, which Neovim knows only once the window is drawn.
+  vim.cmd("redraw")
   refresh_footer(win)
 end
 
