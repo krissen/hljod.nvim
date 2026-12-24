@@ -53,7 +53,7 @@ Optional but recommended for comparing with the machine text: set up mini.diff w
 
 You have a recording and its WhisperX output in the same folder, say `interview.mp3` and `interview.srt` (or `interview.json`). The keys below start with `<localleader>`, which is a backslash unless you have set `maplocalleader`.
 
-1. Open the srt and run `:HljodInit`. It writes `interview_proof.txt`, one line per segment.
+1. Open the srt (or the JSON) and run `:HljodInit`. It writes `interview_proof.txt`, one line per segment.
 2. Open `interview_proof.txt`. The plugin attaches to the recording.
 3. Press `<localleader><Space>` to listen, and again to pause. `<localleader><CR>` plays from the cursor line.
 4. When something sounds wrong, press `<localleader>b` to loop the passage, correct the text, and press it again to go on.
