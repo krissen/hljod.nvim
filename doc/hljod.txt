@@ -78,11 +78,12 @@ A JSON file can lack segments that can be used. You then get a warning, and
 the srt is used.
 
 Sometimes the machine did not say who speaks in a segment, but did so for each
-word. If all the words have the same speaker, the line gets that label.
-Otherwise the line has no label.
+word. If the words that have a speaker all have the same one, the line gets
+that label. Otherwise the line has no label.
 
 The plugin reminds you when the proofreading file is missing. The message
-names |:HljodInit|. You get it in these cases:
+names |:HljodInit|. This needs the text from WhisperX, the srt or the JSON.
+You get the message in these cases:
 
 - You open the srt, and the recording lies in the same folder. You get the
   message once.
@@ -106,8 +107,8 @@ With this setting, |:HljodInit| asks hljod for the lines. This needs the JSON
 file. It can take a while. You can go on working, and a message tells you when
 the file is there.
 
-If hljod fails, no file is made. The message says what went wrong and repeats
-the last error line from hljod. It counts as a failure when:
+If hljod fails, no file is made. The message says what went wrong, and repeats
+the last error line from hljod if there is one. It counts as a failure when:
 
 - the program is not found or is stopped;
 - it ends with an error;
@@ -141,7 +142,8 @@ The sound is played by the program mpv, which the plugin starts for you.
 The line you hear is highlighted.
 
 When you pause and then play again with `<localleader><Space>`, the sound
-starts a few seconds earlier. That way you do not lose the thread. See
+starts a few seconds earlier, unless you have jumped somewhere else in
+between. That way you do not lose the thread. See
 |hljod-config-resume_rewind_seconds|.
 
 You can also play just a few lines. Select them in Visual mode and press
@@ -153,8 +155,8 @@ To finish:
 
 - `:HljodStop` (|:HljodStop|) stops mpv. The file stays attached, and the keys
   still work.
-- `:HljodDetach` (|:HljodDetach|) detaches the file. Opening it again does not
-  attach it.
+- `:HljodDetach` (|:HljodDetach|) detaches the file. Coming back to it does
+  not attach it, as long as you have not closed it.
 - `:HljodAttach` or `:HljodStart` attaches it again.
 
 ------------------------------------------------------------------------------
@@ -267,12 +269,12 @@ that the clip already has is kept as you typed it.
 The label is written complete, so you can leave the number as it is. A reply
 left without text is an empty label, which the save check reports.
 
-The two keys change the speaker only of the text they move. A line without a
-label belongs to the speaker above it. So a line below your new reply would
-suddenly belong to the new speaker. To prevent that:
+Only text that a key moves gets a new speaker. A line without a label belongs
+to the speaker above it. So a line below your new reply would suddenly belong
+to the new speaker. To prevent that:
 
-- If the file or the JSON says who spoke that line, the plugin writes that
-  label on it.
+- If a label in your file or the JSON says who spoke that line, the plugin
+  writes that label on it.
 - If the speaker was only carried over from the line above, the plugin does
   not guess. It leaves the line as it is, and a message says that it now
   belongs to the new speaker.
@@ -294,7 +296,7 @@ This key and `<localleader>i` do nothing, and tell you why, in these cases:
 
 - the cursor is in the time or the label;
 - the cursor is on the first word of the text;
-- no word follows.
+- there is no word at or after the cursor.
 
 ------------------------------------------------------------------------------
 Change a speaker                                                *hljod-switch*
@@ -305,7 +307,8 @@ and press `<localleader>p`. The line gets the next speaker of the clip:
 - With two speakers, it gets the other one.
 - With more, each press takes the next one: first those called `SPEAKER_nn`,
   in number order, then names in alphabetical order.
-- With only one known speaker, it gets the next free number.
+- If the only known speaker is the one the line already has, it gets the next
+  free number.
 - `UNKNOWN` is never chosen.
 
 On this line only the label changes. A line that had no label gets one in
@@ -319,12 +322,12 @@ Other lines keep their speaker. This needs some care, because a line without a
 label belongs to the speaker above it. Such a line below the one you changed
 would follow along. The plugin handles it like this:
 
-- If the file or the JSON says who spoke that line, the plugin writes that
-  label on it. What counts is who had it before your first press.
+- If a label in your file or the JSON says who spoke that line, the plugin
+  writes that label on it. What counts is who had it before your first press.
 - If the speaker was only carried over from the line above, the plugin writes
   nothing. A message tells you which line it is.
-- If the line belongs to the last stretch that the machine marked `UNKNOWN`,
-  it gets the new speaker. A message tells you which line it is.
+- If the machine could not tell who spoke it (`UNKNOWN`), it gets the new
+  speaker. A message tells you which line it is.
 
 Sometimes the plugin refuses to change the speaker, and then nothing changes.
 This happens when the line you are on is the only place that makes a name
@@ -366,10 +369,13 @@ such as `3`.
 In macros:
 
 - The three keys that make a new line (`o`, `i`, `I`) do not work and stop
-  with an error. If you had typed more before the line was made, that text
-  went into the line you were on; `u` removes it.
+  with an error.
 - The key that changes the speaker (`p`) does work. The `.` command does not
   repeat it.
+
+If you type on so fast after one of those three keys that the letters arrive
+before the new line is made, they go into the line you were on. No new line is
+made, and a message tells you so. `u` removes the letters.
 
 In a file that is set not to be changed, the keys change nothing and say so.
 
@@ -453,8 +459,8 @@ nvim-surround there are no keys for the arrows.
 If you have your own surround on `u` or `n`, yours is kept. To add or remove a
 kind of mark, see |hljod-config-marks|. These keys also work in the time and
 the label at the start of a line, so be careful there. The save check finds
-most mistakes there, but not a changed digit in a time that is no longer read
-as a time.
+most mistakes there, but if the arrows break a time, a digit you change in it
+goes unnoticed.
 
 If nvim-surround starts after you opened the file, the keys appear once it has
 started. If you set up nvim-surround much later than that, open the file
@@ -501,7 +507,8 @@ hljod's. If hljod is gone or fails, pauses show as changes.
 ------------------------------------------------------------------------------
 Annotate                                                      *hljod-annotate*
 
-You can note things about a passage without changing the text:
+You can note things about a passage without changing the text. A note here
+means a bookmark, a tag or a comment:
 
 - `<localleader>m` sets a bookmark.
 - `<localleader>t` adds a tag: a code from your code list, or a word of your
@@ -513,9 +520,10 @@ applies to the looped stretch instead. With lines selected, it applies to
 those lines. A bookmark marks the point that is playing, or the looped or
 selected stretch.
 
-`<localleader>e` changes the note on the line you are on, and `<localleader>x`
-deletes it. If there are several, you are asked which one. A note belongs to
-the segment where it starts.
+`<localleader>e` changes a tag or comment on the line you are on, and
+`<localleader>x` deletes a bookmark, tag or comment there. If there are
+several, you are asked which one. A note belongs to the segment where it
+starts.
 
 The code list is a file called `codes.txt`, with one code on each line. Empty
 lines and lines that begin with `#` are ignored. The plugin looks for it in
@@ -557,8 +565,8 @@ How long did it take                                          *hljod-worktime*
 recording, in total and for each day.
 
 Time counts while you are in the proofreading file in Neovim and something
-happens: you press a key, you edit, or the recording plays. A short pause
-counts as work. A pause longer than five minutes does not count at all. See
+happens: you press a key, you edit, or the recording plays. A pause of up to
+five minutes counts as work. A longer pause does not count at all. See
 |hljod-config-worktime_idle_minutes|. You can try another limit, for example
 two minutes, with `:HljodWorktime 2`. What was recorded stays the same.
 
@@ -612,11 +620,11 @@ comparison signs, unless you have set a sign priority yourself.
 
 You are warned about these:
 
-- A time was changed, so that no segment begins there. A file where all the
-  times are off by the same amount is accepted, unless its first line matches
-  a segment at its own time.
-- A segment's time and words are both gone from the line above. Removing only
-  the time is fine, as long as the words stay.
+- A time was changed, so that no segment begins there. You are also warned if
+  the times are shifted but the first one still matches the machine's. A file
+  where all the times are off by the same amount is otherwise accepted.
+- You removed a whole line: both its time and its words. Removing only the
+  time is fine, as long as the words stay.
 - The first segment of the file is missing, or the file is empty although the
   machine text has words.
 - Text has been added to a segment where the machine heard no words.
@@ -1189,35 +1197,43 @@ of the recording have changed. `data.bufnr` is the buffer.
 ==============================================================================
 7. FILES AND FORMATS                                             *hljod-files*
 
-The files lie next to the recording: `<clip>_proof.txt`, `<clip>_proof.srt`,
-`<clip>_coverage.jsonl`, `<clip>_worktime.jsonl` and
-`<clip>_annotations.jsonl`.
+The plugin keeps its files in the same folder as the recording:
+`<clip>_proof.txt`, `<clip>_proof.srt`, `<clip>_coverage.jsonl`,
+`<clip>_worktime.jsonl` and `<clip>_annotations.jsonl`.
 
 ------------------------------------------------------------------------------
 The proofreading file                                           *hljod-format*
 
-`[mm:ss.cc] SPEAKER_00: text`. The time starts the segment, and the next
-timestamped line ends it. A line without a time belongs to the segment above:
+A line in the file looks like this: `[mm:ss.cc] SPEAKER_00: text`. That is the
+time in minutes, seconds and hundredths, then who speaks, then what is said.
+The time is where the segment starts. The segment lasts until the next line
+with a time.
 
-- a line that starts with a known label, a colon and a space changes speaker
-  there. Known are `SPEAKER_00` style, a speaker of the clip (its JSON, or
-  `speakers` in `corrections.json`) and a label used on a timestamped line.
-  "She said: yes" is plain text, and a colon inside square brackets never ends
-  a label;
-- any other line goes on with the same speaker.
+A line without a time belongs to the segment above:
 
-A comment that begins with a digit, such as `[2 people laugh]`, is text when
-it has a word in it; `[00:o1.00]`, `[12]` and `[12:30 ...` are taken for
-damaged timestamps and warned about. An empty label is warned about and
-skipped. A timestamped line without a speaker is `[mm:ss.cc] text`; when the
-text itself has a colon and a space, it is written
-`[mm:ss.cc] : She said: yes`. A line of the srt is taken as written, so
-`Anna: hi` is the speaker Anna. Blank lines are skipped. Lines before the
-first timestamp are warned about and left out of the subtitles. In the srt a
-change of speaker is its own `[SPEAKER_01]: Yes.` line in the same cue.
+- If it starts with a known label, a colon and a space, another speaker takes
+  over there. Known labels are those like `SPEAKER_00`, the speakers of the
+  clip (in its JSON, or under `speakers` in `corrections.json`) and labels
+  used on lines with a time. So "She said: yes" is ordinary text. A colon
+  inside square brackets never ends a label.
+- Otherwise the same speaker goes on.
 
-The recording should be one that seeks exactly, such as a constant bit rate
-mp3.
+Square brackets that begin with a number need some care. With a word in them,
+as in `[2 people laugh]`, they are ordinary text. `[00:o1.00]`, `[12]` and
+`[12:30 ...` are taken to be damaged times, and you are warned.
+
+A line with a time but no speaker is written `[mm:ss.cc] text`. If the text
+itself has a colon and a space, write `[mm:ss.cc] : She said: yes`, so that
+"She said" is not read as a name. A line from the srt is taken as it stands,
+so `Anna: hi` means that Anna speaks.
+
+Empty lines are ignored. A label with no text is skipped, and you are warned.
+Lines before the first time are left out of the subtitles, and you are warned.
+In the subtitle file, a change of speaker gets a line of its own, such as
+`[SPEAKER_01]: Yes.`, shown together with the line before.
+
+The recording should be a file where the plugin can jump to an exact time. An
+mp3 with a constant bit rate is one.
 
 ------------------------------------------------------------------------------
 Listening log                                                 *hljod-coverage*
@@ -1227,28 +1243,31 @@ rewritten: >json
 
     {"start":12.5,"end":47.25,"speed":1,"mode":"play","created":"..."}
 <
-`start` and `end` are seconds of the recording; `mode` is `play` or `loop`. A
-span is written when you pause, seek, wrap a loop, change speed, switch loop
-mode, stop or detach, when mpv exits and when Neovim quits. A line that cannot
-be read is skipped with one warning. The share in hljod's own report can
-differ a little, since it ends the last segment at its own end. Seconds heard
-again after a rewind are logged as their own span.
+`start` and `end` are seconds into the recording, and `mode` is `play` or
+`loop`. A span is written when playing is broken off: when you pause or jump,
+when a loop starts over, when you change speed or turn a loop on or off, when
+you stop or detach, when mpv exits and when you quit Neovim. If you go back
+and hear something again, that is written as a span of its own. A line in the
+log that cannot be read is skipped with one warning. hljod's own report may
+give a slightly different share, because it counts the end of the last segment
+differently.
 
 ------------------------------------------------------------------------------
 Working time log                                         *hljod-worktime-file*
 
-`<clip>_worktime.jsonl` holds times only: when the buffer had the focus, and
-when there were keys or edits, playback and loops. What you typed is never
-written. A line is written when you leave the buffer or Neovim, and at most
-once a minute otherwise, so a crash loses about a minute.
+`<clip>_worktime.jsonl` holds times only: when you were in the file, and when
+you pressed keys, edited, played or looped. What you type is never written
+there. A line is added when you leave the file or Neovim, and otherwise at
+most once a minute. If Neovim crashes, about a minute is lost.
 
 ------------------------------------------------------------------------------
 Annotations file                                      *hljod-annotations-file*
 
-`<clip>_annotations.jsonl` has one W3C Web Annotation
-(https://www.w3.org/TR/annotation-model/) per line, anchored in the time of
-the recording only. A bookmark, a tag and a comment are separate lines, so a
-tag maps to one code in a QDA tool. >json
+`<clip>_annotations.jsonl` holds your notes, one on each line, in a standard
+format called W3C Web Annotation (https://www.w3.org/TR/annotation-model/).
+Each note points to a time in the recording. A bookmark, a tag and a comment
+are separate lines, so each tag becomes one code in a program for qualitative
+analysis. >json
 
     {"@context":"http://www.w3.org/ns/anno.jsonld",
      "id":"urn:uuid:3f1c0000-0000-4000-8000-000000000000",
@@ -1260,20 +1279,23 @@ tag maps to one code in a QDA tool. >json
        "conformsTo":"http://www.w3.org/TR/media-frags/",
        "value":"t=12.5,47.25"}}}
 <
-(Shown on several lines here.) `t=start,end` is a span, `t=start` a bookmark.
-The file is rewritten whole at each change, sorted by start. Lines the plugin
-cannot use are kept after the others, and fields it does not know are kept.
-`creator` is written only when you set it, so the plugin stores no personal
-data by default.
+(In the file it is all on one line.) `t=start,end` is a stretch and `t=start`
+a bookmark. Each time you change a note the whole file is written again, in
+time order. A line that the plugin cannot use is kept, after the others, and
+so is information it does not know. A name is written only when you set
+|hljod-config-annotation_creator|, so the plugin stores no personal data
+unless you ask it to.
 
 ==============================================================================
 8. HEALTH AND LIMITATIONS                                       *hljod-health*
 
-`:checkhealth hljod` checks Neovim, mpv, ffmpeg, the optional plugins and your
-settings. Only what the plugin cannot work without is an error.
+`:checkhealth hljod` tells you whether everything is in place: Neovim, mpv,
+ffmpeg, the optional plugins and your settings. It reports an error only for
+what the plugin cannot work without, and for a setting that stopped `setup()`.
 
-Typing does not pause playback. Exact seeking is checked for constant bit rate
-mp3; other files may seek less exactly. The waveform is read once per attach,
-about 0.7 s per 10 minutes of audio.
+Typing does not pause the sound. Jumping to an exact time has been checked for
+mp3 files with a constant bit rate; other files may be less exact. The
+waveform is read once when a file is attached, which takes about 0.7 seconds
+for 10 minutes of sound.
 
  vim:tw=78:ts=8:noet:ft=help:norl:
