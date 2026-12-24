@@ -231,8 +231,8 @@ end
 
 -- Every change of a buffer reads all its lines again, so what a line gave is kept, by its text.
 -- Each new text is an entry (one per key typed), so all are dropped at the limit; the next reading
--- is then a full one.
-local MEMORY_LIMIT = 32768
+-- is then a full one. The limit is in bytes of line text, plus ENTRY_COST a line for its tables.
+local MEMORY_LIMIT, ENTRY_COST = 16 * 1024 * 1024, 200
 local memory, remembered = {}, 0
 
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil, a new table every time.
@@ -251,7 +251,7 @@ function M.parse_line(line, known)
       memory, remembered = {}, 0
     end
     read = read_line(line)
-    memory[line], remembered = read, remembered + 1
+    memory[line], remembered = read, remembered + #line + ENTRY_COST
   end
   if not read then
     return nil
