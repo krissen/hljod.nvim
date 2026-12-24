@@ -76,7 +76,7 @@ M.session_buffers = session_buffers
 
 --- Guard for async callbacks. Returns false when the callback should stop.
 ---@param session hljod.Session
----@param proc hljod.Process
+---@param proc hljod.Process?
 function M.callback_live(session, proc, bufnr, err)
   if err ~= nil then
     return false
@@ -131,7 +131,7 @@ M.STALE_ERR = "stale"
 --- SUPERSEDED_ERR when a newer user action wrote the property. An
 --- abandoned chain never reports success.
 ---@param session hljod.Session
----@param proc hljod.Process
+---@param proc hljod.Process?
 function M.chain_abort(session, proc, bufnr, err, token, property)
   if err ~= nil then
     return err
@@ -149,7 +149,7 @@ end
 --- that waited (for the duration, say) must not write on after a newer
 --- action took over any of them.
 ---@param session hljod.Session
----@param proc hljod.Process
+---@param proc hljod.Process?
 local function chain_abort_any(session, proc, bufnr, err, token)
   for property in pairs(token or {}) do
     local abort = M.chain_abort(session, proc, bufnr, err, token, property)
@@ -161,10 +161,8 @@ local function chain_abort_any(session, proc, bufnr, err, token)
 end
 
 ---@param session hljod.Session
+---@return table<string, integer>
 local function begin_writes(session, properties)
-  if session == nil then
-    return nil
-  end
   session.property_generation = session.property_generation or {}
   local token = {}
   for _, property in ipairs(properties) do
@@ -386,7 +384,7 @@ local function fail_queue(session, err)
   session.command_queue = {}
   for _, item in ipairs(queue) do
     if item.cb then
-      local cb = item.cb
+      local cb = item.cb ---@cast cb -nil
       vim.schedule(function()
         cb(err)
       end)
@@ -657,6 +655,7 @@ function M.attach_buffer(bufnr, audio_override)
   end
 
   -- commit
+  ---@cast key -nil  (derived.audio was checked above)
   if old_key and old_key ~= key then
     M.detach_buffer(bufnr)
     -- Detach clears the buffer choice; restore the chosen value.
@@ -846,7 +845,7 @@ end
 --- requested while mpv still exits) the process reference stays
 --- until the exit path finalizes it.
 ---@param session hljod.Session
----@param proc hljod.Process
+---@param proc hljod.Process?
 local function end_process(session, proc, stop_requested, clear_fields)
   if proc then
     proc.stop_requested = stop_requested
@@ -925,7 +924,7 @@ local function fail_pending_play(session, err)
   local pending = session.pending_play
   session.pending_play = nil
   if pending and pending.cb then
-    local cb = pending.cb
+    local cb = pending.cb ---@cast cb -nil
     vim.schedule(function()
       cb(err)
     end)
@@ -998,6 +997,7 @@ local function cleanup_session(session)
   on_detach(session)
 
   if had_process then
+    ---@cast proc -nil  (had_process says so)
     end_process(session, proc, true, false)
     if was_connected then
       proc.ipc:send({ "quit" })
@@ -2098,7 +2098,7 @@ end
 --- Returns false when dispatch refused the first command (it has then
 --- already reported to cb).
 ---@param session hljod.Session
----@param proc hljod.Process
+---@param proc hljod.Process?
 local function engage_loop(session, bufnr, proc, bound, token, start_t, end_t, entry, cb)
   local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
     local abort_bounds = M.chain_abort(session, proc, bound, err_bounds, token, "position")
@@ -2667,7 +2667,8 @@ vim.api.nvim_create_autocmd("ModeChanged", {
   group = typing_group,
   callback = function()
     local session, bufnr = typing_session()
-    local old, new = vim.v.event.old_mode, vim.v.event.new_mode
+    local event = vim.v.event --[[@as table]]
+    local old, new = event.old_mode, event.new_mode
     if new == "n" then
       -- Insert or replace mode ends with the text already changed and no typing known (carried
       -- in, and the text and <Esc> were in the typeahead, so no TextChangedI came): that was
