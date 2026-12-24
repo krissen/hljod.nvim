@@ -31,6 +31,7 @@ local near = helpers.near
 local T = MiniTest.new_set({
   hooks = {
     pre_once = function()
+      vim.cmd("silent! %bwipeout!") -- an earlier file may leave a modified buffer
       if vim.fn.exepath("mpv") == "" then
         error("mpv not found on PATH (integration tests require mpv)")
       end

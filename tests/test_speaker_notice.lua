@@ -399,6 +399,24 @@ for _, engine in ipairs(ENGINES) do
     eq(rhs("<C-h>"), "<Cmd>let g:global = 1<CR>")
     eq(child.lua_get("vim.fn.maparg('<C-h>', 's', false, true).buffer"), 0)
   end
+
+  T["o, " .. engine .. ": a mapping put on the key while the number is selected is not taken away"] = function()
+    local child = child_for(engine)
+    local function rhs(lhs)
+      return child.lua_get(string.format("vim.fn.maparg(%q, 's', false, true).rhs or ''", lhs))
+    end
+    child.lua([[vim.keymap.set("s", "<Del>", "<Cmd>let g:before = 1<CR>", { buffer = 0 })]])
+    child.type_keys("1G", ",o")
+    wait_mode(child, "s")
+    -- another plugin or the user maps over ours now
+    child.lua([[vim.keymap.set("s", "<BS>", "<Cmd>let g:later = 1<CR>", { buffer = 0 })]])
+    child.lua([[vim.keymap.set("s", "<Del>", "<Cmd>let g:later = 2<CR>", { buffer = 0 })]])
+    child.type_keys("7")
+    finish(child)
+    eq(rhs("<BS>"), "<Cmd>let g:later = 1<CR>")
+    -- theirs on a key that had a mapping before: the older one does not come back over it
+    eq(rhs("<Del>"), "<Cmd>let g:later = 2<CR>")
+  end
 end
 
 -- What ends the watch of an unfinished label and what keeps it silent (hljod.nvim#68)

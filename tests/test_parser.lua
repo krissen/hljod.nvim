@@ -639,6 +639,107 @@ T["speaker_digits names the SPEAKER_nn labels only"] = function()
   MiniTest.expect.equality(parser.speaker_digits(""), nil)
 end
 
+-- Where the text of a line is (text_reader) and where its sentences begin (sentences): what the
+-- word and sentence keys (motions.lua) read.
+
+T["text_reader: the text starts after the timestamp and the label, and ends before trailing spaces"] = function()
+  local lines = {
+    "[00:00.00] SPEAKER_00: First  ",
+    "[00:05.00] Unlabelled text",
+    "[00:06.00] : empty name",
+    "[00:07.00] SPEAKER_01:",
+    "SPEAKER_00: untimed label",
+    "SPEAKER_01:",
+    "  plain continuation",
+    "",
+    "Zed: not a label of anyone",
+    "\239\187\191[00:09.00] SPEAKER_00: with a byte order mark",
+  }
+  local reader = parser.text_reader(lines, nil)
+  local function span(lnum)
+    local first, stop = reader.span(lnum)
+    return lines[lnum]:sub(first + 1, stop), first
+  end
+  MiniTest.expect.equality({ span(1) }, { "First", #"[00:00.00] SPEAKER_00: " })
+  MiniTest.expect.equality({ span(2) }, { "Unlabelled text", #"[00:05.00] " })
+  MiniTest.expect.equality({ span(3) }, { "empty name", #"[00:06.00] : " })
+  MiniTest.expect.equality({ span(4) }, { "", #lines[4] })
+  MiniTest.expect.equality({ span(5) }, { "untimed label", #"SPEAKER_00: " })
+  MiniTest.expect.equality({ span(6) }, { "", #lines[6] })
+  MiniTest.expect.equality({ span(7) }, { "  plain continuation", 0 })
+  MiniTest.expect.equality({ span(8) }, { "", 0 })
+  MiniTest.expect.equality({ span(9) }, { "Zed: not a label of anyone", 0 })
+  MiniTest.expect.equality({ span(10) }, { "with a byte order mark", #"\239\187\191[00:09.00] SPEAKER_00: " })
+  MiniTest.expect.equality(reader.span(11), nil)
+  MiniTest.expect.equality(reader.stamped, true)
+end
+
+T["text_reader: a name is a label when the clip knows it, or a timestamped line has it"] = function()
+  local lines = { "[00:00.00] Anna: Hej.", "Anna: svar", "Berit: svar", "[00:05.00] SPEAKER_01:" }
+  local reader = parser.text_reader(lines, { Berit = true })
+  MiniTest.expect.equality({ reader.span(2) }, { #"Anna: ", #lines[2] })
+  MiniTest.expect.equality({ reader.span(3) }, { #"Berit: ", #lines[3] })
+  -- A label on its own, with nothing after the colon, is a label of the clip's, not text.
+  MiniTest.expect.equality({ reader.span(4) }, { #lines[4], #lines[4] })
+end
+
+T["text_reader: a line before the first timestamp is all text, and a file without any is not stamped"] = function()
+  local lines = { "SPEAKER_00: orphan", "[00:00.00] SPEAKER_00: Hej." }
+  MiniTest.expect.equality({ parser.text_reader(lines, nil).span(1) }, { 0, #lines[1] })
+  local plain = parser.text_reader({ "SPEAKER_00: no timestamp anywhere", "text" }, nil)
+  MiniTest.expect.equality(plain.stamped, false)
+  MiniTest.expect.equality({ plain.span(1) }, { 0, #"SPEAKER_00: no timestamp anywhere" })
+end
+
+--- The sentences of a text as "start-stop" pairs of the text, to read in a table.
+local function sentences_of(text)
+  local line = "[00:01.00] SPEAKER_00: " .. text
+  local first, stop = parser.text_reader({ line }, nil).span(1)
+  local out = {}
+  for _, sentence in ipairs(parser.sentences(line, first, stop)) do
+    out[#out + 1] = line:sub(sentence.start + 1, sentence.stop)
+  end
+  return out
+end
+
+local SENTENCES = {
+  { "Ja. Nej? Kanske!", { "Ja.", "Nej?", "Kanske!" } },
+  { "Ja, den första var jag med på. Det var kul.", { "Ja, den första var jag med på.", "Det var kul." } },
+  -- a pause is no end: two dots or more, a timed pause, and = (the speaker goes straight on)
+  { "på.. eh två besök", { "på.. eh två besök" } },
+  { "Nej... jag vet inte. Kanske.", { "Nej... jag vet inte.", "Kanske." } },
+  { "Ja (2 s) nej (0,5 s) kanske. Sedan.", { "Ja (2 s) nej (0,5 s) kanske.", "Sedan." } },
+  { "huset= Sedan. Då.", { "huset= Sedan.", "Då." } },
+  -- a mark before the first word belongs to the sentence it begins
+  { "*Ja.* Nej. ↑Så.↑ Okej.", { "*Ja.*", "Nej.", "↑Så.↑", "Okej." } },
+  { "[hesitantly: Så.] Okej. Nej.", { "[hesitantly: Så.] Okej.", "Nej." } },
+  { "[laughs.] Ja. <laughs.> Nej.", { "[laughs.] Ja.", "<laughs.> Nej." } },
+  -- a full stop before a closing mark ends the sentence; the closing mark stays in it
+  { 'Han sa "Nej." Hon sa (ja.) Sedan.', { 'Han sa "Nej."', "Hon sa (ja.)", "Sedan." } },
+  { "Ja.Nej. Det.", { "Ja.Nej.", "Det." } },
+  { "", {} },
+  { "   ", {} },
+  { "Bara ett ord", { "Bara ett ord" } },
+}
+
+for index, case in ipairs(SENTENCES) do
+  T["sentences " .. index .. ": " .. case[1]] = function()
+    MiniTest.expect.equality(sentences_of(case[1]), case[2])
+  end
+end
+
+T["sentences: where each begins, and where the next one begins"] = function()
+  local line = "[00:01.00] SPEAKER_00: Ja.   Nej. Då"
+  local first, stop = parser.text_reader({ line }, nil).span(1)
+  local got = parser.sentences(line, first, stop)
+  MiniTest.expect.equality(#got, 3)
+  MiniTest.expect.equality(got[1].start, first)
+  MiniTest.expect.equality(got[1].stop, first + #"Ja.")
+  MiniTest.expect.equality(got[1].next, got[2].start)
+  MiniTest.expect.equality(got[2].start, first + #"Ja.   ")
+  MiniTest.expect.equality(got[3].next, stop)
+end
+
 -- "[...]" is the transcriber's comment (hljod#46): a colon in it ends no label, and a line may
 -- begin with one that begins with a digit.
 
@@ -702,6 +803,90 @@ T["a long line is searched for comments in one pass"] = function()
     parser.split_label(text)
     parser.damaged_timestamp(text)
     MiniTest.expect.equality(os.clock() - started < 3, true)
+  end
+end
+
+-- parse_line keeps what a line gave, by its text: after any run of edits the table must be the one a
+-- parser with nothing kept builds.
+T["the table after any edit is the one built with nothing kept"] = function()
+  local function fresh()
+    package.loaded["hljod.parser"] = nil
+    local module = require("hljod.parser")
+    package.loaded["hljod.parser"] = parser
+    return module
+  end
+  local function table_of(module, lines, labels)
+    local segments = module.parse_lines(lines, labels)
+    return { segments, module.build_time_table(segments) }
+  end
+  math.randomseed(75)
+  local function pick(list)
+    return list[math.random(#list)]
+  end
+  local speakers = { "SPEAKER_00", "SPEAKER_01", "Eva", "Anna" }
+  local function new_line()
+    local stamp = string.format("[00:%02d.00]", math.random(0, 59))
+    return pick({
+      stamp .. " " .. pick(speakers) .. ": ja",
+      stamp .. " " .. pick(speakers) .. ":",
+      stamp .. " bara text",
+      pick(speakers) .. ": mm",
+      pick(speakers) .. ":",
+      "och så",
+      "",
+    })
+  end
+  local edits = {
+    function(lines, at)
+      table.insert(lines, at, new_line())
+    end,
+    function(lines, at)
+      table.remove(lines, at)
+    end,
+    function(lines, at)
+      local cut = math.random(0, #lines[at])
+      table.insert(lines, at + 1, lines[at]:sub(cut + 1))
+      lines[at] = lines[at]:sub(1, cut)
+    end,
+    function(lines, at)
+      lines[at] = lines[at] .. (table.remove(lines, at + 1) or "")
+    end,
+    function(lines, at) -- a label emptied
+      lines[at] = lines[at]:gsub(": .*$", ":")
+    end,
+    function(lines, at) -- a label removed
+      lines[at] = lines[at]:gsub("%a[%w_]*: ?", "", 1)
+    end,
+    function(lines, at) -- a timestamp broken, or mended
+      if lines[at]:find("^%[00:") then
+        lines[at] = lines[at]:gsub("^%[00:", "[00;")
+      else
+        lines[at] = lines[at]:gsub("^%[00;", "[00:")
+      end
+    end,
+    function(lines, at)
+      lines[at] = lines[at] .. "a"
+    end,
+  }
+  local lines, history = { "[00:00.00] SPEAKER_00: hej" }, {}
+  for step = 1, 1500 do
+    if #history > 0 and math.random(8) == 1 then
+      lines = table.remove(history)
+    else
+      history[#history + 1] = vim.list_slice(lines)
+      if #lines == 0 then
+        lines[1] = new_line()
+      else
+        pick(edits)(lines, math.random(#lines))
+      end
+    end
+    local labels = pick({ {}, { Eva = true }, { Anna = true } })
+    local got = table_of(parser, lines, labels)
+    MiniTest.expect.equality({ step, got }, { step, table_of(fresh(), lines, labels) })
+    -- What a caller writes on the table it got does not reach the next reading.
+    for _, segment in ipairs(got[1]) do
+      segment.speaker, segment.text, segment.start, segment.text_col0 = "x", "x", -1, -1
+    end
   end
 end
 

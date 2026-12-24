@@ -83,7 +83,11 @@ Open points that need decisions or more study: how the Sunet Scribe editor behav
 
 Why mpv and not ffplay, VLC or SoX: see "Why mpv" in `docs/design.md`.
 
-## 6. Vim help: generators and hand-written files
+## 6. Word and sentence motions that skip the timestamp (hljod.nvim#55)
+
+Survey before building, GitHub repository search and the sources of the candidates read (nothing run), 2026-12. nvim-spider (MIT), vim-wordmotion and its Lua port (MIT), cjk-motion.nvim (no licence file) and sentence-jp.nvim (MIT) move, but match over the whole line; mini.ai (MIT) and vim-textobj-user (MIT) take a definition of an object, but a regex for "the text after the prefix" would be a second description of the line format; nvim-various-textobjs and nvim-treesitter-textobjects have fixed sets, and a grammar would again be a second description of the format. None can be told where the text of a line begins, so the keys are built on the parser. From vim-wordmotion and nvim-spider the mechanics are taken (word classes, counts, the `cw` rule), not code. Word classes come from `vim.fn.charclass`, which follows `iskeyword`. Not checked: Codeberg (its search refused the request), GitLab, sourcehut, LuaRocks, vim.org scripts; Neovim 0.12 was not part of the survey (the keys are tested on 0.12.7 and 0.13.0).
+
+## 7. Vim help: generators and hand-written files
 
 For issue #43, looked up 2026-12-23. Release and commit dates come from the GitHub API, the rest from each repository's README, scripts and workflows. panvimdoc and mini.doc were also run on a part of this repository; lemmy-help and vimcats were not.
 

@@ -435,6 +435,42 @@ T["the key makes one undo step and goes on with `.` at the cursor, with the coun
   vim.cmd("bwipeout! " .. buf)
 end
 
+T["with the motions on, `.` belongs to the last change, the key's or a motion operator's"] = function()
+  local first, second = "[00:00.00] SPEAKER_00: ", "[00:10.00] SPEAKER_00: "
+  local buf = scratch({ first .. TEXT, second .. "Ja visst, men nej då." })
+  require("hljod.motions").attach(buf)
+  local function typed(keys)
+    vim.api.nvim_feedkeys(vim.keycode(keys), "tx", false)
+  end
+  local function line(row)
+    return vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1]
+  end
+  vim.api.nvim_win_set_cursor(0, { 1, #first + #"Det var en dag, " })
+  require("hljod.pause").put(buf, 2)
+  eq(line(1), first .. "Det var en dag... men huset. Alltså")
+  -- a motion is no change: `.` is still the key, at the new cursor
+  vim.api.nvim_win_set_cursor(0, { 2, #second })
+  typed("www") -- visst , men
+  typed(".")
+  eq(line(2), second .. "Ja visst... men nej då.")
+  -- an operator that is cancelled (nothing before the first word) is no change either
+  vim.api.nvim_win_set_cursor(0, { 2, #second })
+  typed("db")
+  typed("$b.")
+  eq(line(2), second .. "Ja visst... men nej... då.")
+  -- a motion operator takes `.` over
+  vim.api.nvim_win_set_cursor(0, { 1, #first })
+  typed("dw")
+  typed(".")
+  eq(line(1), first .. "en dag... men huset. Alltså")
+  -- and the key takes it back
+  vim.api.nvim_win_set_cursor(0, { 1, #first + #"en dag... men " })
+  require("hljod.pause").put(buf, 1)
+  typed("ww.") -- . Alltså
+  eq(line(1), first .. "en dag... men.. huset.. Alltså")
+  vim.cmd("bwipeout! " .. buf)
+end
+
 T["a buffer that is not modifiable gets a message and no edit"] = function()
   local buf = scratch({ STAMP .. TEXT })
   vim.bo[buf].modifiable = false

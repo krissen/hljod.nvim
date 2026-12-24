@@ -6,7 +6,7 @@ deps/mini.nvim:
 test:
 	HLJOD_MINI_NVIM="$(HLJOD_MINI_NVIM)" nvim --headless --noplugin -u tests/minimal_init.lua \
 		-c "lua require('mini.test').setup()" \
-		-c "lua MiniTest.run()"
+		-c "lua MiniTest.run({ collect = { filter_cases = dofile('tests/helpers.lua').shard(vim.env.HLJOD_TEST_SHARD) } })"
 
 check-public:
 	./scripts/check-public.sh
