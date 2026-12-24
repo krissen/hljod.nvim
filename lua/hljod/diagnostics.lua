@@ -34,6 +34,7 @@ local function configure()
         signs = signs(ns, bufnr)
       end
       if not signs then
+        ---@diagnostic disable-next-line: return-type-mismatch -- false turns the signs off
         return false
       end
       return vim.tbl_extend("keep", type(signs) == "table" and signs or {}, { priority = SIGN_PRIORITY })
