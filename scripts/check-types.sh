@@ -41,7 +41,7 @@ status=0
 for run in main tests; do
   eval "pid=\$$run"
   if ! wait "$pid"; then
-    tr '\r' '\n' <"$tmp/$run.out" | grep -v '^[[:space:]]*>' >&2 || true
+    tr '\r' '\n' <"$tmp/$run.out" | grep -v '^[[:space:]>=]*\([0-9][0-9]*\/.*\)\{0,1\}$' >&2 || true
     status=1
   fi
 done
