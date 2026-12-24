@@ -55,6 +55,9 @@ M.defaults = {
   },
 }
 
+-- The settings whose default is nil, which the table above cannot hold.
+M.unset = { "annotation_codes", "hljod_command", "loop_shift_seconds" }
+
 M.current = vim.deepcopy(M.defaults)
 
 local function validate(config)
@@ -239,7 +242,13 @@ function M.setup(user)
   if user == nil or user.files == nil then
     merged.files = { "*" .. merged.proof_suffix .. ".txt" }
   end
-  validate(merged)
+  -- Kept for :checkhealth: a setup() that stops here has made no commands.
+  local ok, err = pcall(validate, merged)
+  M.failed = nil
+  if not ok then
+    M.failed = tostring(err)
+    error(err, 0)
+  end
   M.current = merged
   return merged
 end

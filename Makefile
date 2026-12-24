@@ -14,10 +14,14 @@ check-public:
 types:
 	./scripts/check-types.sh
 
-lint: check-public types
+# :helptags on a copy of doc/; a duplicate tag fails.
+check-help:
+	nvim --clean --headless -l scripts/check-help.lua
+
+lint: check-public check-help types
 	./scripts/check-callback-guards.sh
 	./scripts/check-em-dash.sh
 	stylua --check lua/ tests/ scripts/
 	selene lua/ tests/ scripts/
 
-.PHONY: test check-public types lint
+.PHONY: test check-public check-help types lint

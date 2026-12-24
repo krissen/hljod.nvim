@@ -114,12 +114,12 @@ end
 T["the one place to read more is named once"] = function()
   local count = 0
   for _, line in ipairs(help.lines()) do
-    if line:find("README", 1, true) then
+    if line:find(":help hljod", 1, true) then
       count = count + 1
     end
   end
   eq(count, 1)
-  eq(help.MORE:find("README.md", 1, true) ~= nil, true)
+  eq(help.MORE:find(":help hljod", 1, true) ~= nil, true)
 end
 
 T["80x24: the text does not fit, the footer says so and where one is, and closing is always in it"] = function()

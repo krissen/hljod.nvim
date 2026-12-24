@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
-# Em dashes (U+2014) must not appear in docs (*.md) or lua sources:
+# Em dashes (U+2014) must not appear in docs (*.md, doc/*.txt) or lua sources:
 # they keep coming back in prose. Rewrite the sentence instead
 # (colon, comma, parentheses, or a new sentence).
-# Usage: check-em-dash.sh [file ...]   (default: tracked *.md and lua/**/*.lua)
+# Usage: check-em-dash.sh [file ...]   (default: tracked *.md, doc/*.txt and lua/**/*.lua)
 #        check-em-dash.sh --self-test
 set -eu
 
@@ -38,7 +38,7 @@ if [ "$#" -gt 0 ]; then
     report "$@"
   fi
 else
-  files=$(git ls-files '*.md' 'lua/*.lua' 'lua/**/*.lua' 2>/dev/null | sort -u)
+  files=$(git ls-files '*.md' 'doc/*.txt' 'lua/*.lua' 'lua/**/*.lua' 2>/dev/null | sort -u)
   if [ -n "$files" ]; then
     # shellcheck disable=SC2086
     if printf '%s\n' "$files" | xargs grep -ln "$EMDASH" >/dev/null 2>&1; then
