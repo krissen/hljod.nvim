@@ -189,7 +189,7 @@ local function hint_missing_proof(bufnr, explicit)
         "no proofreading file for %s yet; run :HljodInit to create %s from %s",
         stem,
         vim.fn.fnamemodify(sources.proof, ":t"),
-        vim.fn.fnamemodify(sources.json or sources.srt, ":t")
+        vim.fn.fnamemodify((sources.json or sources.srt) --[[@as string]], ":t")
       )
     )
   end
@@ -333,6 +333,7 @@ function M.init(target, opts)
     )
     return nil, (sources.json or sources.srt) and "error" or "no_source"
   end
+  ---@cast lines -nil  (set with `from`)
   return write_new_file(sources.proof, tail, table.concat(lines, "\n") .. "\n", #lines, from)
 end
 
@@ -351,7 +352,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
   -- restarts go through init.start (attach + player.start), not
   -- player.start alone.
   session.lifecycle_start = function(buf)
-    return M.start(buf)
+    M.start(buf)
   end
   keys.apply(bufnr, actions_for(bufnr))
   require("hljod.motions").attach(bufnr)
@@ -598,7 +599,7 @@ end
 --- :HljodNextUnreviewed / :HljodPrevUnreviewed [count]. A count is a
 --- positive whole number; anything else is refused with a message.
 local function unreviewed_command(direction, arg)
-  local count = 1
+  local count = 1 ---@type number?
   if arg ~= "" then
     count = tonumber(arg)
     if not count or count < 1 or count ~= math.floor(count) then
