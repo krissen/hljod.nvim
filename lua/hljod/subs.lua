@@ -319,7 +319,7 @@ end
 --- Select the revised and original subtitle tracks by track-list id.
 --- (sub-add with "auto" alone selects nothing in mpv 0.42 headless.)
 ---@param session hljod.Session
----@param proc hljod.Process
+---@param proc hljod.Process?
 function M.select_tracks(session, done, proc, bufnr)
   local player = require("hljod.player")
   proc = proc or session.process
