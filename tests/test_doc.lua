@@ -33,6 +33,13 @@ local function wanted()
       out[":" .. name] = true
     end
   end
+  for _, mode in ipairs({ "n", "x", "o" }) do
+    for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
+      if map.lhs:match("^<Plug>%(hljod%-") then
+        out[map.lhs] = true
+      end
+    end
+  end
   for _, name in ipairs(settings()) do
     out["hljod-config-" .. name] = true
   end
@@ -56,7 +63,7 @@ end
 
 --- Whether a tag is of a kind that must name something in the code.
 local function names_code(tag)
-  for _, pattern in ipairs({ "^:Hljod", "^hljod%-config%-", "^hljod%-action%-", "^hljod%..*%(%)$", "^hl%-Hljod" }) do
+  for _, pattern in ipairs({ "^:Hljod", "^<Plug>%(hljod%-", "^hljod%-config%-", "^hljod%-action%-", "^hljod%..*%(%)$", "^hl%-Hljod" }) do
     if tag:match(pattern) then
       return true
     end
@@ -81,7 +88,7 @@ T["everything the plugin has is tagged"] = function()
   eq(missing(wanted(), read_tags()), {})
 end
 
-T["every tag for a command, setting, action, function or group exists"] = function()
+T["every tag for a command, setting, action, function, mapping or group exists"] = function()
   local tags = {}
   for tag in pairs(read_tags()) do
     if names_code(tag) then
@@ -95,7 +102,7 @@ T["every link to the help's own tags resolves"] = function()
   local links = {}
   for _, line in ipairs(vim.fn.readfile(root .. "/doc/hljod.txt")) do
     for link in line:gmatch("|([^|%s]+)|") do
-      if link:match("^:?[Hh]ljod") or link:match("^hl%-Hljod") then
+      if link:match("^:?[Hh]ljod") or link:match("^hl%-Hljod") or link:match("^<Plug>%(hljod%-") then
         links[link] = true
       end
     end

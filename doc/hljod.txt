@@ -120,6 +120,49 @@ audio ends. Settings: |hljod-config-loop_back_seconds|,
 |hljod-config-loop_seconds|, |hljod-config-loop_shift_seconds|.
 
 ------------------------------------------------------------------------------
+Move by words and sentences                                    *hljod-motions*
+
+In a proofreading buffer, `w b e ge W B E gE`, `)`, `(`, `is` and `as` pass
+over the timestamp and the speaker label. They are otherwise Vim's keys and
+follow 'iskeyword', 'selection', 'virtualedit' and 'cpoptions'. Turn them off
+with |hljod-config-motions|.
+
+Moving, a count goes on over line ends from text to text. An empty line is a
+stop, as in Vim. A line with only a timestamp or a label is passed over.
+
+With an operator, the key stays on the line it starts on:
+
+- `d2w` past the end of the line takes the rest of the line, and `c` and `y`
+  do the same;
+- backwards (`db`, `dge`, `d(`) it stops at the first character of the text;
+- no timestamp or label is taken, and no lines are joined;
+- on an empty line `dw`, `dW` and `d)` delete that line, whatever the count,
+  and the other keys do nothing;
+- `>` does nothing on a line with a timestamp or label, since the indent would
+  go in front of it.
+
+With the cursor in the timestamp or the label, the keys are Vim's own. With an
+operator they work on that line only, so `cw` corrects a label. In a file
+without timestamps the keys are Vim's own.
+
+A sentence ends with `.`, `?` or `!`, with any closing `" ' ) ] > *` after it.
+Two or three dots, a timed pause, `=` and a full stop inside `[ ]` or `< >` do
+not end one. An abbreviation such as `t.ex.` does. A line begins a new
+sentence. `)` and `(` set the previous context mark, so `<C-o>` goes back.
+
+Limits:
+
+- `.` that fails after `>`, `<`, `=`, `gq`, `!` or `g@` also stops a
+  `:%normal .` or `:g` that runs it;
+- in a macro, a repeat with `<C-o>.` that is cancelled types `[` into the
+  text;
+- on Neovim 0.12, `gv` after an operator can select characters where you had
+  selected lines, and `d<C-v>w` on the last character of a line with only a
+  label or timestamp takes nothing;
+- with `virtualedit=all`, a space of the virtual column is not taken into the
+  register.
+
+------------------------------------------------------------------------------
 Add a missed reply                                               *hljod-reply*
 
 `<localleader>o` opens an empty reply below the cursor line, for the other
@@ -554,6 +597,38 @@ THE REST
 <localleader>.                                             *hljod-action-help*
     Show the keys.
 
+WORDS AND SENTENCES
+
+These keys are Vim's own with the timestamp and label left out, see
+|hljod-motions|. A mapping of yours on one of them, global or for the buffer,
+is left alone. To put one on another key, map that key to its `<Plug>` name.
+In a buffer that is not a proofreading buffer the names give Vim's own keys.
+
+<Plug>(hljod-word-w)                                    *<Plug>(hljod-word-w)*
+    The key `w`.
+<Plug>(hljod-word-b)                                    *<Plug>(hljod-word-b)*
+    The key `b`.
+<Plug>(hljod-word-e)                                    *<Plug>(hljod-word-e)*
+    The key `e`.
+<Plug>(hljod-word-ge)                                  *<Plug>(hljod-word-ge)*
+    The key `ge`.
+<Plug>(hljod-word-W)                                    *<Plug>(hljod-word-W)*
+    The key `W`.
+<Plug>(hljod-word-B)                                    *<Plug>(hljod-word-B)*
+    The key `B`.
+<Plug>(hljod-word-E)                                    *<Plug>(hljod-word-E)*
+    The key `E`.
+<Plug>(hljod-word-gE)                                  *<Plug>(hljod-word-gE)*
+    The key `gE`.
+<Plug>(hljod-sentence-next)                      *<Plug>(hljod-sentence-next)*
+    The key `)`.
+<Plug>(hljod-sentence-previous)              *<Plug>(hljod-sentence-previous)*
+    The key `(`.
+<Plug>(hljod-inner-sentence)                    *<Plug>(hljod-inner-sentence)*
+    The object `is`.
+<Plug>(hljod-a-sentence)                            *<Plug>(hljod-a-sentence)*
+    The object `as`.
+
 ==============================================================================
 4. COMMANDS                                                   *hljod-commands*
 
@@ -729,6 +804,11 @@ keys = {}                                                  *hljod-config-keys*
     `{ play_pause = "<F5>" }`.
 keys_modes = { "n" }                                 *hljod-config-keys_modes*
     Modes of the keys. Visual is added where it applies.
+
+motions = { words = true, sentences = true }            *hljod-config-motions*
+    Word keys, and sentence keys with `is` and `as`, that pass over timestamp
+    and label, see |hljod-motions|. `words = false` turns off the word keys,
+    `sentences = false` the sentence keys and objects.
 
 LISTENING AND WORK
 
