@@ -103,7 +103,7 @@ Scale: yes, partly, no, [?] not verified.
 
 ## 4. Proposed mapping
 
-Hljod's concepts (see `README.md` lines 320–490 and krissen/hljod@c61bc26, krissen/hljod#10) against the chosen format. "Own" means the field in `corrections.json` or in the annotation file; export is shown in the right-hand columns.
+Hljod's concepts (see the README at 8770708, lines 320–490, and krissen/hljod@c61bc26, krissen/hljod#10) against the chosen format. "Own" means the field in `corrections.json` or in the annotation file; export is shown in the right-hand columns.
 
 | Hljod concept | Storage (proposal) | REFI-QDA export | Web Annotation | TEI export (optional) |
 |---|---|---|---|---|

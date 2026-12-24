@@ -1,6 +1,6 @@
 # hljod.nvim
 
-Proofread transcripts in Neovim while listening: mpv plays the recording, the editor controls playback, the current segment is highlighted, and the revised subtitle is regenerated from your buffer every time you save.
+Proofread transcripts in Neovim while listening: mpv plays the recording, the editor controls playback, the line you hear is highlighted, and every save writes new subtitles from your text.
 
 The expected input is a [WhisperX](https://github.com/m-bain/whisperX) diarized subtitle (`<clip>.srt`), the matching audio file, and a proofreading file in the format `[mm:ss.cc] SPEAKER_00: text` (one line per segment). `:HljodInit` creates the proofreading file from the WhisperX output (see `:help hljod-init`), or you can write it yourself from the transcript.
 
@@ -11,9 +11,9 @@ Research survey on proofreading ASR transcripts by listening (tools, interface r
 ## Requirements
 
 - Neovim 0.12 or newer.
-- `mpv` on `PATH` (the plugin is a thin Lua layer over mpv's JSON IPC). mpv is the only required runtime dependency besides Neovim.
+- `mpv` on `PATH`.
 - `ffmpeg` on `PATH` for the editor waveform peaks and for the test suite; without it the waveform band stays empty and everything else keeps working.
-- Optional: `mini.nvim` (only `mini.diff`) for the machine-original compare overlay: see the setup below. Without it, everything else works.
+- Optional: `mini.diff` (part of `mini.nvim`) to compare your text with the machine text, see the setup below.
 
 The recorded audio is assumed to seek exactly, as measured for CBR mp3 files; variable-bitrate files may seek less precisely.
 
@@ -37,7 +37,7 @@ vim.pack.add({ "https://github.com/krissen/hljod.nvim" })
 require("hljod").setup({})
 ```
 
-Optional but recommended for the compare overlay: set up mini.diff with the "do nothing" source, because hljod sets the reference text itself (the machine transcript):
+Optional but recommended for comparing with the machine text: set up mini.diff with the "do nothing" source, because hljod gives it the machine text itself:
 
 ```lua
 {
