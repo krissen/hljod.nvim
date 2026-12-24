@@ -1283,8 +1283,8 @@ analysis. >json
 a bookmark. Each time you change a note the whole file is written again, in
 time order. A line that the plugin cannot use is kept, after the others, and
 so is information it does not know. A name is written only when you set
-|hljod-config-annotation_creator|, so the plugin stores no personal data
-unless you ask it to.
+|hljod-config-annotation_creator|, so your name is not stored
+unless you ask for it.
 
 ==============================================================================
 8. HEALTH AND LIMITATIONS                                       *hljod-health*
