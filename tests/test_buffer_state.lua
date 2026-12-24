@@ -10,8 +10,11 @@ local ipc_module = require("hljod.ipc")
 local helpers = dofile("tests/helpers.lua")
 local wait_until = helpers.wait_until
 
+---@type string?
 local fixture_dir = nil
+---@type integer?
 local bufnr = nil
+---@type hljod.Session?
 local session = nil
 
 local function run(cmd)
@@ -127,6 +130,7 @@ T["second buffer on same audio is refused"] = function()
   }, proof2)
   vim.cmd("edit " .. vim.fn.fnameescape(proof2))
   local bufnr2 = vim.api.nvim_get_current_buf()
+  ---@type table?
   local warned = nil
   local orig_notify = vim.notify
   vim.notify = function(msg, level, opts)
@@ -185,6 +189,7 @@ T["stale start probe does not revive session after audio switch"] = function()
 
   -- Attach to audio A but delay probe callback.
   local session_a = player.attach_buffer(bufnr, audio_a)
+  ---@type fun(...)?
   local pending = nil
   local orig_probe = ipc_module.probe
   ipc_module.probe = function(_path, cb)
@@ -262,6 +267,7 @@ T["buffer wipe during start probe leaves no connecting session"] = function()
   end, "original stopped", 10000)
 
   local session_a = hljod.attach(bufnr, audio_a)
+  ---@type fun(...)?
   local pending = nil
   local orig_probe = ipc_module.probe
   ipc_module.probe = function(_path, cb)
@@ -304,6 +310,7 @@ T["attach to audio owned by another buffer does not tear down current session"] 
   helpers.wait_ready(player, session_b)
 
   vim.api.nvim_set_current_buf(bufnr)
+  ---@type table?
   local warned = nil
   local orig_notify = vim.notify
   vim.notify = function(msg, level, opts)

@@ -15,6 +15,7 @@ local player = require("hljod.player")
 local eq = MiniTest.expect.equality
 local helpers = dofile("tests/helpers.lua")
 
+---@type string?, integer?, hljod.Session?, string?
 local fixture_dir, bufnr, session, sidecar
 local real_input, real_select, real_notify
 local notices

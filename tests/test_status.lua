@@ -3,8 +3,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -59,7 +62,7 @@ local T = MiniTest.new_set({
       vim.cmd("silent! %bwipeout!")
       vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
       wait_until(function()
@@ -77,10 +80,10 @@ local T = MiniTest.new_set({
           return session.proc_dead
         end, 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
       -- A case sets a winbar of the user's own; the window stays for the files after this one.
       vim.wo.winbar = ""
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()

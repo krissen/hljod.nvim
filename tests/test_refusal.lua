@@ -4,8 +4,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -106,7 +109,7 @@ local T = MiniTest.new_set({
       vim.fn.writefile(lines, proof)
       vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
       wait_until(function()
@@ -124,8 +127,8 @@ local T = MiniTest.new_set({
           return session.proc_dead
         end, 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
-      session = nil
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()
@@ -149,6 +152,7 @@ T["refused attach (audio owned by other buffer) does not mutate buffer or sessio
   MiniTest.expect.equality(attached ~= nil, true)
   local started = hljod.start(bufnr_other)
   MiniTest.expect.equality(started, true)
+  ---@type hljod.Session?
   local s_other = nil
   wait_until(function()
     s_other = hljod.get_session(bufnr_other)

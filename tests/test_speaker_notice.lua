@@ -428,7 +428,7 @@ end
 -- after the line was brought into the state of the row.
 
 local WATCHED_STATES = {
-  { name = "left unfinished", set = function() end, on = 1, elsewhere = 0, away = 0 },
+  { name = "left unfinished", set = function(_) end, on = 1, elsewhere = 0, away = 0 },
   {
     name = "mended",
     set = function(child)

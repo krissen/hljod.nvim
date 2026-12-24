@@ -12,8 +12,11 @@ local parser = require("hljod.parser")
 local helpers = dofile("tests/helpers.lua")
 local wait_until = helpers.wait_until
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -70,7 +73,7 @@ end
 local function winbar_text()
   for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
     if vim.api.nvim_win_is_valid(win) then
-      local value = vim.api.nvim_win_get_option(win, "winbar")
+      local value = vim.api.nvim_get_option_value("winbar", { win = win })
       if value ~= "" then
         return value
       end
@@ -164,7 +167,7 @@ local T = MiniTest.new_set({
       vim.cmd("silent! bwipeout! " .. vim.fn.fnameescape(proof))
       vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
       wait_until(function()
@@ -184,7 +187,7 @@ local T = MiniTest.new_set({
           return session.job == nil
         end, "session stopped", 10000)
       end
-      session = nil
+      session = nil --[[@as hljod.Session?]]
     end,
     post_once = function()
       if fixture_dir then
@@ -264,6 +267,7 @@ T["start after completed cleanup reattaches resources"] = function()
 
   local started = hljod.start(bufnr)
   MiniTest.expect.equality(started, true)
+  ---@type hljod.Session?
   local new_session = nil
   wait_until(function()
     new_session = hljod.get_session(bufnr)
@@ -284,6 +288,7 @@ T["pending restart (stop then start immediately) goes through full lifecycle"] =
   local started = hljod.start(bufnr)
   MiniTest.expect.equality(started, true)
 
+  ---@type hljod.Session?
   local new_session = nil
   wait_until(function()
     new_session = hljod.get_session(bufnr)

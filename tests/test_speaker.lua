@@ -469,6 +469,7 @@ end
 
 -- refusals before any editing
 
+---@type string?
 local fixture_dir = nil
 local counter = 0
 local messages = nil

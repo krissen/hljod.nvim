@@ -8,8 +8,11 @@ local waveform = require("hljod.waveform")
 local follow = require("hljod.follow")
 local parser = require("hljod.parser")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -110,7 +113,7 @@ local T = MiniTest.new_set({
       })
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       MiniTest.expect.equality(hljod.start(bufnr), true)
       local connected = wait_until(function()
         session = hljod.get_session(bufnr)
@@ -133,9 +136,9 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()
@@ -183,7 +186,7 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   -- Loop mode no longer turns the compare overlay on.
   MiniTest.expect.equality(mini_diff_overlay() == true, false)
   MiniTest.expect.equality(loop_mark_rows(), { 2, 3, 4, 5 })
-  local winbar = vim.api.nvim_win_get_option(0, "winbar")
+  local winbar = vim.api.nvim_get_option_value("winbar", { win = 0 })
   MiniTest.expect.equality(winbar:find("LOOP 00:27–00:57", 1, true) ~= nil, true)
   MiniTest.expect.equality(winbar:find("100%", 1, true) ~= nil, true)
 
@@ -200,7 +203,7 @@ T["loop toggle sets ab bounds, seeks back N and lands cursor on heard line"] = f
   MiniTest.expect.equality(session.loop_on, false)
   MiniTest.expect.equality(mini_diff_overlay(), false)
   MiniTest.expect.equality(loop_mark_rows(), {})
-  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("LISTEN", 1, true) ~= nil, true)
+  MiniTest.expect.equality(vim.api.nvim_get_option_value("winbar", { win = 0 }):find("LISTEN", 1, true) ~= nil, true)
 end
 
 T["loop entry uses the fresh time-pos, not the last observed one"] = function()
@@ -491,20 +494,20 @@ T["waveform window opens with configured band height and renders"] = function()
     local details = mark[4]
     if
       details.end_col - mark[3]
-      == vim.str_byteindex(band_lines[mark[2] + 1], pos_char + 1)
-        - vim.str_byteindex(band_lines[mark[2] + 1], pos_char)
+      == vim.str_byteindex(band_lines[mark[2] + 1], "utf-32", pos_char + 1)
+        - vim.str_byteindex(band_lines[mark[2] + 1], "utf-32", pos_char)
     then
       pos_marks[#pos_marks + 1] = mark
     end
     if
-      mark[3] == vim.str_byteindex(band_lines[mark[2] + 1], a_char)
-      and details.end_col == vim.str_byteindex(band_lines[mark[2] + 1], b_char)
+      mark[3] == vim.str_byteindex(band_lines[mark[2] + 1], "utf-32", a_char)
+      and details.end_col == vim.str_byteindex(band_lines[mark[2] + 1], "utf-32", b_char)
     then
       loop_marks[#loop_marks + 1] = mark
     end
   end
   MiniTest.expect.equality(#pos_marks >= 1, true)
-  MiniTest.expect.equality(pos_marks[1][3], vim.str_byteindex(band_lines[pos_marks[1][2] + 1], pos_char))
+  MiniTest.expect.equality(pos_marks[1][3], vim.str_byteindex(band_lines[pos_marks[1][2] + 1], "utf-32", pos_char))
   MiniTest.expect.equality(#loop_marks >= 2, true)
   waveform.close(session)
   MiniTest.expect.equality(session.wave_win, nil)
@@ -684,6 +687,7 @@ T["action notifications carry title and replaceable id, toggleable"] = function(
     true
   )
   vim.notify = original_notify
+  ---@type table?
   local found = nil
   for _, entry in ipairs(messages) do
     if entry.msg == "Speed 70%" then

@@ -170,7 +170,7 @@ local function check_case(case)
   local bufnr = open_case(case)
   local limit = proof_rules.work_limit
   local function run()
-    subs.warn_proof_problems({}, bufnr)
+    subs.warn_proof_problems({} --[[@as any]], bufnr)
   end
   local messages = quietly(function()
     if case.work == "all but one" then

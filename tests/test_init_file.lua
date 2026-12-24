@@ -335,7 +335,7 @@ T["init reports a short write as failure too"] = function()
   local uv = vim.uv or vim.loop
   local orig_write = uv.fs_write
   uv.fs_write = function(fd, data)
-    return orig_write(fd, data:sub(1, 5))
+    return orig_write(fd, (data --[[@as string]]):sub(1, 5)) --[[@as any]]
   end
   local _, status = hljod.init(dir .. "/samtal_raw.json")
   uv.fs_write = orig_write

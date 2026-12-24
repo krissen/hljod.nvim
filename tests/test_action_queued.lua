@@ -9,8 +9,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type integer?
 local bufnr = nil
+---@type hljod.Session?
 local session = nil
 
 local helpers = dofile("tests/helpers.lua")
@@ -57,8 +60,8 @@ local T = MiniTest.new_set({
           return session.proc_dead
         end, 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
-      session = nil
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()

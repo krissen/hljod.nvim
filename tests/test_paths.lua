@@ -3,8 +3,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 local old_cwd = nil
 
@@ -66,7 +69,7 @@ local T = MiniTest.new_set({
       write_proof(fixture_dir .. "/tone_proof.txt")
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
     end,
     post_case = function()
       local s = session or (bufnr and hljod.get_session(bufnr))
@@ -78,8 +81,8 @@ local T = MiniTest.new_set({
           return s.proc_dead
         end, 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
-      session = nil
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
       if old_cwd then
         pcall(vim.cmd.cd, vim.fn.fnameescape(old_cwd))
@@ -155,7 +158,7 @@ T["symlinked and real audio path resolve to the same session key"] = function()
 
   -- Detach, then attach via symlinked path; must map to same session/key.
   player.detach_buffer(bufnr)
-  session = nil
+  session = nil --[[@as hljod.Session?]]
   local session2 = hljod.attach(bufnr, link_dir .. "/other.mp3")
   MiniTest.expect.equality(session2 ~= nil, true)
   local key_link = vim.b[bufnr].hljod_audio_key

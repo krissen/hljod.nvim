@@ -1309,7 +1309,7 @@ T["the save check warns once per problem with the line number"] = function()
   lines = edit(lines, 5, "[00:10.50] SPEAKER_00: Innan dess var jag vikarie i Kristinehamn.")
   local _, bufnr = open_clip(lines)
   local messages = capture_notify(function()
-    subs.warn_proof_problems({}, bufnr)
+    subs.warn_proof_problems({} --[[@as any]], bufnr)
   end)
   -- hljod lists the unknown label and the timestamp that matches nothing together.
   expect.equality(#messages, 2)
@@ -1322,7 +1322,7 @@ end
 T["a clean file gives no message, and a missing JSON skips the machine rules"] = function()
   local dir, bufnr = open_clip(base)
   expect.equality(#capture_notify(function()
-    subs.warn_proof_problems({}, bufnr)
+    subs.warn_proof_problems({} --[[@as any]], bufnr)
   end), 0)
   os.remove(dir .. "/samtal_raw.json")
   vim.api.nvim_buf_set_lines(
@@ -1333,7 +1333,7 @@ T["a clean file gives no message, and a missing JSON skips the machine rules"] =
     { "[00:02.84] Anna: Hur länge har du arbetat på skolan i Ängsbacka?" }
   )
   expect.equality(#capture_notify(function()
-    subs.warn_proof_problems({}, bufnr)
+    subs.warn_proof_problems({} --[[@as any]], bufnr)
   end), 0)
   vim.cmd("bwipeout! " .. bufnr)
 end
@@ -1358,7 +1358,7 @@ T["corrections.json next to the clip is read; an unreadable one warns once"] = f
   vim.fn.writefile({ vim.json.encode({ global = { a = "b" } }) }, dir .. "/corrections.json")
   vim.fn.writefile({ vim.json.encode({}) }, dir .. "/samtal_corrections.json")
   expect.equality(#capture_notify(function()
-    subs.warn_proof_problems({}, bufnr)
+    subs.warn_proof_problems({} --[[@as any]], bufnr)
   end), 0)
   vim.cmd("bwipeout! " .. bufnr)
 end
@@ -1370,7 +1370,7 @@ T["many problems are capped with a count"] = function()
   end
   local _, bufnr = open_clip(lines)
   local messages = capture_notify(function()
-    subs.warn_proof_problems({}, bufnr)
+    subs.warn_proof_problems({} --[[@as any]], bufnr)
   end)
   expect.equality(#messages, 9)
   expect.equality(messages[9]:find("more problems", 1, true) ~= nil, true)
