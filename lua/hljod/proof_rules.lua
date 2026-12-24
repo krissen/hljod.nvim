@@ -1603,7 +1603,7 @@ local function char_info(word)
     end
     -- The different characters as bits (an upper and a lower half, for the table of set bits),
     -- and the most often one of them occurs; no mask for a word with another character.
-    local low, high, most = 0, 0, 0
+    local low, high, most = 0, 0, 0 ---@type integer?, integer?, integer
     for _, char in ipairs(uniq) do
       local at = LETTER_BITS[char]
       if at == nil then
@@ -2977,6 +2977,7 @@ function M.gap_before(lines, lnum, prefix, ctx)
     end
     local triples, _, usable = match_with_offset(proofs, pending)
     local triple
+    ---@cast usable -nil  (given whenever triples is not)
     for _, candidate in ipairs(triples or usable) do
       for _, part in ipairs(candidate.proof.parts) do
         if part.lnum == lnum then
@@ -3183,6 +3184,7 @@ function M.save_problems(lines, ctx)
     local triples, mismatches, usable, paired = match_with_offset(proofs, pending)
     paired = triples or paired
     if not triples then
+      ---@cast mismatches -nil  (given whenever triples is not)
       for _, problem in ipairs(mismatches) do
         found[#found + 1] = problem
       end
@@ -3238,6 +3240,7 @@ function M.save_problems(lines, ctx)
     -- told in file order, whatever the order of judgement was.
     local plans = {}
     signs_cost() -- what is counted from here is this save's
+    ---@cast triples -nil  (usable took its place above)
     for _, triple in ipairs(triples) do
       -- The segment of a line that could not be read is not judged either.
       if not triple.proof.broken then
