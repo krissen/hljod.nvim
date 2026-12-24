@@ -253,6 +253,8 @@ end
 --- init returns nil, "pending" at once: the editor does not wait for the command. The result then goes to
 --- `opts.on_done(path, status)` and a notice. A failed command creates no file. `opts.plain` writes the file
 --- the plugin's own way, without pauses, whatever hljod_command says.
+---@return string? path
+---@return "created"|"exists"|"pending"|"error"|"no_source" status
 function M.init(target, opts)
   opts = opts or {}
   if target == nil or target == "" then
@@ -337,6 +339,7 @@ function M.init(target, opts)
   return write_new_file(sources.proof, tail, table.concat(lines, "\n") .. "\n", #lines, from)
 end
 
+---@return hljod.Session?
 local function attach_buffer(bufnr, audio_override, explicit)
   if hint_missing_proof(bufnr, explicit) and vim.api.nvim_buf_get_name(bufnr):lower():match("%.srt$") then
     -- An srt buffer is not a proofreading buffer; there is nothing to attach.
@@ -477,10 +480,12 @@ local function attach_buffer(bufnr, audio_override, explicit)
   return session
 end
 
+---@return hljod.Session?
 function M.attach(bufnr, audio_override)
   return attach_buffer(bufnr or vim.api.nvim_get_current_buf(), audio_override, true)
 end
 
+---@return hljod.Session?
 function M.get_session(bufnr)
   return player.get_session_for_buffer(bufnr or vim.api.nvim_get_current_buf())
 end

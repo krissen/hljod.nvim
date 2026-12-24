@@ -623,6 +623,7 @@ end
 --- Returns the session, or nil (with a notification) when no audio exists.
 --- An explicit audio override is stored on the buffer and survives
 --- stop/restart; only detach or a new explicit override replaces it.
+---@return hljod.Session?
 function M.attach_buffer(bufnr, audio_override)
   -- plan (no side effects)
   local raw_name = vim.api.nvim_buf_get_name(bufnr)
