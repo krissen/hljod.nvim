@@ -87,7 +87,7 @@ function Ipc:_handle_close()
   end
   self:_fail_pending("connection closed")
   if self.on_close then
-    local on_close = self.on_close
+    local on_close = self.on_close ---@cast on_close -nil
     vim.schedule(on_close)
   end
 end
