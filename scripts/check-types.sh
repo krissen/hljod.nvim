@@ -12,7 +12,7 @@ fail() {
 command -v lua-language-server >/dev/null 2>&1 ||
   fail "lua-language-server not found (CI pins its version in .github/workflows/ci.yml)"
 
-VIMRUNTIME=$(nvim --headless --clean -c 'lua io.write(vim.env.VIMRUNTIME)' -c 'qa!' 2>&1)
+VIMRUNTIME=$(nvim --headless --clean -c 'lua io.write(vim.env.VIMRUNTIME)' -c 'qa!' 2>&1) || true
 export VIMRUNTIME
 [ -d "$VIMRUNTIME/lua" ] || fail "no Neovim runtime (got '$VIMRUNTIME')"
 
