@@ -262,6 +262,7 @@ function M.add(bufnr, motivation, opts)
     end
     if motivation == "bookmarking" and kind == "segment" then
       -- No playback position: a point at the start of the cursor segment.
+      ---@cast segment -nil  (kind "segment" comes with one)
       start, end_ = segment.start, nil
     end
   end
