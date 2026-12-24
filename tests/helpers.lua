@@ -404,4 +404,24 @@ function M.wrong_type_cases(valid)
   return cases
 end
 
+--- A mini.test `filter_cases` for part `i` of `n` (spec "i/n"), so that the n parts together are
+--- every case exactly once. The motion files are split case by case; every other file goes whole
+--- into one part, since its cases may build on each other. nil (no filter) without a spec.
+function M.shard(spec)
+  if spec == nil or spec == "" then
+    return nil
+  end
+  local i, n = spec:match("^(%d+)/(%d+)$")
+  i, n = tonumber(i), tonumber(n)
+  assert(i and i >= 1 and i <= n, "HLJOD_TEST_SHARD must be i/n with 1 <= i <= n, got " .. spec)
+  local seen, last = 0, nil
+  return function(case)
+    local file = case.desc[1]
+    if file:find("test_motions", 1, true) or file ~= last then
+      seen, last = seen + 1, file
+    end
+    return (seen - 1) % n == i - 1
+  end
+end
+
 return M

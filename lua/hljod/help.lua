@@ -50,6 +50,7 @@ M.GROUPS = {
     title = "Moving and reading",
     actions = { "follow_toggle", "compare_toggle", "next_unreviewed", "prev_unreviewed" },
     notes = {
+      "w b e ge, ) ( and is as skip the timestamp and the label; an operator stops at the end of its line.",
       function()
         if config.current.save_warnings ~= "messages" then
           return "Problems in the file are diagnostics: ]d and [d move between them, Ctrl-W d shows one."

@@ -723,4 +723,137 @@ function M.json_to_proof_lines(data)
   return lines
 end
 
+-- ---------------------------------------------------------------------------
+-- Where the text of a line is, and where its sentences begin: the one definition the word and
+-- sentence keys (motions.lua) read, so that nothing else knows the format of a line.
+-- ---------------------------------------------------------------------------
+
+--- A reader of the text parts of `lines` (a list; `labels` as for parse_lines). `span(lnum)` is
+--- `first, stop`: the 0-based byte column where the text of line `lnum` begins, and the column
+--- after its last character that is not a space (stop >= first; equal for a line with no text).
+--- The text of a timestamped line starts after the timestamp and the label (an empty label, or a
+--- label with nothing after it, has no text); a line that starts with a speaker label the reader
+--- knows, after the first timestamped line, starts after that label; any other line is all text.
+--- Nil for a line that is not in `lines`. The reader's `stamped` says whether any line is timestamped. The speakers are collected once, when the reader is made;
+--- each line is read when it is asked for.
+function M.text_reader(lines, labels)
+  local known = known_speakers(lines, labels)
+  local first_stamp = nil
+  for index, line in ipairs(lines) do
+    if M.parse_line(line) then
+      first_stamp = index
+      break
+    end
+  end
+  local cache = {}
+  --- `stamped` is whether the lines have a timestamped line at all; without one nothing is a prefix.
+  local reader = { stamped = first_stamp ~= nil }
+  function reader.span(lnum)
+    local cached = cache[lnum]
+    if cached then
+      return cached[1], cached[2]
+    end
+    local line = lines[lnum]
+    if not line then
+      return nil
+    end
+    local bom = line:sub(1, 3) == "\239\187\191" and 3 or 0
+    local first = 0
+    local segment = M.parse_line(line, known)
+    -- a timestamp whose space has been trimmed off the end of the line has no text either
+    local bare = not segment and M.parse_line(line .. " ", known)
+    if segment then
+      first = segment.text_col0 + bom
+    elseif bare and bare.text == "" then
+      first = #line
+    elseif first_stamp and lnum > first_stamp then
+      local _, text = speaker_label_of(line, known)
+      if text then
+        first = #line - #text
+      elseif empty_speaker_label(line, known) then
+        first = #line
+      end
+    end
+    local stop = #M.flat_spaces(line):match("^(.-)%s*$")
+    if stop < first then
+      stop = first
+    end
+    cache[lnum] = { first, stop }
+    return first, stop
+  end
+  return reader
+end
+
+-- What may follow the full stop that ends a sentence and still belongs to it: closing quotes and
+-- brackets (hljod: SENTENCE_CLOSERS), and the marks that close a stretch (`*so.*`, `so.↑`).
+local SENTENCE_CLOSERS = {
+  '"',
+  "'",
+  "\226\128\157",
+  "\226\128\153",
+  "\194\187",
+  ")",
+  "]",
+  ">",
+  "*",
+  "\226\134\145",
+  "\226\134\147",
+}
+
+--- Whether a word ends a sentence: after the closing marks it ends in `.`, `?` or `!`, but not
+--- in two dots or more (a pause, hljod#13), and it is not inside a bracketed mark (`[laughs.]`,
+--- `<laughs.>`, which `depth` says: the number of marks still open before the word, and a word
+--- that opens one it does not close). A word that ends in `=` (the speaker goes straight on) or
+--- in a timed pause `(2 s)` is not a full stop, so it does not end one.
+local function ends_a_sentence(word, depth)
+  local changed = true
+  while changed do
+    changed = false
+    for _, closer in ipairs(SENTENCE_CLOSERS) do
+      if #word > #closer and word:sub(-#closer) == closer then
+        word = word:sub(1, -#closer - 1)
+        changed = true
+      end
+    end
+  end
+  if depth > 0 or not word:match("[.?!]$") or word:match("%.%.$") then
+    return false
+  end
+  local _, opened = word:gsub("[%[<]", "")
+  local _, closed = word:gsub("[%]>]", "")
+  return opened <= closed
+end
+
+--- The sentences of the text of one line: `line`, from byte `first` to byte `stop` (the columns
+--- text_reader gives). A list of { start, stop, next }, 0-based byte columns: where the sentence
+--- begins (its first character, a mark before its first word included: `*so*`, `↑so`,
+--- `[hesitantly:] so`), the column after its last non-space character, and where the next one
+--- begins (or `stop` for the last). Words are cut as Python's str.split() cuts them (word_spans).
+--- A sentence ends at a word that ends in a full stop, a question mark or an exclamation mark,
+--- and a closing mark after it belongs to the sentence; see ends_a_sentence for what does not end
+--- one. Abbreviations are not known: `t.ex.` before a space ends one, as in Vim.
+function M.sentences(line, first, stop)
+  local out = {}
+  local current = nil
+  local depth = 0
+  for _, span in ipairs(M.word_spans(line:sub(1, stop), first + 1)) do
+    local word = line:sub(span[1], span[2])
+    if not current then
+      current = { start = span[1] - 1 }
+      out[#out + 1] = current
+    end
+    current.stop = span[2]
+    if ends_a_sentence(word, depth) then
+      current = nil
+    end
+    for char in word:gmatch("[%[<%]>]") do
+      depth = (char == "[" or char == "<") and depth + 1 or math.max(0, depth - 1)
+    end
+  end
+  for index, sentence in ipairs(out) do
+    sentence.next = out[index + 1] and out[index + 1].start or stop
+  end
+  return out
+end
+
 return M
