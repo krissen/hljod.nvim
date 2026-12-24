@@ -5,8 +5,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -74,7 +77,7 @@ local T = MiniTest.new_set({
       vim.fn.writefile(lines, proof)
       vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
       local connected = wait_until(function()
@@ -106,9 +109,9 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()

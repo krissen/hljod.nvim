@@ -8,8 +8,11 @@ local hljod = require("hljod")
 local player = require("hljod.player")
 local waveform = require("hljod.waveform")
 
+---@type string?
 local fixture_dir = nil
+---@type integer?
 local bufnr = nil
+---@type hljod.Session?
 local session = nil
 local orig_compute = nil
 local calls = nil
@@ -58,7 +61,7 @@ local T = MiniTest.new_set({
       })
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
     end,
     post_case = function()
       waveform.compute_peaks = orig_compute
@@ -70,8 +73,8 @@ local T = MiniTest.new_set({
           return session.proc_dead
         end, 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
-      session = nil
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()

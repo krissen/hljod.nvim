@@ -64,6 +64,7 @@ end
 --- Mark every proofreading line inside the loop span with its own highlight
 --- group and a sign-column marker. No-op when the
 --- loop is off.
+---@param session hljod.Session
 function M.apply_loop_range(session)
   ensure_loop_hl()
   local bufnr = session.bufnr
@@ -75,6 +76,7 @@ function M.apply_loop_range(session)
     return
   end
   local first = parser.line_for_time(session.time_table, session.loop_a) or session.time_table[1]
+  ---@type { lnum: integer }?
   local last = parser.line_for_time(session.time_table, session.loop_b - 1e-6) or first
   if last then
     for _, segment in ipairs(session.segments) do
@@ -109,6 +111,7 @@ function M.apply_loop_range(session)
   end
 end
 
+---@param session hljod.Session
 function M.clear_loop_range(session)
   local bufnr = session and session.bufnr
   if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
@@ -177,6 +180,7 @@ end
 --- Updates extmarks for the session buffer and, when following, the cursor.
 --- opts.move_cursor == false recomputes the marking only (used by
 --- rebuild_table on text changes, which must never move the cursor, D1).
+---@param session hljod.Session
 function M.on_time_pos(session, opts)
   local bufnr = session.bufnr
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -242,6 +246,7 @@ function M.on_time_pos(session, opts)
   return true
 end
 
+---@param session hljod.Session
 function M.clear_session(session)
   local bufnr = session.bufnr
   if bufnr then

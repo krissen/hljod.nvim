@@ -5,9 +5,13 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
+---@type string?
 local coverage_file = nil
 
 local function run_system(command)
@@ -125,6 +129,7 @@ local T = MiniTest.new_set({
         return session ~= nil and session.ipc ~= nil and session.ipc.connected
       end, "connected", 10000)
       helpers.wait_ready(player, session, { pause = true })
+      ---@cast session hljod.Session  (the wait above set it)
       wait_until(function()
         return session.paused == true
       end, "pause observed")
@@ -143,7 +148,7 @@ local T = MiniTest.new_set({
           return session.proc_dead
         end, 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
       session = nil
       bufnr = nil
     end,

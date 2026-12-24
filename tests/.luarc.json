@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime.version": "LuaJIT",
+  "diagnostics.globals": ["vim", "MiniTest"],
+  "diagnostics.disable": ["need-check-nil", "duplicate-set-field"],
+  "workspace.library": ["$VIMRUNTIME/lua", "../lua"],
+  "workspace.checkThirdParty": false,
+  "type.weakNilCheck": true
+}

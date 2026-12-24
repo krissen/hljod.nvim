@@ -9,7 +9,7 @@ local parser = harness.load("parser")
 
 local manifest_path = arg[1]
 if not manifest_path then
-  vim.api.nvim_err_writeln("usage: nvim --headless --noplugin -u NONE -l scripts/proof_lines.lua <manifest.json>")
+  io.stderr:write("usage: nvim --headless --noplugin -u NONE -l scripts/proof_lines.lua <manifest.json>" .. "\n")
   os.exit(2)
 end
 local function read_json(path)

@@ -114,11 +114,11 @@ T["it is the reading of the check: what is not marked is read as words, and noth
     { "*", "*", "↑", "↓", "(", ")", "<", ">", "[", "]", "..", ".", "=", "2 s", " ", " ", " ", "a", "b:", "å" }
   local signs = 0
   for _ = 1, 3000 do
-    local text = {}
+    local chosen = {}
     for index = 1, 3 + pick(12) do
-      text[index] = pieces[pick(#pieces)]
+      chosen[index] = pieces[pick(#pieces)]
     end
-    text = table.concat(text):gsub("^%s+", ""):gsub("%s+$", "")
+    local text = table.concat(chosen):gsub("^%s+", ""):gsub("%s+$", "")
     local line = "[00:00.00] " .. text
     local parts = { { lnum = 1, speaker = "", text = text, text_col0 = 11 } }
     -- The text with everything that is marked as a note taken away: what is left is words to the

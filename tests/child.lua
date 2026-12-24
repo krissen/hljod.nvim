@@ -6,6 +6,7 @@ local helpers = dofile("tests/helpers.lua")
 
 local M = {}
 
+---@type string?
 local fixture_dir = nil
 local counter = 0
 M.children = {}

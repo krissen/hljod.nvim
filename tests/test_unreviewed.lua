@@ -28,6 +28,7 @@ local LINES = {
 }
 local UNREVIEWED = { 4, 7, 8 }
 
+---@type string?
 local fixture_dir = nil
 local counter = 0
 local messages = nil
@@ -317,7 +318,7 @@ end
 T["the winbar never shows 100 % while a segment is unreviewed"] = function()
   local status = require("hljod.status")
   local function bar(percent)
-    return status.format({ state = "idle", coverage_percent = percent, speed_cache = 1 })
+    return status.format({ state = "idle", coverage_percent = percent, speed_cache = 1 } --[[@as any]])
   end
   eq(bar(99.4):find("listened 99 %", 1, true) ~= nil, true)
   eq(bar(99.5):find("listened 99 %", 1, true) ~= nil, true)

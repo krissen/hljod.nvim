@@ -8,6 +8,7 @@ local socket_path = vim.fn.getcwd() .. "/.tmp/tests/ipc-" .. tostring(vim.fn.get
 
 local server = nil
 local connections = {}
+---@type hljod.Ipc?
 local client = nil
 
 local function wait_until(condition, timeout_ms)

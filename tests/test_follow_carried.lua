@@ -81,7 +81,7 @@ end
 -- earlier changes: { name, function(child) run in normal mode with the buffer current }
 -- or, when `elsewhere` is set, run with another buffer current.
 local CHANGES = {
-  { name = "no change", run = function() end },
+  { name = "no change", run = function(_) end },
   {
     name = "dd",
     run = function(child)
@@ -122,7 +122,7 @@ local CHANGES = {
   },
   {
     name = "an API edit from another buffer",
-    run = function() end,
+    run = function(_) end,
     elsewhere = function(child)
       child.lua("vim.api.nvim_buf_set_lines(_G.proof_buf, 2, 3, false, { 'api edit' })")
     end,

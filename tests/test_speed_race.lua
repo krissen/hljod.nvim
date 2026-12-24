@@ -6,10 +6,14 @@ local wait_property = function(session_, name, predicate, what, timeout_ms)
   return helpers.wait_property(player, session_, name, predicate, what, timeout_ms)
 end
 
+---@type string?
 local fixture_dir = nil
 local real_mpv = nil
+---@type string?
 local original_path = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -87,7 +91,7 @@ local T = MiniTest.new_set({
       if fixture_dir then
         vim.fn.delete(fixture_dir, "rf")
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
     end,
     post_once = function()
       vim.env.PATH = original_path

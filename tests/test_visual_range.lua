@@ -12,8 +12,11 @@ local hljod = require("hljod")
 local keys = require("hljod.keys")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -171,9 +174,9 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()
@@ -235,7 +238,7 @@ T["visual loop key loops the selected span, from the first segment to the end of
     true
   )
   MiniTest.expect.equality(vim.fn.mode(), "n")
-  local winbar = vim.api.nvim_win_get_option(0, "winbar")
+  local winbar = vim.api.nvim_get_option_value("winbar", { win = 0 })
   MiniTest.expect.equality(winbar:find("LOOP 00:04–00:08", 1, true) ~= nil, true)
 end
 
@@ -502,7 +505,7 @@ T["compare key turns the overlay on and off, independent of loop"] = function()
   map.callback()
   MiniTest.expect.equality(mini_diff_overlay(), true)
   MiniTest.expect.equality(session.compare_on, true)
-  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("COMPARE", 1, true) ~= nil, true)
+  MiniTest.expect.equality(vim.api.nvim_get_option_value("winbar", { win = 0 }):find("COMPARE", 1, true) ~= nil, true)
   -- Loop on and off leaves the overlay alone.
   MiniTest.expect.equality(
     run(function(cb)
@@ -521,7 +524,7 @@ T["compare key turns the overlay on and off, independent of loop"] = function()
   map.callback()
   MiniTest.expect.equality(mini_diff_overlay(), false)
   MiniTest.expect.equality(session.compare_on, false)
-  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("COMPARE", 1, true) == nil, true)
+  MiniTest.expect.equality(vim.api.nvim_get_option_value("winbar", { win = 0 }):find("COMPARE", 1, true) == nil, true)
 end
 
 T["loop alone does not turn the compare overlay on"] = function()
@@ -570,7 +573,7 @@ T["compare survives stop, restart through a play key and mpv death"] = function(
   end, "mpv died")
   vim.notify = original_notify
   MiniTest.expect.equality(mini_diff_overlay(), true)
-  MiniTest.expect.equality(vim.api.nvim_win_get_option(0, "winbar"):find("COMPARE", 1, true) ~= nil, true)
+  MiniTest.expect.equality(vim.api.nvim_get_option_value("winbar", { win = 0 }):find("COMPARE", 1, true) ~= nil, true)
   -- Detach still turns it off.
   player.detach_buffer(bufnr)
   MiniTest.expect.equality(mini_diff_overlay() == true, false)

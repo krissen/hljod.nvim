@@ -121,6 +121,7 @@ end
 --- within a reply, and a line that gets or loses a timestamp or a label changes the one above it and
 --- the one below. A speaker the clip did not have can make a label of a line anywhere, so then all
 --- are.
+---@param session hljod.Session
 function M.refresh(session, bufnr)
   if not config.current.marks_display or session.bufnr ~= bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return

@@ -327,7 +327,8 @@ end
 
 local function changed_lines(lines, ref)
   local hunks =
-    vim.diff(table.concat(ref, "\n") .. "\n", table.concat(lines, "\n") .. "\n", { result_type = "indices" })
+    ---@diagnostic disable-next-line: deprecated -- vim.text.diff is newer than what runs the tests
+    vim.diff(table.concat(ref, "\n") .. "\n", table.concat(lines, "\n") .. "\n", { result_type = "indices" }) --[[@as integer[][] ]]
   local changed = 0
   for _, h in ipairs(hunks) do
     changed = changed + math.max(h[2], h[4])

@@ -21,8 +21,9 @@ local diff = harness.load("diff")
 local script = arg[1]
 local seeds = tonumber(arg[2]) or 5
 if not script then
-  vim.api.nvim_err_writeln(
+  io.stderr:write(
     "usage: nvim --headless --noplugin -u NONE -l scripts/measure-compare-ref.lua <transcript2pandoc.py> [seeds]"
+      .. "\n"
   )
   os.exit(2)
 end

@@ -218,7 +218,7 @@ end
 
 --- UUID version 4 as a `urn:uuid:` id.
 function M.new_id()
-  local bytes = vim.uv.random(16)
+  local bytes = assert(vim.uv.random(16))
   local hex = {}
   for i = 1, 16 do
     local byte = bytes:byte(i)

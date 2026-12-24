@@ -286,11 +286,11 @@ local function over_lines(kind, how, operator, count, key)
       end
       for row = first, last, step do
         -- past the end the command takes the last line again
-        pcall(vim.cmd, math.min(row, vim.api.nvim_buf_line_count(0)) .. "normal " .. vim.keycode(keys))
+        pcall(vim.cmd --[[@as function]], math.min(row, vim.api.nvim_buf_line_count(0)) .. "normal " .. vim.keycode(keys))
       end
       return true
     end
-    return pcall(vim.cmd, how)
+    return pcall(vim.cmd --[[@as function]], how)
   ]==]
   prompted = false
   prepare(lines, true)

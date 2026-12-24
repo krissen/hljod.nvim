@@ -3,8 +3,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type integer?
 local bufnr = nil
+---@type hljod.Session?
 local session = nil
 
 local helpers = dofile("tests/helpers.lua")
@@ -65,12 +68,12 @@ local T = MiniTest.new_set({
       })
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
     end,
     post_case = function()
       helpers.detach_and_wait(player, bufnr, session)
-      pcall(vim.cmd, "silent! %bwipeout!")
-      session = nil
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()

@@ -4,11 +4,16 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
 local real_mpv = nil
+---@type string?
 local original_path = nil
+---@type integer?
 local bufnr_a = nil
+---@type integer?
 local bufnr_b = nil
+---@type hljod.Session?
 local session = nil
 
 local helpers = dofile("tests/helpers.lua")
@@ -76,7 +81,7 @@ local T = MiniTest.new_set({
       bufnr_a = vim.api.nvim_get_current_buf()
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/b_proof.txt"))
       bufnr_b = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
     end,
     post_case = function()
       vim.env.PATH = original_path
@@ -91,10 +96,10 @@ local T = MiniTest.new_set({
           return session.job == nil
         end, "stopped", 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
       bufnr_a = nil
       bufnr_b = nil
-      session = nil
+      session = nil --[[@as hljod.Session?]]
     end,
     post_once = function()
       vim.env.PATH = original_path

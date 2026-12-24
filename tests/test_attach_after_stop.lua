@@ -3,7 +3,9 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -69,7 +71,7 @@ local T = MiniTest.new_set({
           return session.proc_dead
         end, 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
       bufnr = nil
     end,
     post_once = function()

@@ -17,7 +17,7 @@ local damaged_timestamp = harness.optional("parser", "damaged_timestamp")
 
 local path = arg[1]
 if not path then
-  vim.api.nvim_err_writeln("usage: nvim --headless --noplugin -u NONE -l scripts/read_marks.lua <cases.json>")
+  io.stderr:write("usage: nvim --headless --noplugin -u NONE -l scripts/read_marks.lua <cases.json>" .. "\n")
   os.exit(2)
 end
 local file = assert(io.open(path, "rb"))

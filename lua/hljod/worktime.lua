@@ -81,6 +81,7 @@ local function to_record(decoded)
   if not start or not end_ or end_ < start then
     return nil
   end
+  ---@type table<string, any>
   local record = { run = decoded.run, start = start, ["end"] = end_, focus_events = decoded.focus_events == true }
   for _, name in ipairs(LISTS) do
     local list = decoded[name] or {}
@@ -338,6 +339,7 @@ end
 
 --- Write the open piece as it is at `seen`, and go on with an empty one from there.
 local function write(open)
+  ---@type table<string, any>
   local record = { run = state.run, start = open.start, ["end"] = open.seen, focus_events = state.focus_seen }
   for _, name in ipairs(LISTS) do
     record[name] = {}
@@ -469,6 +471,7 @@ function M.tick()
   local _, _, session = target()
   local pos = session and session.paused == false and session.last_time_pos or nil
   if pos and open.pos and pos ~= open.pos and open.seen > before and before >= open.start then
+    ---@cast session -nil  (pos came from it)
     note(open, session.loop_on and "loop" or "play", before, open.seen)
     open.touched = true
   end
@@ -545,7 +548,7 @@ end
 
 --- :HljodWorktime [minutes].
 function M.show(arg)
-  local minutes = config.current.worktime_idle_minutes
+  local minutes = config.current.worktime_idle_minutes ---@type number?
   if arg and arg ~= "" then
     minutes = tonumber(arg)
     if not minutes or not (minutes > 0 and minutes < math.huge) then

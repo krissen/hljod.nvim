@@ -5,8 +5,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -75,7 +78,7 @@ local T = MiniTest.new_set({
       vim.fn.writefile(lines, proof)
       vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
       local connected = wait_until(function()
@@ -107,9 +110,9 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()
@@ -162,6 +165,7 @@ T["seek relative notify formats the actual delta"] = function()
     return done
   end)
   vim.notify = original_notify
+  ---@type table?
   local found = nil
   for _, msg in ipairs(messages) do
     if msg:find("+10 s", 1, true) then
@@ -265,6 +269,7 @@ T["follow_cursor config initializes new sessions"] = function()
   })
   local started = hljod.start(bufnr)
   MiniTest.expect.equality(started, true)
+  ---@type hljod.Session?
   local new_session = nil
   local connected = wait_until(function()
     new_session = hljod.get_session(bufnr)
@@ -282,6 +287,7 @@ T["restart after stop rebinds autocommands to the new session"] = function()
   player.stop(session)
   local started = hljod.start(bufnr)
   MiniTest.expect.equality(started, true)
+  ---@type hljod.Session?
   local new_session = nil
   local connected = wait_until(function()
     new_session = hljod.get_session(bufnr)
@@ -341,6 +347,7 @@ T["explicit audio attachment survives stop/start and pending restart"] = functio
   MiniTest.expect.equality(attached.audio, other)
   local started0 = hljod.start(bufnr)
   MiniTest.expect.equality(started0, true)
+  ---@type hljod.Session?
   local s1 = nil
   wait_until(function()
     s1 = hljod.get_session(bufnr)
@@ -361,6 +368,7 @@ T["explicit audio attachment survives stop/start and pending restart"] = functio
   end, "stopped", 10000)
   local started = hljod.start(bufnr)
   MiniTest.expect.equality(started, true)
+  ---@type hljod.Session?
   local s2 = nil
   wait_until(function()
     s2 = hljod.get_session(bufnr)
@@ -380,6 +388,7 @@ T["explicit audio attachment survives stop/start and pending restart"] = functio
   player.stop(old)
   local started2 = hljod.start(bufnr)
   MiniTest.expect.equality(started2, true)
+  ---@type hljod.Session?
   local s3 = nil
   wait_until(function()
     s3 = hljod.get_session(bufnr)

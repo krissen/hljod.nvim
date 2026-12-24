@@ -5,8 +5,11 @@ local hljod = require("hljod")
 local keys = require("hljod.keys")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local helpers = dofile("tests/helpers.lua")
@@ -64,7 +67,7 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
       hljod.setup({})
       session, bufnr = nil, nil

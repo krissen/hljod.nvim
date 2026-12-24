@@ -261,8 +261,19 @@ function M.waveform_height()
   return M.current.waveform_rows + M.current.waveform_span_rows + M.current.waveform_time_rows
 end
 
+---@class hljod.Layout
+---@field dir string
+---@field stem string
+---@field original_srt string
+---@field revised_srt string
+---@field coverage string
+---@field worktime string
+---@field annotations string
+---@field audio? string
+
 --- Resolve the full file layout for a proofreading buffer path.
 --- The audio file is the first existing file among audio_exts (or nil).
+---@return hljod.Layout
 function M.derive_paths(proof_path)
   local normalized = paths.normalize(proof_path) or proof_path
   local dir = vim.fn.fnamemodify(normalized, ":h")

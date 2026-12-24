@@ -13,7 +13,7 @@ local root = named and named ~= "" and vim.fn.fnamemodify(named, ":p"):gsub("/$"
 function M.load(name)
   local path = root .. "/lua/hljod/" .. name .. ".lua"
   if not vim.uv.fs_stat(path) then
-    vim.api.nvim_err_writeln("no such file: " .. path)
+    io.stderr:write("no such file: " .. path .. "\n")
     os.exit(2)
   end
   return require("hljod." .. name)
@@ -23,7 +23,7 @@ end
 function M.optional(from, name)
   local fn = M.load(from)[name]
   if not fn then
-    vim.api.nvim_err_writeln("lacks: " .. from .. "." .. name)
+    io.stderr:write("lacks: " .. from .. "." .. name .. "\n")
   end
   return fn
 end

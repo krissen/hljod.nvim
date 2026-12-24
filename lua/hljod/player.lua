@@ -14,6 +14,7 @@ local waveform = require("hljod.waveform")
 local worktime = require("hljod.worktime")
 
 local M = {}
+---@type table<string, hljod.Session>
 M.sessions = {}
 
 local OBSERVE_TIME_POS_ID = 1
@@ -47,6 +48,7 @@ function M.socket_path_for(audio_path)
   return "/tmp/hljod-" .. hash .. ".sock"
 end
 
+---@return hljod.Session?
 function M.get_session_for_buffer(bufnr)
   local key = vim.b[bufnr].hljod_audio_key
   if key then
@@ -55,6 +57,7 @@ function M.get_session_for_buffer(bufnr)
   return nil
 end
 
+---@param session hljod.Session
 local function session_buffer(session)
   if session and session.bufnr and vim.api.nvim_buf_is_valid(session.bufnr) then
     return session.bufnr
@@ -72,6 +75,8 @@ end
 M.session_buffers = session_buffers
 
 --- Guard for async callbacks. Returns false when the callback should stop.
+---@param session hljod.Session
+---@param proc hljod.Process?
 function M.callback_live(session, proc, bufnr, err)
   if err ~= nil then
     return false
@@ -108,6 +113,7 @@ end
 --- belonging to the current process is callback_live's job. They
 --- are monotonic per session and never reset (survives process
 --- changes and detach; a stale token can never collide).
+---@param session hljod.Session
 function M.writes_live(session, token, property)
   return session ~= nil
     and token ~= nil
@@ -124,6 +130,8 @@ M.STALE_ERR = "stale"
 --- mpv's own error, STALE_ERR when the process or buffer changed, or
 --- SUPERSEDED_ERR when a newer user action wrote the property. An
 --- abandoned chain never reports success.
+---@param session hljod.Session
+---@param proc hljod.Process?
 function M.chain_abort(session, proc, bufnr, err, token, property)
   if err ~= nil then
     return err
@@ -140,6 +148,8 @@ end
 --- chain_abort for every property the action's token covers: a step
 --- that waited (for the duration, say) must not write on after a newer
 --- action took over any of them.
+---@param session hljod.Session
+---@param proc hljod.Process?
 local function chain_abort_any(session, proc, bufnr, err, token)
   for property in pairs(token or {}) do
     local abort = M.chain_abort(session, proc, bufnr, err, token, property)
@@ -150,10 +160,9 @@ local function chain_abort_any(session, proc, bufnr, err, token)
   return nil
 end
 
+---@param session hljod.Session
+---@return table<string, integer>
 local function begin_writes(session, properties)
-  if session == nil then
-    return nil
-  end
   session.property_generation = session.property_generation or {}
   local token = {}
   for _, property in ipairs(properties) do
@@ -169,6 +178,7 @@ end
 
 --- Add the pause write to a token made without it (the loop key decides
 --- its direction after it has been pressed).
+---@param session hljod.Session
 local function claim_pause(session, token)
   token.pause = begin_writes(session, { "pause" }).pause
 end
@@ -181,6 +191,7 @@ local function announce_segments_changed(bufnr)
 end
 
 --- Set the known duration; a change is announced for the session's buffers.
+---@param session hljod.Session
 local function set_duration(session, value)
   if session.duration == value then
     return
@@ -209,6 +220,7 @@ local function buffer_follow_choice(bufnr)
   return config.current.follow_cursor
 end
 
+---@param session hljod.Session
 function M.buf_state(session, bufnr)
   if not session then
     return nil
@@ -225,6 +237,7 @@ end
 --- segments, so the two cannot disagree. Only closed spans count (the
 --- span being listened to is counted once it closes). nil when no
 --- coverage is loaded.
+---@param session hljod.Session
 local function coverage_derive(session)
   if not session.bufnr or not session.coverage_spans then
     return nil
@@ -238,6 +251,7 @@ local function coverage_derive(session)
 end
 
 --- Recompute the listened share from the loaded spans and the segments.
+---@param session hljod.Session
 local function coverage_recompute(session)
   local result = coverage_derive(session)
   if not result then
@@ -250,6 +264,7 @@ end
 
 --- Load the coverage file once per binding (a malformed line is skipped
 --- with one warning per load).
+---@param session hljod.Session
 local function coverage_load(session)
   if session.coverage_spans ~= nil or not session.coverage_path then
     return
@@ -265,6 +280,7 @@ local function coverage_load(session)
 end
 
 --- Append a closed span to the coverage file and to the loaded spans.
+---@param session hljod.Session
 local function coverage_record(session, span)
   if not span or not session.coverage_path then
     return
@@ -281,6 +297,7 @@ local function coverage_record(session, span)
 end
 
 --- Close the open span, if any, and record it.
+---@param session hljod.Session
 local function coverage_close(session)
   if session.coverage_tracker then
     coverage_record(session, coverage.close(session.coverage_tracker))
@@ -289,6 +306,7 @@ end
 
 --- The speed mpv reports, not the one last requested: a refused or
 --- not yet applied speed change must not label a span.
+---@param session hljod.Session
 local function coverage_speed(session)
   return session.mpv_speed or 1.0
 end
@@ -298,6 +316,7 @@ local function coverage_mode(session)
 end
 
 --- Rebuild segments and the time table from a buffer's current lines.
+---@param session hljod.Session
 function M.rebuild_table(session, bufnr)
   bufnr = bufnr or session.bufnr
   if not session or session.bufnr ~= bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -338,6 +357,7 @@ end
 --- before TextChanged has rebuilt the table. An unchanged buffer is left
 --- alone, so nothing a rebuild redoes (the compare overlay a user turned
 --- off by hand) is touched.
+---@param session hljod.Session
 function M.refresh_table(session, bufnr)
   bufnr = bufnr or (session and session.bufnr)
   if session and bufnr and session.bufnr == bufnr and vim.api.nvim_buf_is_valid(bufnr) then
@@ -358,12 +378,13 @@ end
 -- via session.send_command), so there are no per-call-site nil checks.
 local NOT_RUNNING_ERR = "mpv is not running"
 
+---@param session hljod.Session
 local function fail_queue(session, err)
   local queue = session.command_queue
   session.command_queue = {}
   for _, item in ipairs(queue) do
     if item.cb then
-      local cb = item.cb
+      local cb = item.cb ---@cast cb -nil
       vim.schedule(function()
         cb(err)
       end)
@@ -373,6 +394,7 @@ end
 
 --- The not-running warning, once per state entry (set_state clears the
 --- flag on connect) and never after an explicit stop.
+---@param session hljod.Session
 local function warn_not_running(session)
   if not session.not_running_warned and not session.stop_requested then
     session.not_running_warned = true
@@ -400,6 +422,7 @@ end
 M.dispatch = dispatch
 M.NOT_RUNNING_ERR = NOT_RUNNING_ERR
 
+---@param session hljod.Session
 local function flush_queue(session)
   local queue = session.command_queue
   session.command_queue = {}
@@ -408,6 +431,7 @@ local function flush_queue(session)
   end
 end
 
+---@param session hljod.Session
 local function set_state(session, state)
   session.state = state
   if state == "connected" then
@@ -418,6 +442,98 @@ local function set_state(session, state)
   end
 end
 
+---@class hljod.Span
+---@field from number
+---@field to? number
+
+--- One per audio file, made by new_session; detach clears what belongs to the buffer.
+---@class hljod.Session
+---@field key string
+---@field audio string
+---@field socket_path string
+---@field proof_path? string
+---@field worktime_path? string
+---@field coverage_path string
+---@field original_srt? string
+---@field revised_srt? string
+---@field bufnr? integer
+---@field segments hljod.Segment[]
+---@field time_table hljod.TimeEntry[]
+---@field lines string[]
+---@field current_lnum? integer
+---@field table_tick? integer
+---@field marks_dirty? boolean
+---@field cursor_pending? boolean
+---@field process? hljod.Process
+---@field job? integer
+---@field proc_dead boolean
+---@field ipc hljod.Ipc
+---@field state "idle"|"connecting"|"connected"|"dead"|"stopped"
+---@field command_queue { command: any[], cb?: function }[]
+---@field send_command fun(command: any[], cb?: function): boolean?
+---@field property_generation table<string, integer>
+---@field not_running_warned boolean
+---@field generation integer
+---@field start_generation integer
+---@field cleaned? boolean
+---@field stop_requested? boolean
+---@field restart_pending? boolean
+---@field pending_play? { run: fun(), cb?: function }
+---@field lifecycle_start? fun(bufnr: integer)
+---@field finish_connect? function
+---@field duration? number
+---@field last_time_pos? number
+---@field paused? boolean
+---@field pause_note? { pos: number, moves: integer, moved: boolean }
+---@field resume_pending? { token: table<string, integer>, at: integer }
+---@field play_span? hljod.Span
+---@field play_until? hljod.Span
+---@field own_seeks? integer
+---@field seeks_unanswered? integer
+---@field moves? integer
+---@field mpv_speed? number
+---@field speed_cache? number
+---@field speed_choice? number
+---@field follow_cursor? string|boolean
+---@field coverage_tracker hljod.Tracker
+---@field coverage_spans? table[]
+---@field coverage_percent? number
+---@field loop_on boolean
+---@field loop_a? number
+---@field loop_b? number
+---@field sub_ids? { revised?: integer, original?: integer }
+---@field subs_ready? boolean
+---@field pending_sub_reload? boolean
+---@field check_due? boolean
+---@field save_check_failed? boolean
+---@field corrections_warned? string
+---@field machine_cache? { path: string, key: string?, segments: table[]? }
+---@field clip_labels? table<string, boolean>
+---@field compare_on? boolean
+---@field diff_warned? boolean
+---@field ref_lines? string[]
+---@field ref_base? string[]
+---@field pause_ref? integer|string[]|false  the fetch under way, its lines, or false when it failed
+---@field peaks? number[]
+---@field peak_max? number
+---@field peaks_started? boolean
+---@field peaks_warned? boolean
+---@field wave_buf? integer
+---@field wave_win? integer
+---@field wave_dirty? boolean
+---@field wave_view_start? number
+---@field wave_view_seconds? number
+---@field wave_last_col? integer
+---@field wave_last_view_start? number
+---@field wave_last_width? integer
+---@field wave_last_loop_a? number
+---@field wave_last_loop_b? number
+---@field wave_last_duration? number
+---@field wave_rendered_peaks? number[]
+---@field wave_last_buf? integer
+
+---@param layout hljod.Layout
+---@return hljod.Session
 local function new_session(layout)
   local session = {
     key = audio_key(layout.audio),
@@ -465,6 +581,25 @@ local function new_session(layout)
   return session
 end
 
+--- One per mpv started for a session.
+---@class hljod.Process
+---@field session hljod.Session
+---@field generation integer
+---@field start_generation integer
+---@field job? integer
+---@field ipc hljod.Ipc
+---@field owns_socket boolean
+---@field stop_requested boolean
+---@field load_failed boolean
+---@field load_error_notified boolean
+---@field connect_error? string
+---@field log_tail string[]
+---@field speed_target_touched boolean
+---@field subs_generation integer
+---@field cleaned boolean
+
+---@return hljod.Process
+---@param session hljod.Session
 local function new_process(session, generation, start_generation)
   return {
     session = session,
@@ -488,6 +623,7 @@ end
 --- Returns the session, or nil (with a notification) when no audio exists.
 --- An explicit audio override is stored on the buffer and survives
 --- stop/restart; only detach or a new explicit override replaces it.
+---@return hljod.Session?
 function M.attach_buffer(bufnr, audio_override)
   -- plan (no side effects)
   local raw_name = vim.api.nvim_buf_get_name(bufnr)
@@ -520,6 +656,7 @@ function M.attach_buffer(bufnr, audio_override)
   end
 
   -- commit
+  ---@cast key -nil  (derived.audio was checked above)
   if old_key and old_key ~= key then
     M.detach_buffer(bufnr)
     -- Detach clears the buffer choice; restore the chosen value.
@@ -556,6 +693,7 @@ function M.attach_buffer(bufnr, audio_override)
   return session
 end
 
+---@param session hljod.Session
 local function mpv_args(session)
   local cfg = config.current
   local args = {
@@ -580,6 +718,7 @@ local function mpv_args(session)
   return args
 end
 
+---@param session hljod.Session
 local function on_detach(session)
   local bufnr = session.bufnr
   coverage_close(session)
@@ -642,6 +781,7 @@ local function on_detach(session)
   session.pending_sub_reload = nil
 end
 
+---@param session hljod.Session
 local function on_process_exit(session)
   coverage_close(session)
   -- Process state: dies with the process and is cleared with its display.
@@ -677,6 +817,7 @@ local function on_process_exit(session)
   waveform.update(session)
 end
 
+---@param session hljod.Session
 local function on_process_connect(session)
   -- Buffer choice applied on every new process at connect.
   local proc = session.process
@@ -704,6 +845,8 @@ end
 --- session's process fields are cleared too; without it (stop
 --- requested while mpv still exits) the process reference stays
 --- until the exit path finalizes it.
+---@param session hljod.Session
+---@param proc hljod.Process?
 local function end_process(session, proc, stop_requested, clear_fields)
   if proc then
     proc.stop_requested = stop_requested
@@ -729,6 +872,7 @@ local function end_process(session, proc, stop_requested, clear_fields)
   end
 end
 
+---@param proc hljod.Process
 local function cleanup_process(proc)
   if proc.cleaned then
     return false
@@ -765,6 +909,7 @@ end
 
 --- Run the play action kept for a deferred restart, if any. The action
 --- looks its session up again by buffer, since a restart may replace it.
+---@param session hljod.Session
 local function run_pending_play(session)
   local pending = session.pending_play
   session.pending_play = nil
@@ -775,17 +920,19 @@ end
 
 --- Drop the play action kept for a deferred restart without running it,
 --- reporting err to its callback (on a later tick, exactly once).
+---@param session hljod.Session
 local function fail_pending_play(session, err)
   local pending = session.pending_play
   session.pending_play = nil
   if pending and pending.cb then
-    local cb = pending.cb
+    local cb = pending.cb ---@cast cb -nil
     vim.schedule(function()
       cb(err)
     end)
   end
 end
 
+---@param session hljod.Session
 local function maybe_restart_after_process(session)
   if not session.restart_pending then
     return false
@@ -806,6 +953,7 @@ local function maybe_restart_after_process(session)
   return false
 end
 
+---@param proc hljod.Process
 local function finalize_dead_current_process(proc)
   local session = proc.session
   local was_current = cleanup_process(proc)
@@ -839,6 +987,7 @@ local function finalize_dead_current_process(proc)
   end
 end
 
+---@param session hljod.Session
 local function cleanup_session(session)
   local proc = session.process
   local restart_buf = session.restart_pending and session.bufnr or nil
@@ -849,6 +998,7 @@ local function cleanup_session(session)
   on_detach(session)
 
   if had_process then
+    ---@cast proc -nil  (had_process says so)
     end_process(session, proc, true, false)
     if was_connected then
       proc.ipc:send({ "quit" })
@@ -921,6 +1071,7 @@ end
 --- reached the end of the selected span. Positions before the span
 --- start (reports that were already in flight when the seek was sent)
 --- do not count. Cleared when it fires and by begin_writes.
+---@param session hljod.Session
 function M.check_play_until(session, pos)
   local boundary = session.play_until
   if not boundary or pos < boundary.from - 0.5 then
@@ -932,6 +1083,7 @@ function M.check_play_until(session, pos)
   end
 end
 
+---@param session hljod.Session
 local function on_time_pos(session, data)
   if type(data) ~= "number" then
     -- Transient "unavailable" events arrive around seeks; the last
@@ -961,6 +1113,7 @@ end
 --- Pause state from mpv: pausing closes the open span, resuming opens a
 --- new one at the last known position (a seek made while paused has
 --- already moved it).
+---@param session hljod.Session
 local function on_pause(session, data)
   if type(data) ~= "boolean" then
     return
@@ -985,6 +1138,7 @@ end
 
 --- Speed reported by mpv. A change while playing is picked up by the next
 --- position event, which gives the two spans a shared boundary.
+---@param session hljod.Session
 local function on_speed(session, data)
   if type(data) == "number" and data > 0 then
     session.mpv_speed = data
@@ -993,6 +1147,7 @@ end
 
 --- Seek and playback-restart events bound spans (user seeks, play from
 --- line and A-B loop wraps all emit them).
+---@param session hljod.Session
 local function on_coverage_event(session, event_name)
   if event_name == "seek" then
     local answered = (session.own_seeks or 0) - (session.seeks_unanswered or 0)
@@ -1015,6 +1170,7 @@ local function on_coverage_event(session, event_name)
   end
 end
 
+---@param session hljod.Session
 function M.get_property(session, name, cb)
   return dispatch(session, { "get_property", name }, cb)
 end
@@ -1023,6 +1179,7 @@ function M.set_property(session, name, value, cb)
   return dispatch(session, { "set_property", name, value }, cb)
 end
 
+---@param session hljod.Session
 local function session_current(session, generation)
   return session ~= nil
     and M.sessions[session.key] == session
@@ -1033,6 +1190,7 @@ local function buffer_owns_session(session, bufnr)
   return vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].hljod_audio_key == session.key and session.bufnr == bufnr
 end
 
+---@param session hljod.Session
 local function launch(session, generation, start_generation)
   generation = generation or session.generation
   start_generation = start_generation or session.start_generation
@@ -1426,6 +1584,7 @@ end
 ---              been told why, once, and cb gets NOT_RUNNING_ERR on a later
 ---              tick: the action ends here and must dispatch nothing, or
 ---              dispatch would add a contradicting not-running notice.
+---@param session hljod.Session
 local function start_for_play(session, bufnr, rerun, cb)
   if session.state ~= "idle" and session.state ~= "stopped" and session.state ~= "dead" then
     return nil
@@ -1461,6 +1620,7 @@ end
 --- own window). A seek the listener asked for (user) also counts as a move:
 --- the resume rewind is not made from a pause the position was moved in,
 --- even by a seek that landed where it started.
+---@param session hljod.Session
 local function send_seek(session, command, cb, user)
   if user then
     session.moves = (session.moves or 0) + 1
@@ -1516,6 +1676,7 @@ local RESUME_PENDING_MS = 2000
 ---     listening began and also when that makes short pauses creep back;
 ---     never before the start of a loop span, of the lines played once
 ---     (play_span), or of the file.
+---@param session hljod.Session
 local function resume_target(session, note, pos, rewind)
   if type(pos) ~= "number" or note == nil or type(note.pos) ~= "number" then
     return nil
@@ -1548,6 +1709,7 @@ end
 --- heard from the old place. A newer action that took over the position
 --- (a seek key, loop off) leaves the user's request to play standing: the
 --- unpause goes out without the seek, as without the rewind.
+---@param session hljod.Session
 local function resume_key(session, note, rewind, cb)
   local proc, bound = session.process, session.bufnr
   local token = begin_writes(session, { "position", "pause" })
@@ -1765,6 +1927,7 @@ function M.speed_step(session_or_bufnr, delta_percent, cb)
   return accepted
 end
 
+---@param session hljod.Session
 function M.segment_for_line(session, bufnr, lnum)
   local bstate = M.buf_state(session, bufnr)
   if not bstate then
@@ -1891,6 +2054,7 @@ function M.play_from_start(session_or_bufnr, cb)
   end, true)
 end
 
+---@param session hljod.Session
 local function move_cursor_to_entry(bufnr, session, entry, keep_column)
   if not entry then
     return
@@ -1900,6 +2064,7 @@ local function move_cursor_to_entry(bufnr, session, entry, keep_column)
   follow.set_cursor(bufnr, entry.lnum, col, keep_column)
 end
 
+---@param session hljod.Session
 local function set_loop_bounds(session, start_t, end_t, cb, token)
   local proc = session.process
   local bufnr = session.bufnr
@@ -1933,6 +2098,8 @@ end
 --- on. entry (optional) is the time-table entry the cursor moves to.
 --- Returns false when dispatch refused the first command (it has then
 --- already reported to cb).
+---@param session hljod.Session
+---@param proc hljod.Process?
 local function engage_loop(session, bufnr, proc, bound, token, start_t, end_t, entry, cb)
   local accepted = set_loop_bounds(session, start_t, end_t, function(err_bounds)
     local abort_bounds = M.chain_abort(session, proc, bound, err_bounds, token, "position")
@@ -2367,6 +2534,7 @@ function M.goto_unreviewed(bufnr, direction, count)
 end
 
 --- Move the cursor to the line being heard, as turning follow on does.
+---@param session hljod.Session
 local function sync_cursor_to_heard_line(session, bufnr)
   if session.last_time_pos == nil or session.loop_on then
     return
@@ -2387,6 +2555,7 @@ local editing = {}
 --- Turning it on while a mode that holds the cursor is on (follow.moves_in: insert, visual, the
 --- command line ...) does not move the cursor: the first position event after the mode is left
 --- does.
+---@param session hljod.Session
 local function set_follow(session, bufnr, on)
   local target = session.bufnr or bufnr
   session.follow_cursor = on
@@ -2499,7 +2668,8 @@ vim.api.nvim_create_autocmd("ModeChanged", {
   group = typing_group,
   callback = function()
     local session, bufnr = typing_session()
-    local old, new = vim.v.event.old_mode, vim.v.event.new_mode
+    local event = vim.v.event --[[@as table]]
+    local old, new = event.old_mode, event.new_mode
     if new == "n" then
       -- Insert or replace mode ends with the text already changed and no typing known (carried
       -- in, and the text and <Esc> were in the typeahead, so no TextChangedI came): that was

@@ -42,7 +42,7 @@ local function check_optional()
   local diff = has("mini.diff")
   -- The global is what mini.diff's setup() leaves behind.
   -- selene: allow(global_usage)
-  local set_up = _G.MiniDiff ~= nil
+  local set_up = rawget(_G, "MiniDiff") ~= nil
   if diff and set_up then
     vim.health.ok("mini.diff: compare with the machine text")
   elseif diff and config.current.diff_overlay then
@@ -118,6 +118,7 @@ local function check_configuration()
     vim.health.warn(("hljod_command: %q cannot be run; :HljodInit! writes the file without it"):format(command[1]))
   end
   for index = 2, command and #command or 0 do
+    ---@cast command -nil  (no rounds without one)
     if command[index]:match("%.py$") and vim.fn.filereadable(command[index]) ~= 1 then
       clean = false
       vim.health.warn(("hljod_command: %q cannot be read"):format(command[index]))

@@ -189,7 +189,7 @@ local function hint_missing_proof(bufnr, explicit)
         "no proofreading file for %s yet; run :HljodInit to create %s from %s",
         stem,
         vim.fn.fnamemodify(sources.proof, ":t"),
-        vim.fn.fnamemodify(sources.json or sources.srt, ":t")
+        vim.fn.fnamemodify((sources.json or sources.srt) --[[@as string]], ":t")
       )
     )
   end
@@ -253,6 +253,8 @@ end
 --- init returns nil, "pending" at once: the editor does not wait for the command. The result then goes to
 --- `opts.on_done(path, status)` and a notice. A failed command creates no file. `opts.plain` writes the file
 --- the plugin's own way, without pauses, whatever hljod_command says.
+---@return string? path
+---@return "created"|"exists"|"pending"|"error"|"no_source" status
 function M.init(target, opts)
   opts = opts or {}
   if target == nil or target == "" then
@@ -333,9 +335,11 @@ function M.init(target, opts)
     )
     return nil, (sources.json or sources.srt) and "error" or "no_source"
   end
+  ---@cast lines -nil  (set with `from`)
   return write_new_file(sources.proof, tail, table.concat(lines, "\n") .. "\n", #lines, from)
 end
 
+---@return hljod.Session?
 local function attach_buffer(bufnr, audio_override, explicit)
   if hint_missing_proof(bufnr, explicit) and vim.api.nvim_buf_get_name(bufnr):lower():match("%.srt$") then
     -- An srt buffer is not a proofreading buffer; there is nothing to attach.
@@ -351,7 +355,7 @@ local function attach_buffer(bufnr, audio_override, explicit)
   -- restarts go through init.start (attach + player.start), not
   -- player.start alone.
   session.lifecycle_start = function(buf)
-    return M.start(buf)
+    M.start(buf)
   end
   keys.apply(bufnr, actions_for(bufnr))
   require("hljod.motions").attach(bufnr)
@@ -476,10 +480,12 @@ local function attach_buffer(bufnr, audio_override, explicit)
   return session
 end
 
+---@return hljod.Session?
 function M.attach(bufnr, audio_override)
   return attach_buffer(bufnr or vim.api.nvim_get_current_buf(), audio_override, true)
 end
 
+---@return hljod.Session?
 function M.get_session(bufnr)
   return player.get_session_for_buffer(bufnr or vim.api.nvim_get_current_buf())
 end
@@ -598,7 +604,7 @@ end
 --- :HljodNextUnreviewed / :HljodPrevUnreviewed [count]. A count is a
 --- positive whole number; anything else is refused with a message.
 local function unreviewed_command(direction, arg)
-  local count = 1
+  local count = 1 ---@type number?
   if arg ~= "" then
     count = tonumber(arg)
     if not count or count < 1 or count ~= math.floor(count) then

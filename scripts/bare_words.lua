@@ -6,7 +6,7 @@ local bare_words = harness.required("proof_rules", "bare_words")
 
 local path = arg[1]
 if not path then
-  vim.api.nvim_err_writeln("usage: nvim --headless --noplugin -u NONE -l scripts/bare_words.lua <file>")
+  io.stderr:write("usage: nvim --headless --noplugin -u NONE -l scripts/bare_words.lua <file>" .. "\n")
   os.exit(2)
 end
 local out = {}

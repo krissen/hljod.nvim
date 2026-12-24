@@ -59,7 +59,7 @@ function M.sequence(lines, machine, labels)
   local entries = {}
   local previous = ""
   for _, segment in ipairs(parser.parse_lines(lines, labels)) do
-    local base = segment.parts[1].speaker
+    local base = segment.parts[1].speaker ---@type string?
     local base_source = "label"
     if base == "" then
       base = machine_speaker(by_start, segment.start)
@@ -69,6 +69,7 @@ function M.sequence(lines, machine, labels)
         base_source = "carried"
       end
     end
+    ---@cast base -nil  (previous is a string)
     for _, part in ipairs(segment.parts) do
       local speaker, source = base, base_source
       if part.speaker ~= "" then
@@ -929,6 +930,7 @@ end
 
 --- The label of the written line, written with the width the clip's labels have, in the undo
 --- step of the line itself. Only the label is touched, and the cursor stays on its character.
+---@param session? hljod.Session
 local function normalise_written(bufnr, lnum, session)
   local entry = written[bufnr]
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
@@ -948,7 +950,7 @@ local function normalise_written(bufnr, lnum, session)
   local on_line = vim.api.nvim_get_current_buf() == bufnr and vim.api.nvim_win_get_cursor(0)[1] == lnum
   local col = on_line and vim.api.nvim_win_get_cursor(0)[2] or nil
   vim.api.nvim_buf_call(bufnr, function()
-    pcall(vim.cmd, "undojoin")
+    pcall(vim.cmd --[[@as function]], "undojoin")
     vim.api.nvim_buf_set_text(bufnr, lnum - 1, 0, lnum - 1, #label, { replacement })
   end)
   if col then
@@ -1221,14 +1223,16 @@ local function arm(bufnr)
   map_emptying(bufnr)
   vim.on_key(function()
     if armed[vim.api.nvim_get_current_buf()] and editing_mode() then
-      pcall(vim.cmd, "undojoin")
+      pcall(vim.cmd --[[@as function]], "undojoin")
     end
   end, key_namespace)
   vim.api.nvim_create_autocmd("ModeChanged", {
     group = group,
     buffer = bufnr,
     callback = function()
-      if vim.v.event.new_mode == "n" then
+      if
+        (vim.v.event --[[@as table]]).new_mode == "n"
+      then
         -- Leaving insert mode through the snippet's own steps passes normal mode on the way to
         -- the next field; only the mode after the dust has settled counts.
         vim.schedule(function()
@@ -1291,6 +1295,7 @@ local function expand(label, third, bufnr)
   local kind, luasnip = engine()
   local body = M.snippet_body(label, third)
   if kind == "luasnip" then
+    ---@cast luasnip -nil  (engine() gives the module with "luasnip")
     luasnip.lsp_expand(body)
     local node = luasnip.session and luasnip.session.current_nodes[bufnr]
     local snippet = node and node.parent and node.parent.snippet

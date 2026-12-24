@@ -269,7 +269,8 @@ T["diff reference pairs close cues in time order"] = function()
   local session = { original_srt = srt_path, bufnr = bufnr, lines = proof }
   local ref = diff.ref_lines(session, bufnr)
   local hunks =
-    vim.diff(table.concat(ref, "\n") .. "\n", table.concat(pristine, "\n") .. "\n", { result_type = "indices" })
+    ---@diagnostic disable-next-line: deprecated -- vim.text.diff is newer than what runs the tests
+    vim.diff(table.concat(ref, "\n") .. "\n", table.concat(pristine, "\n") .. "\n", { result_type = "indices" }) --[[@as integer[][] ]]
   local changed = 0
   for _, h in ipairs(hunks) do
     changed = changed + math.max(h[2], h[4])
@@ -351,7 +352,8 @@ T["overlay reference pairs cues to proofreading lines by time (A1 matrix)"] = fu
     local session = { original_srt = "tests/fixtures/samtal/samtal.srt", bufnr = bufnr, lines = lines }
     local ref = diff.ref_lines(session, bufnr)
     local hunks =
-      vim.diff(table.concat(ref, "\n") .. "\n", table.concat(lines, "\n") .. "\n", { result_type = "indices" })
+      ---@diagnostic disable-next-line: deprecated -- vim.text.diff is newer than what runs the tests
+      vim.diff(table.concat(ref, "\n") .. "\n", table.concat(lines, "\n") .. "\n", { result_type = "indices" }) --[[@as integer[][] ]]
     local changed = 0
     for _, h in ipairs(hunks) do
       changed = changed + math.max(h[2], h[4])

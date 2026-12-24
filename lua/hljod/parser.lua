@@ -235,12 +235,35 @@ end
 local MEMORY_LIMIT, ENTRY_COST = 16 * 1024 * 1024, 200
 local memory, remembered = {}, 0
 
+---@class hljod.Part
+---@field lnum integer
+---@field speaker string
+---@field text string
+---@field text_col0 integer 0-based byte column of the text
+
+--- What parse_line reads out of a timestamped line.
+---@class hljod.Line
+---@field start number
+---@field speaker string
+---@field text string
+---@field text_col0 integer
+
+--- A line as parse_lines gives it, with what continues it.
+---@class hljod.Segment : hljod.Line
+---@field lnum integer
+---@field parts hljod.Part[]
+
+---@class hljod.TimeEntry
+---@field start number
+---@field lnum integer
+
 --- Parse one line. Returns { start, speaker, text, text_col0 } or nil, a new table every time.
 --- text_col0 is the 0-based byte column where the text part starts.
 --- `known` is an optional set of speaker labels: "[ts] LABEL:" with nothing after the colon is
 --- a label with no text when LABEL is a SPEAKER_00-style label or in `known` (hljod reads it so
 --- since krissen/hljod#26: the words of that segment go to the speaker of the next line), and
 --- otherwise text that happens to end in a colon.
+---@return hljod.Line?
 function M.parse_line(line, known)
   if type(line) ~= "string" then
     return nil
@@ -351,12 +374,13 @@ end
 --- `labels` is an optional set of the clip's own speaker labels (proof_rules.known_labels):
 --- a line that starts with one is a speaker change like one that starts with a label found
 --- on a timestamped line. Without it only those and SPEAKER_00-style labels count.
+---@return hljod.Segment[]
 function M.parse_lines(lines, labels)
   local known = known_speakers(lines, labels)
   local segments = {}
   local current = nil
   for i, line in ipairs(lines) do
-    local segment = M.parse_line(line, known)
+    local segment = M.parse_line(line, known) --[[@as hljod.Segment?]]
     if segment then
       segment.lnum = i
       segment.parts = {
@@ -466,6 +490,8 @@ function M.unparsed_warning(bad)
 end
 
 --- Time table sorted by start time; entries keep their buffer line number.
+---@param segments hljod.Segment[]
+---@return hljod.TimeEntry[]
 function M.build_time_table(segments)
   local entries = {}
   for _, segment in ipairs(segments) do
@@ -481,6 +507,8 @@ function M.build_time_table(segments)
 end
 
 --- Binary search: last entry with start <= time, or nil before the first.
+---@param time_table hljod.TimeEntry[]
+---@return hljod.TimeEntry?
 function M.line_for_time(time_table, time)
   local lo, hi, found = 1, #time_table, nil
   while lo <= hi do

@@ -193,7 +193,7 @@ T["operators: cw asks about the whole character under the cursor (a ring, a quot
         failures[#failures + 1] = keys .. " at " .. col
       end
     end
-    col = col + #vim.fn.strpart(text, col, 1, true)
+    col = col + #vim.fn.strpart(text, col, 1, 1)
   end
   eq(failures, {})
 end
@@ -334,8 +334,8 @@ T["two cancels before the event loop gets a turn leave 'cpoptions' as it was"] =
     vim.fn.setreg("q", "db")
     type_at(1, #prefix + 2, "db")
     vim.api.nvim_win_set_cursor(0, { 1, #prefix })
-    pcall(vim.cmd, "normal " .. keys) -- the interrupt() that ends a macro reaches the caller
-    pcall(vim.cmd, "normal " .. keys) -- the interrupt() that ends a macro reaches the caller
+    pcall(vim.cmd --[[@as function]], "normal " .. keys) -- the interrupt() that ends a macro reaches the caller
+    pcall(vim.cmd --[[@as function]], "normal " .. keys) -- the interrupt() that ends a macro reaches the caller
     vim.wait(20)
     eq({ keys, vim.o.cpoptions, lines_now()[1] }, { keys, cpoptions, prefix .. "b c" })
   end
@@ -379,7 +379,7 @@ T["a key that fails in a macro ends the macro, not the command that runs it"] = 
     open({ prefix .. "ett 1" })
     vim.fn.setreg("q", macro)
     vim.cmd("messages clear")
-    local ok = pcall(vim.cmd, "%normal @q")
+    local ok = pcall(vim.cmd --[[@as function]], "%normal @q")
     local reported = vim.api.nvim_exec2("messages", { output = true }).output
     vim.cmd("normal! " .. vim.keycode("<Esc>"))
     eq({ macro, ok, reported, lines_now()[1] }, { macro, true, "", prefix .. "ett 1" })
@@ -597,7 +597,7 @@ T["comments: the word keys and the operators are Vim's on the text alone"] = fun
         then
           failures[#failures + 1] = string.format("%s from (%d,%d)", keys, index, col)
         end
-        col = col + #vim.fn.strpart(row[2], col, 1, true)
+        col = col + #vim.fn.strpart(row[2], col, 1, 1)
       end
     end
   end

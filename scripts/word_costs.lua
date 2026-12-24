@@ -8,7 +8,7 @@ local cost_unbounded = harness.required("proof_rules", "word_change_cost_unbound
 
 local path = arg[1]
 if not path then
-  vim.api.nvim_err_writeln("usage: nvim --headless --noplugin -u NONE -l scripts/word_costs.lua <file>")
+  io.stderr:write("usage: nvim --headless --noplugin -u NONE -l scripts/word_costs.lua <file>" .. "\n")
   os.exit(2)
 end
 local out = {}

@@ -25,8 +25,11 @@ local hljod = require("hljod")
 local player = require("hljod.player")
 local parser = require("hljod.parser")
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 local real_ei = vim.o.eventignore
 
@@ -100,7 +103,7 @@ local T = MiniTest.new_set({
       vim.fn.delete(fixture_dir .. "/tone_coverage.jsonl")
       vim.cmd.edit(vim.fn.fnameescape(fixture_dir .. "/tone_proof.txt"))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       eq(hljod.start(bufnr), true)
       wait_until(function()
         session = hljod.get_session(bufnr)
@@ -120,9 +123,9 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()

@@ -7,6 +7,7 @@ local player = require("hljod.player")
 local status = require("hljod.status")
 local helpers = dofile("tests/helpers.lua")
 
+---@type string?
 local dir
 
 local function winbar(win)

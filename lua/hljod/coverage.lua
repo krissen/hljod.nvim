@@ -297,9 +297,13 @@ function M.unreviewed_target(result, current, direction, count)
   return indexes[position % n + 1], wrapped
 end
 
+---@class hljod.Tracker
+---@field span? { start: number, last: number, speed: number, mode: string }
+
 -- Span tracker: a small state machine fed with position events.
 
 --- A fresh tracker with no open span.
+---@return hljod.Tracker
 function M.new_tracker()
   return { span = nil }
 end

@@ -81,9 +81,9 @@ local function stops_of(view, lnum, big)
   local starts, ends = {}, {}
   local previous, last, offset = 0, 0, first
   for _, char in ipairs(vim.fn.split(view.lines[lnum]:sub(first + 1, stop), "\\zs")) do
-    local class = view.classes[char]
+    local class = view.classes[char] ---@type integer
     if not class then
-      class = vim.fn.charclass(char)
+      class = vim.fn.charclass(char) --[[@as integer]]
       view.classes[char] = class
     end
     if big and class ~= 0 then

@@ -1,11 +1,27 @@
 -- Persistent mpv JSON IPC over a vim.uv pipe.
 -- One connection per session: observe_property registrations survive
 -- across commands only while the connection stays open.
+---@class hljod.Ipc
+---@field pipe? uv.uv_pipe_t
+---@field connected boolean
+---@field connecting boolean
+---@field closed boolean
+---@field buffer string
+---@field pending table<integer, function>
+---@field observers table
+---@field queue { command: any[], cb?: function }[]
+---@field next_id integer
+---@field timer? uv.uv_timer_t
+---@field on_close? function
+---@field on_event? function
+---@field connect_attempt integer
+---@field socket_path? string
 local Ipc = {}
 Ipc.__index = Ipc
 
 local DEFAULT_DELAYS = { 0, 50, 100, 200, 400, 800, 800, 800, 1000, 1000, 1500, 1500 }
 
+---@return hljod.Ipc
 function Ipc.new()
   return setmetatable({
     pipe = nil,
@@ -71,7 +87,7 @@ function Ipc:_handle_close()
   end
   self:_fail_pending("connection closed")
   if self.on_close then
-    local on_close = self.on_close
+    local on_close = self.on_close ---@cast on_close -nil
     vim.schedule(on_close)
   end
 end
@@ -96,7 +112,7 @@ function Ipc:_process_line(line)
       observer(message.data, message.name)
     end)
   elseif message.event and message.event ~= "property-change" and self.on_event then
-    local on_event = self.on_event
+    local on_event = self.on_event ---@cast on_event -nil
     vim.schedule(function()
       on_event(message.event, message)
     end)
@@ -188,7 +204,7 @@ function Ipc:_try_connect(path, callbacks, delays)
     return
   end
   self.connect_attempt = self.connect_attempt + 1
-  local pipe = vim.uv.new_pipe(false)
+  local pipe = assert(vim.uv.new_pipe(false))
   pipe:connect(path, function(err)
     if self.closed then
       pcall(function()
@@ -209,7 +225,7 @@ function Ipc:_try_connect(path, callbacks, delays)
         self:_handle_close()
         return
       end
-      local timer = vim.uv.new_timer()
+      local timer = assert(vim.uv.new_timer())
       self.timer = timer
       timer:start(delays[attempt], 0, function()
         timer:close()
@@ -264,9 +280,9 @@ function Ipc.probe(path, cb)
     end)
     return
   end
-  local pipe = vim.uv.new_pipe(false)
+  local pipe = assert(vim.uv.new_pipe(false))
   local done = false
-  local timer = vim.uv.new_timer()
+  local timer = assert(vim.uv.new_timer())
   local function finish(result)
     if done then
       return

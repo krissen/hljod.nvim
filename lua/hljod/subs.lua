@@ -21,6 +21,7 @@ local function write_atomic(path, text)
   return true
 end
 
+---@param session hljod.Session
 local function last_end_for(session, segments)
   if session.duration then
     return session.duration
@@ -35,6 +36,7 @@ end
 --- Generate the revised srt from buffer lines. Returns true on success, and the lines it could not
 --- read (parser.unparsed_lines).
 --- One session owns one buffer; the saved buffer writes the revised srt.
+---@param session hljod.Session
 function M.write_revised(session, bufnr)
   bufnr = bufnr or session.bufnr
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -97,6 +99,7 @@ end
 
 --- The machine transcript (WhisperX JSON) of the clip, parsed once per change of
 --- the file. Nil when the clip has no usable JSON: the rules that need it are skipped.
+---@param session hljod.Session
 local function machine_segments(session, json_path)
   local key = stat_key(json_path)
   local cache = session.machine_cache
@@ -114,6 +117,7 @@ end
 
 --- The decoded corrections file next to the clip, or nil. A file that cannot be
 --- read warns once per version of the file.
+---@param session hljod.Session
 local function corrections_file(session, path)
   local data, err = read_json_file(path)
   if data ~= nil and (type(data) ~= "table" or data[1] ~= nil) then
@@ -142,6 +146,7 @@ end
 --- { segments = the machine transcript, corrections = the decoded corrections file }, each nil
 --- when the clip has none (or it cannot be read). `unreadable` is the name of a corrections file that
 --- is there and cannot be read. The files are parsed once per change.
+---@param session hljod.Session
 function M.clip_context(session, bufnr)
   local name = vim.api.nvim_buf_get_name(bufnr)
   local dir, stem = paths.clip_stem(name, config.current.proof_suffix, config.current.audio_exts)
@@ -161,6 +166,7 @@ end
 --- cache), so it is done at attach, at save, when the buffer is entered again or Neovim gets
 --- focus, and by the speaker keys; never per cursor move or edit. Returns the clip context
 --- and whether the set changed.
+---@param session hljod.Session
 function M.refresh_labels(session, bufnr)
   local ok, ctx = pcall(M.clip_context, session, bufnr)
   if not ok then
@@ -176,6 +182,7 @@ end
 --- its problems, the lines the reader skips though hljod accepts them, and what was not checked.
 --- The entries that save_problems did not make have `extra` set. `unparsed` is what
 --- parser.unparsed_lines gave for these lines, when the caller has it.
+---@param session hljod.Session
 local function check(session, bufnr, unparsed)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local unreadable
@@ -235,6 +242,7 @@ end
 --- Check the saved buffer, once, and say what was found, as `save_warnings` has it: diagnostics and
 --- one short message, a message for each problem, or diagnostics and those messages. Never blocks
 --- the save. The rule set lives in proof_rules.save_problems.
+---@param session hljod.Session
 function M.warn_proof_problems(session, bufnr, unparsed)
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return
@@ -259,6 +267,7 @@ end
 
 --- Check a buffer that has just been attached or read again, without a message, once Neovim has
 --- shown it. A save in between has already done it.
+---@param session hljod.Session
 function M.check_soon(session, bufnr)
   if config.current.save_warnings == "messages" then
     return
@@ -275,6 +284,7 @@ end
 --- BufWritePost handler: regenerate and reload the primary track in mpv.
 -- Reload is queued until track selection is ready so it never lands on
 -- the wrong (auto-selected) track during startup.
+---@param session hljod.Session
 function M.on_buf_write(session, bufnr)
   if not session then
     return
@@ -308,6 +318,8 @@ end
 
 --- Select the revised and original subtitle tracks by track-list id.
 --- (sub-add with "auto" alone selects nothing in mpv 0.42 headless.)
+---@param session hljod.Session
+---@param proc hljod.Process?
 function M.select_tracks(session, done, proc, bufnr)
   local player = require("hljod.player")
   proc = proc or session.process
@@ -437,6 +449,7 @@ function M.select_tracks(session, done, proc, bufnr)
 end
 
 --- Load revised (and optionally original) subtitles and select them.
+---@param session hljod.Session
 function M.load_tracks(session, done)
   local player = require("hljod.player")
   local proc = session.process

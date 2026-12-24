@@ -3,8 +3,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type integer?
 local bufnr_a = nil
+---@type integer?
 local bufnr_b = nil
 
 local helpers = dofile("tests/helpers.lua")
@@ -66,7 +69,7 @@ local T = MiniTest.new_set({
       if bufnr_a and vim.api.nvim_buf_is_valid(bufnr_a) then
         pcall(player.detach_buffer, bufnr_a)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
       bufnr_a = nil
       bufnr_b = nil
     end,

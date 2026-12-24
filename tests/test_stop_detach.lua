@@ -3,8 +3,11 @@
 local hljod = require("hljod")
 local player = require("hljod.player")
 
+---@type string?
 local fixture_dir = nil
+---@type integer?
 local bufnr = nil
+---@type hljod.Session?
 local session = nil
 
 local helpers = dofile("tests/helpers.lua")
@@ -66,7 +69,7 @@ local T = MiniTest.new_set({
       vim.cmd("silent! %bwipeout!")
       vim.cmd.edit(vim.fn.fnameescape(proof))
       bufnr = vim.api.nvim_get_current_buf()
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       local started = hljod.start(bufnr)
       MiniTest.expect.equality(started, true)
       wait_until(function()
@@ -86,9 +89,9 @@ local T = MiniTest.new_set({
           return session.job == nil
         end, "stopped", 5000)
       end
-      pcall(vim.cmd, "silent! %bwipeout!")
+      pcall(vim.cmd --[[@as function]], "silent! %bwipeout!")
       bufnr = nil
-      session = nil
+      session = nil --[[@as hljod.Session?]]
     end,
     post_once = function()
       if fixture_dir then

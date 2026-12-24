@@ -13,10 +13,14 @@ local player = require("hljod.player")
 
 local NOT_RUNNING = "mpv is not running"
 
+---@type string?
 local fixture_dir = nil
 local real_mpv = nil
+---@type string?
 local original_path = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local PRISTINE = {
@@ -257,9 +261,9 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
-      session = nil
+      session = nil --[[@as hljod.Session?]]
       bufnr = nil
     end,
     post_once = function()

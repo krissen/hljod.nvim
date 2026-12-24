@@ -16,8 +16,11 @@ local PRISTINE = {
   "[00:25.00] SPEAKER_01: revised segment six",
 }
 
+---@type string?
 local fixture_dir = nil
+---@type hljod.Session?
 local session = nil
+---@type integer?
 local bufnr = nil
 
 local function run_system(command)
@@ -98,6 +101,7 @@ local T = MiniTest.new_set({
         error("mpv session did not connect")
       end
       helpers.wait_ready(player, session, { pause = true })
+      ---@cast session hljod.Session  (the wait above set it)
       wait_until(function()
         return session.sub_ids ~= nil and session.sub_ids.original ~= nil
       end, "original subtitle track selected")
@@ -112,7 +116,7 @@ local T = MiniTest.new_set({
         end, 5000)
       end
       if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.cmd, "bwipeout! " .. bufnr)
+        pcall(vim.cmd --[[@as function]], "bwipeout! " .. bufnr)
       end
       session = nil
       bufnr = nil
