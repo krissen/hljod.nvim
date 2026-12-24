@@ -21,7 +21,7 @@ local function load_mini_diff(session)
   end
   local ok, mini_diff = pcall(require, "mini.diff")
   if not ok then
-    warn_once(session, "hljod: mini.diff not available (overlay disabled); see README")
+    warn_once(session, "hljod: mini.diff not available (overlay disabled); see :help hljod-compare")
     return nil
   end
   return mini_diff
@@ -230,7 +230,7 @@ function M.set_overlay(session, bufnr, enabled)
   end
   local ok = pcall(mini_diff.set_ref_text, bufnr, ref_lines)
   if not ok then
-    warn_once(session, "hljod: mini.diff not set up for overlay (see README)")
+    warn_once(session, "hljod: mini.diff not set up for overlay (see :help hljod-compare)")
     return false
   end
   ensure_overlay(mini_diff, bufnr, true)

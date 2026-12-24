@@ -9,8 +9,8 @@ local marks = require("hljod.marks")
 
 local M = {}
 
---- Where to read more, in the one place that says it (the README for now).
-M.MORE = "More: README.md of the plugin (github.com/krissen/hljod.nvim)"
+--- Where to read more, in the one place that says it (the Vim help).
+M.MORE = "More: :help hljod"
 
 --- The groups, in the order shown. `actions` are the actions of keys.lua; each is in exactly one
 --- group (test_keys). `notes` come after the keys of the group: a string, or a function that
