@@ -798,7 +798,8 @@ notify = true                                            *hljod-config-notify*
 KEYS
 
 keys_prefix = "<localleader>"                       *hljod-config-keys_prefix*
-    Prefix of all keys.
+    Prefix of all keys. A prefix of `'` hides Vim's jumps to marks that share
+    a suffix, such as `'b` and `'.`, in proofreading buffers.
 keys = {}                                                  *hljod-config-keys*
     Whole keys by action name, `false` to leave one out, e.g.
     `{ play_pause = "<F5>" }`.

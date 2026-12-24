@@ -116,6 +116,8 @@ Without a window (`config.window = false`) mpv is started with `--no-video --for
 
 Extra flags can be added without code changes via `config.mpv_args_extra`. Tests use the same hook to replace window flags with `--ao=null --vo=null --no-video`.
 
+Speed is mpv's `speed` property; the step keys add percentage points (100, 103, 106), they do not multiply.
+
 ## Editor waveform
 
 A thin waveform window above the proofreading buffer shows the audio as text (block characters). Peaks are computed once from the audio file; playback position and loop span are marked with extmarks. mpv runs without a window by default when the editor waveform is used.
@@ -429,7 +431,7 @@ Suffixes after the prefix: `play_pause` `<Space>`, `play_from_line` `<CR>`, `see
 
 Each mapping is set buffer-locally with a `desc`, and if which-key.nvim is present the plugin registers a `+hljod` group under the prefix. No dependency is forced.
 
-Known cost of the `'` prefix (documented in README): it shadows the mark jumps `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change) and `'0`, `'7`, `'8` (jump-list positions) in proofreading buffers; backtick variants keep working and `''` (jump back) is not shadowed. The default `<localleader>` shadows none of these.
+Known cost of the `'` prefix (see `:help hljod-config-keys_prefix`): it shadows the mark jumps `'b`, `'f`, `'h`, `'j`, `'k`, `'l`, `'r`, `'s` (named marks), `'.` (last change) and `'0`, `'7`, `'8` (jump-list positions) in proofreading buffers; backtick variants keep working and `''` (jump back) is not shadowed. The default `<localleader>` shadows none of these.
 
 ## Tests
 
