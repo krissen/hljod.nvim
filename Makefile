@@ -11,10 +11,13 @@ test:
 check-public:
 	./scripts/check-public.sh
 
-lint: check-public
+types:
+	./scripts/check-types.sh
+
+lint: check-public types
 	./scripts/check-callback-guards.sh
 	./scripts/check-em-dash.sh
 	stylua --check lua/ tests/ scripts/
 	selene lua/ tests/ scripts/
 
-.PHONY: test check-public lint
+.PHONY: test check-public types lint
