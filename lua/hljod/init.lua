@@ -756,6 +756,17 @@ function M.setup(user_config)
       end,
     })
   end
+  -- An srt is opened for many reasons: only one with its recording beside it gets the hint.
+  vim.api.nvim_create_autocmd("BufReadPost", {
+    group = group,
+    pattern = "*.srt",
+    callback = function(args)
+      local sources = clip_sources(vim.api.nvim_buf_get_name(args.buf))
+      if config.derive_paths(sources.proof).audio then
+        hint_missing_proof(args.buf)
+      end
+    end,
+  })
   create_commands()
   require("hljod.motions").define_plugs()
 end

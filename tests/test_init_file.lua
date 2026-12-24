@@ -292,6 +292,39 @@ T["automatic attach hints once per buffer, explicit attach every time"] = functi
   vim.cmd("bwipeout!")
 end
 
+--- How often the hint comes when `name` of a clip with `files` is opened, twice.
+local function hints(files, name)
+  local dir = helpers.fixture_dir("init-hint-open")
+  copy_fixture(dir, files)
+  if name == "samtal_proof.srt" then
+    vim.fn.writefile(vim.fn.readfile(FIXTURE .. "samtal.srt", "b"), dir .. "/" .. name, "b")
+  end
+  require("hljod").setup({ waveform_editor = false })
+  vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/" .. name))
+  vim.cmd("enew")
+  vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/" .. name))
+  local found = select(2, messages():gsub(":HljodInit", ""))
+  MiniTest.expect.equality(vim.b.hljod_audio_key, nil)
+  vim.cmd("bwipeout!")
+  return found
+end
+
+T["opening an srt with its recording hints once, without attaching"] = function()
+  MiniTest.expect.equality(hints({ "samtal.srt", "samtal.mp3" }, "samtal.srt"), 1)
+end
+
+T["opening an srt without a recording gives no hint"] = function()
+  MiniTest.expect.equality(hints({ "samtal.srt" }, "samtal.srt"), 0)
+end
+
+T["opening an srt whose proofreading file exists gives no hint"] = function()
+  MiniTest.expect.equality(hints({ "samtal.srt", "samtal.mp3", "samtal_proof.txt" }, "samtal.srt"), 0)
+end
+
+T["opening the revised srt gives no hint"] = function()
+  MiniTest.expect.equality(hints({ "samtal.srt", "samtal.mp3" }, "samtal_proof.srt"), 0)
+end
+
 T["init reports a failed write, leaves no file and a retry succeeds"] = function()
   local dir = helpers.fixture_dir("init-writefail")
   copy_fixture(dir, { "samtal_raw.json" })

@@ -11,10 +11,14 @@ test:
 check-public:
 	./scripts/check-public.sh
 
-lint: check-public
+# :helptags on a copy of doc/; a duplicate tag fails.
+check-help:
+	nvim --clean --headless -l scripts/check-help.lua
+
+lint: check-public check-help
 	./scripts/check-callback-guards.sh
 	./scripts/check-em-dash.sh
 	stylua --check lua/ tests/ scripts/
 	selene lua/ tests/ scripts/
 
-.PHONY: test check-public lint
+.PHONY: test check-public check-help lint
