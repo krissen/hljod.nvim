@@ -29,12 +29,12 @@ end
 
 local manifest_path = arg[1]
 if not manifest_path then
-  vim.api.nvim_err_writeln("usage: nvim --headless --noplugin -u NONE -l scripts/proof_verdict.lua <manifest.json>")
+  io.stderr:write("usage: nvim --headless --noplugin -u NONE -l scripts/proof_verdict.lua <manifest.json>" .. "\n")
   os.exit(2)
 end
 local manifest = read_json(manifest_path)
 if type(manifest) ~= "table" then
-  vim.api.nvim_err_writeln("cannot read manifest " .. manifest_path)
+  io.stderr:write("cannot read manifest " .. manifest_path .. "\n")
   os.exit(2)
 end
 local reading = arg[2] == "reading"

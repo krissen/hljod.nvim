@@ -4,3 +4,5 @@ globals:
     any: true
   MiniTest:
     any: true
+  io.stderr:
+    any: true
