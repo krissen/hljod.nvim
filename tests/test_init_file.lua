@@ -298,6 +298,7 @@ T["init reports a failed write, leaves no file and a retry succeeds"] = function
   local uv = vim.uv or vim.loop
   local orig_write = uv.fs_write
   uv.fs_write = function()
+    ---@diagnostic disable-next-line: redundant-return-value -- Neovim 0.12 types one value, libuv returns the error too
     return nil, "ENOSPC: no space left on device"
   end
   local ok, path, status = pcall(hljod.init, dir .. "/samtal_raw.json")
@@ -319,6 +320,7 @@ T["init reports a failed close as failure too"] = function()
   local orig_close = uv.fs_close
   uv.fs_close = function(fd)
     orig_close(fd)
+    ---@diagnostic disable-next-line: redundant-return-value -- Neovim 0.12 types one value, libuv returns the error too
     return nil, "EIO: i/o error"
   end
   local ok, path, status = pcall(hljod.init, dir .. "/samtal_raw.json")
