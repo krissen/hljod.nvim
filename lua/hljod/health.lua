@@ -14,7 +14,9 @@ local function check_requirements()
   else
     vim.health.error("hljod needs Neovim 0.12 or newer")
   end
-  if vim.fn.exists(":HljodStart") == 2 then
+  if config.failed then
+    vim.health.error("setup() stopped on a bad setting: " .. config.failed, "Correct it and restart Neovim")
+  elseif vim.fn.exists(":HljodStart") == 2 then
     vim.health.ok("setup() has been called")
   else
     vim.health.error("setup() has not been called", 'Add require("hljod").setup({}) to your configuration')
@@ -37,8 +39,16 @@ end
 
 local function check_optional()
   vim.health.start("hljod: optional plugins")
-  if has("mini.diff") then
+  local diff = has("mini.diff")
+  -- The global is what mini.diff's setup() leaves behind.
+  -- selene: allow(global_usage)
+  local set_up = _G.MiniDiff ~= nil
+  if diff and set_up then
     vim.health.ok("mini.diff: compare with the machine text")
+  elseif diff and config.current.diff_overlay then
+    vim.health.warn("mini.diff is not set up: no compare with the machine text", "See :help hljod-compare")
+  elseif diff then
+    vim.health.info("mini.diff is not set up (diff_overlay is off)")
   elseif config.current.diff_overlay then
     vim.health.warn("mini.diff is not installed: no compare with the machine text", {
       "Install mini.nvim, or set diff_overlay = false",
@@ -70,19 +80,33 @@ local function unknown(what, name, known)
   vim.health.warn(("Unknown %s %q is ignored"):format(what, name), near and ("Did you mean %q?"):format(near) or nil)
 end
 
+--- The keys of a table that may mix names and positions, in a fixed order.
+local function names(t)
+  local out = vim.tbl_keys(t)
+  table.sort(out, function(a, b)
+    return tostring(a) < tostring(b)
+  end)
+  return out
+end
+
 -- Values are not checked here: setup() raises on a bad one.
 local function check_configuration()
   vim.health.start("hljod: configuration")
+  -- What is in config.current then is not what the user asked for.
+  if config.failed then
+    vim.health.info("Not checked: setup() stopped on a bad setting")
+    return
+  end
   local clean = true
   local settings = vim.list_extend(vim.tbl_keys(config.defaults), config.unset)
-  for name in vim.spairs(config.current) do
+  for _, name in ipairs(names(config.current)) do
     if not vim.tbl_contains(settings, name) then
       clean = false
       unknown("setting", tostring(name), settings)
     end
   end
   local actions = vim.tbl_keys(require("hljod.keys").suffixes)
-  for name in vim.spairs(config.current.keys) do
+  for _, name in ipairs(names(config.current.keys)) do
     if not vim.tbl_contains(actions, name) then
       clean = false
       unknown("action in keys", tostring(name), actions)
@@ -92,6 +116,12 @@ local function check_configuration()
   if command and vim.fn.executable(command[1]) ~= 1 then
     clean = false
     vim.health.warn(("hljod_command: %q cannot be run; :HljodInit! writes the file without it"):format(command[1]))
+  end
+  for index = 2, command and #command or 0 do
+    if command[index]:match("%.py$") and vim.fn.filereadable(command[index]) ~= 1 then
+      clean = false
+      vim.health.warn(("hljod_command: %q cannot be read"):format(command[index]))
+    end
   end
   local codes = config.current.annotation_codes
   if codes and vim.fn.filereadable(vim.fn.expand(codes)) ~= 1 then

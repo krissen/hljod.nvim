@@ -1,3 +1,4 @@
+--# selene: allow(global_usage)
 -- :checkhealth hljod: what is an error, what is a warning, and that a missing tool or plugin
 -- the plugin works without is never an error.
 local health = require("hljod.health")
@@ -12,7 +13,7 @@ local saved = {}
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      saved = { health = {}, loaded = {}, exepath = vim.fn.exepath }
+      saved = { health = {}, loaded = {}, exepath = vim.fn.exepath, diff = _G.MiniDiff }
       for _, kind in ipairs(KINDS) do
         saved.health[kind] = vim.health[kind]
       end
@@ -28,7 +29,7 @@ local T = MiniTest.new_set({
       for _, name in ipairs(OPTIONAL) do
         package.loaded[name], package.preload[name] = saved.loaded[name], nil
       end
-      vim.fn.exepath = saved.exepath
+      vim.fn.exepath, _G.MiniDiff = saved.exepath, saved.diff
       hljod.setup({})
     end,
   },
@@ -39,6 +40,7 @@ local function report(present)
   vim.fn.exepath = function(tool)
     return present and "/bin/" .. tool or ""
   end
+  _G.MiniDiff = present and {} or nil
   for _, name in ipairs(OPTIONAL) do
     package.loaded[name], package.preload[name] = nil, nil
     if present then
@@ -104,6 +106,37 @@ T["the settings with a nil default are known, and a command that cannot be run i
   eq(#warnings, 2)
   eq(warnings[1]:find("hljod_command", 1, true) ~= nil, true)
   eq(warnings[2]:find("annotation_codes", 1, true) ~= nil, true)
+end
+
+T["a mini.diff that is installed but not set up is a warning"] = function()
+  report(true)
+  _G.MiniDiff = nil
+  local lines = {}
+  vim.health.warn = function(message)
+    lines[#lines + 1] = message
+  end
+  health.check()
+  eq(#lines, 1)
+  eq(lines[1]:find("mini.diff is not set up", 1, true) ~= nil, true)
+end
+
+T["a setup() that stopped on a bad setting is an error, and nothing is called fine"] = function()
+  eq(pcall(hljod.setup, { loop_seconds = -1 }), false)
+  local lines = report(true)
+  local errors = of(lines, "error")
+  eq(#errors, 1)
+  eq(errors[1]:find("loop_seconds", 1, true) ~= nil, true)
+  eq(vim.tbl_contains(lines, "ok: No problems found"), false)
+end
+
+T["a positional item in setup is an unknown setting"] = function()
+  hljod.setup({ "x" })
+  eq(of(report(true), "warn"), { 'warn: Unknown setting "1" is ignored' })
+end
+
+T["a script of the command that is not there is a warning"] = function()
+  hljod.setup({ hljod_command = { "nvim", "/no/such.py" } })
+  eq(of(report(true), "warn"), { 'warn: hljod_command: "/no/such.py" cannot be read' })
 end
 
 return T
