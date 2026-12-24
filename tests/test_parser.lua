@@ -705,4 +705,88 @@ T["a long line is searched for comments in one pass"] = function()
   end
 end
 
+-- parse_line keeps what a line gave, by its text: after any run of edits the table must be the one a
+-- parser with nothing kept builds.
+T["the table after any edit is the one built with nothing kept"] = function()
+  local function fresh()
+    package.loaded["hljod.parser"] = nil
+    local module = require("hljod.parser")
+    package.loaded["hljod.parser"] = parser
+    return module
+  end
+  local function table_of(module, lines, labels)
+    local segments = module.parse_lines(lines, labels)
+    return { segments, module.build_time_table(segments) }
+  end
+  math.randomseed(75)
+  local function pick(list)
+    return list[math.random(#list)]
+  end
+  local speakers = { "SPEAKER_00", "SPEAKER_01", "Eva", "Anna" }
+  local function new_line()
+    local stamp = string.format("[00:%02d.00]", math.random(0, 59))
+    return pick({
+      stamp .. " " .. pick(speakers) .. ": ja",
+      stamp .. " " .. pick(speakers) .. ":",
+      stamp .. " bara text",
+      pick(speakers) .. ": mm",
+      pick(speakers) .. ":",
+      "och så",
+      "",
+    })
+  end
+  local edits = {
+    function(lines, at)
+      table.insert(lines, at, new_line())
+    end,
+    function(lines, at)
+      table.remove(lines, at)
+    end,
+    function(lines, at)
+      local cut = math.random(0, #lines[at])
+      table.insert(lines, at + 1, lines[at]:sub(cut + 1))
+      lines[at] = lines[at]:sub(1, cut)
+    end,
+    function(lines, at)
+      lines[at] = lines[at] .. (table.remove(lines, at + 1) or "")
+    end,
+    function(lines, at) -- a label emptied
+      lines[at] = lines[at]:gsub(": .*$", ":")
+    end,
+    function(lines, at) -- a label removed
+      lines[at] = lines[at]:gsub("%a[%w_]*: ?", "", 1)
+    end,
+    function(lines, at) -- a timestamp broken, or mended
+      if lines[at]:find("^%[00:") then
+        lines[at] = lines[at]:gsub("^%[00:", "[00;")
+      else
+        lines[at] = lines[at]:gsub("^%[00;", "[00:")
+      end
+    end,
+    function(lines, at)
+      lines[at] = lines[at] .. "a"
+    end,
+  }
+  local lines, history = { "[00:00.00] SPEAKER_00: hej" }, {}
+  for step = 1, 1500 do
+    if #history > 0 and math.random(8) == 1 then
+      lines = table.remove(history)
+    else
+      history[#history + 1] = vim.list_slice(lines)
+      if #lines == 0 then
+        lines[1] = new_line()
+      else
+        pick(edits)(lines, math.random(#lines))
+      end
+    end
+    local labels = pick({ {}, { Eva = true }, { Anna = true } })
+    local got = table_of(parser, lines, labels)
+    MiniTest.expect.equality({ step, got }, { step, table_of(fresh(), lines, labels) })
+    -- What a caller writes on the table it got does not reach the next reading.
+    for _, segment in ipairs(got[1]) do
+      segment.speaker, segment.text, segment.start, segment.text_col0 = "x", "x", -1, -1
+    end
+  end
+end
+
 return T
