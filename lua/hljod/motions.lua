@@ -212,7 +212,9 @@ local FAIL = "[\1"
 --- Fail as a motion that cannot move does: it ends a macro (outside a macro nothing is said).
 local function end_macro()
   if vim.fn.reg_executing() ~= "" then
-    vim.api.nvim_feedkeys(FAIL, "ni", false)
+    -- after insert-mode CTRL-O the keys would be typed into the text: leave Normal mode to them
+    local once = vim.api.nvim_get_mode().mode:find("^ni") and "\15" or ""
+    vim.api.nvim_feedkeys(once .. FAIL, "ni", false)
   end
 end
 

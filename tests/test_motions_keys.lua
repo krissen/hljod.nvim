@@ -392,6 +392,21 @@ T["a key that fails in a macro ends the macro, not the command that runs it"] = 
   eq(lines_now(), { prefix .. "b c", "   ", prefix .. "e f" })
 end
 
+T["a key that fails after insert-mode CTRL-O in a macro writes nothing"] = function()
+  local prefix = "[00:01.00] SPEAKER_00: "
+  -- where each key has nowhere to go: forward after the last character, back at the first
+  for _, case in ipairs({ { "a", "$", { "w", "W", "e", "E", ")" } }, { "i", "", { "b", "B", "ge", "gE", "(" } } }) do
+    for _, key in ipairs(case[3]) do
+      open({ prefix .. "x" })
+      type_at(1, #prefix, "aZZ<Esc>") -- an inserted text, which CTRL-A would insert again
+      vim.fn.setreg("q", vim.keycode(case[1] .. "<C-o>" .. key .. "Q<Esc>"))
+      vim.cmd("messages clear")
+      type_at(1, case[2] == "$" and #prefix + 2 or #prefix, "@q")
+      eq({ key, lines_now() }, { key, { prefix .. "xZZ" } })
+    end
+  end
+end
+
 T["a character is Vim's, with what is composed onto it"] = function()
   local prefix = "[00:00.00] SPEAKER_00: "
   -- a heart with a variation selector, a joined emoji, a decomposed å
