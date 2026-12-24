@@ -72,10 +72,10 @@ Build it yourself, in small scale, as a Neovim plugin in Lua (Neovide uses the s
 
 Borrow (ideas, not code, with thought for GPL/no license):
 - From subed: persistent connection with `observe_property time-pos`; two separate sync directions (player to marker, marker to player); auto-pause at writing with delayed resume and the difference between automatic and manual pause; loop margins before/after; one socket per buffer/file; retries at connection.
-- From oTranscribe: rewind at restart (1.5 s there; make it configurable, for example 1–3 s), speed steps and limits (0.5–2 there).
+- From oTranscribe: how it does the rewind at restart, which the owner had asked for (1.5 s there; make it configurable, for example 1–3 s), speed steps and limits (0.5–2 there).
 - From tsv_edl.vim: write mpv's current time into the line as a timestamp; "play the line and stop at its end"; reuse a running mpv.
 - From Aegisub/Subtitle Edit: "play a window around the line" (before/after).
-- From Transcribe!: the key scheme (Alt/Shift chords, 70/100/140 % and ±3 %) should be data, a table in `setup()`, so the same table can be reused in a web UI.
+- From the owner's own key bindings in Transcribe! (not its defaults): the key scheme (Alt/Shift chords, 70/100/140 % and ±3 %) should be data, a table in `setup()`, so the same table can be reused in a web UI.
 
 The proposed order (weighed against "measure before decide"): (1) install mpv and measure seek error on your mp3 files, with and without `usetoc`, with `relative+exact`; (2) build the IPC layer and the line parser; (3) add auto-pause/rewind; (4) marker that follows playback; (5) then the TUI or web UI, which share the IPC protocol and the key table. For the web UI, oTranscribe (MIT) and Audapolis/transcribee (AGPL-3.0, which sets requirements on code reuse) are the nearest forerunners, but the web cannot drive a local mpv without a small bridge; a small HTML5 player with the same key table is simpler.
 
