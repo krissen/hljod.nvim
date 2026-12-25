@@ -59,7 +59,8 @@ fi
 mini="${HLJOD_MINI_NVIM:-$HOME/.local/share/nvim/lazy/mini.nvim}"
 stamp="$(date +%Y%m%d-%H%M%S)"
 logdir=".tmp/test-loop/$stamp"
-mkdir -p "$logdir"
+# The fixtures too, for loops started at once (see .tmp/tests in the Makefile).
+mkdir -p "$logdir" "$fixtures"
 
 if [ "$target" = "all" ]; then
   run_cmd="lua MiniTest.run()"

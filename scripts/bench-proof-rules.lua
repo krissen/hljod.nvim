@@ -1,16 +1,24 @@
 -- Times the save warnings (proof_rules.save_problems) on long synthetic files, so
 -- a slow rule shows up before it makes saving feel slow.
--- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-proof-rules.lua [segments=3000] [max_seconds] [vocabulary] [work_limit] [repeats=1] [replies=1000]
+-- Usage: nvim --headless --noplugin -u NONE -l scripts/bench-proof-rules.lua [segments=3000] [max_seconds] [vocabulary] [work_limit] [repeats=1] [replies=1000] [scenario]
 -- Prints one line per vocabulary and scenario: lines, CPU seconds, problems, the rows of the file
 -- (those with more than one line or merged segment are judged, or left out when the save's
 -- limit of counted work is spent), the counted work in millions of units, and the seconds it takes
 -- to show the problems as diagnostics and to move them when a line is put in above them all. With max_seconds
--- the exit status is 1 when any scenario is slower. `vocabulary` is one of bench, prose,
--- distinct, yesno, ten (default: all five). With `repeats` every scenario runs that many times
+-- the exit status is 1 when any scenario is slower; it is 1 with or without a limit when a scenario
+-- crashes, hangs or gives no result. `vocabulary` is one or more of bench, prose, distinct, yesno,
+-- ten with commas between (default: all five). With `repeats` every scenario runs that many times
 -- and the lowest time is printed (the counted work does not change), so that other work on the
 -- machine does not show as a slow scenario. The work is the units the save counted; a scenario
 -- that is meant to run the word diff or the placing of a note must show work above 0 and
 -- nothing left out, or it measures nothing.
+--
+-- After the CPU seconds come the seconds by the wall clock and the load average of the last minute.
+-- `scenario` runs only the one with that name.
+--
+-- Every scenario runs in an nvim of its own, one at a time. In a long process LuaJIT can give up
+-- compiling a function for good, and the scenarios after that which compare many words can take two
+-- to three times as long (hljod.nvim#57). In a process of its own a scenario is not slowed by those that ran before it.
 --
 -- Vocabularies (the cost of a save follows the number of DISTINCT word pairs, so the words
 -- matter as much as the number of them):
@@ -51,10 +59,18 @@ local has_display, diagnostics = pcall(require, "hljod.diagnostics")
 
 local count = tonumber(arg[1]) or 3000
 local limit = tonumber(arg[2])
-local only = arg[3] ~= "" and arg[3] or nil
+assert((arg[2] or "") == "" or limit, "max_seconds is not a number")
+local only = (arg[3] or "") ~= "" and vim.split(arg[3], ",") or nil
 rules.work_limit = tonumber(arg[4]) or rules.work_limit
 local repeats = tonumber(arg[5]) or 1
 local REPLIES = tonumber(arg[6]) or 1000
+local only_scenario = arg[7] ~= "" and arg[7] or nil
+-- Set for the process that runs one scenario. It exits with SLOW when that took longer than the
+-- limit; an error in it gives 1.
+local CHILD = "HLJOD_BENCH_CHILD"
+local SLOW = 3
+-- How long a scenario may take, its files built and all, before it counts as hanging.
+local HANGS_MS = 60000 * repeats
 
 local function bench_words()
   local vocab = {}
@@ -458,59 +474,104 @@ local function build(draw, machine_marks)
   return rules.machine_segments({ segments = segs }), scenarios, corrections_of
 end
 
-local slow = false
-for _, vocabulary in ipairs(VOCABULARIES) do
-  if not only or only == vocabulary.name then
-    math.randomseed(3)
-    local machine, scenarios, corrections_of = build(vocabulary.make())
-    -- The scenarios with marks have their own transcript, so that the others stay comparable.
-    math.randomseed(3)
-    local marked_machine, marked_scenarios = build(vocabulary.make(), true)
-    for _, name in ipairs(names) do
-      if name:find("^marks") or name:find("^pauses") then
-        machine, scenarios = marked_machine, marked_scenarios
-      end
-      local lines = scenarios[name]
-      local problems, seconds
-      for _ = 1, repeats do
-        local started = os.clock()
-        problems = rules.save_problems(lines, { segments = machine, corrections = corrections_of[name] })
-        seconds = math.min(seconds or math.huge, os.clock() - started)
-      end
-      local shown, moved = 0, 0
-      if has_display then
-        local all = vim.list_extend(vim.deepcopy(problems), rules.unchecked())
-        local bufnr = vim.api.nvim_create_buf(true, false)
-        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-        local started = os.clock()
-        diagnostics.show(bufnr, all)
-        shown = os.clock() - started
-        vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "" })
-        started = os.clock()
-        diagnostics.follow_text(bufnr)
-        moved = os.clock() - started
-        vim.api.nvim_buf_delete(bufnr, { force = true })
-      end
-      local run = rules.last_run or { rows = 0, skipped = 0, work = 0 }
-      print(
-        string.format(
-          "%-8s %-26s %5d lines %7.3f s %5d problems  rows %4d, not judged %4d, work %7.3f M, shown %.3f s, moved %.3f s",
-          vocabulary.name,
-          name,
-          #lines,
-          seconds,
-          #problems,
-          run.rows,
-          run.skipped,
-          run.work / 1e6,
-          shown,
-          moved
-        )
-      )
-      if limit and seconds > limit then
-        slow = true
-      end
+--- Runs one scenario in this process and prints its line. Returns whether it was over the limit.
+local function run_scenario(vocabulary, name)
+  math.randomseed(3)
+  -- The scenarios with marks have their own transcript, so that the others stay comparable.
+  local marked = name:find("^marks") or name:find("^pauses")
+  local machine, scenarios, corrections_of = build(vocabulary.make(), marked ~= nil)
+  local lines = scenarios[name]
+  local corrections = not marked and corrections_of[name] or nil
+  local problems, seconds, wall = {}, math.huge, math.huge
+  for _ = 1, repeats do
+    local started, wall_started = os.clock(), vim.uv.hrtime()
+    problems = rules.save_problems(lines, { segments = machine, corrections = corrections })
+    seconds = math.min(seconds, os.clock() - started)
+    wall = math.min(wall, (vim.uv.hrtime() - wall_started) / 1e9)
+  end
+  local shown, moved = 0, 0
+  if has_display then
+    local all = vim.list_extend(vim.deepcopy(problems), rules.unchecked())
+    local bufnr = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    local started = os.clock()
+    diagnostics.show(bufnr, all)
+    shown = os.clock() - started
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "" })
+    started = os.clock()
+    diagnostics.follow_text(bufnr)
+    moved = os.clock() - started
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+  end
+  local run = rules.last_run or { rows = 0, skipped = 0, work = 0 }
+  io.write(
+    string.format(
+      "%-8s %-26s %5d lines %7.3f s (wall %.3f s, load %.1f) %5d problems  rows %4d, not judged %4d, work %7.3f M, shown %.3f s, moved %.3f s\n",
+      vocabulary.name,
+      name,
+      #lines,
+      seconds,
+      wall,
+      (vim.uv.loadavg()),
+      #problems,
+      run.rows,
+      run.skipped,
+      run.work / 1e6,
+      shown,
+      moved
+    )
+  )
+  return limit ~= nil and seconds > limit
+end
+
+--- Runs one scenario in an nvim of its own and passes its line on. Returns whether it gave a
+--- result within the limit; what went wrong otherwise is told on stderr.
+local function start_scenario(vocabulary, name)
+  local command = { vim.v.progpath, "--headless", "--noplugin", "-u", "NONE", "-l", here }
+  for _, value in ipairs({ count, limit or "", vocabulary.name, rules.work_limit, repeats, REPLIES, name }) do
+    command[#command + 1] = tostring(value)
+  end
+  -- wait() ends a process that is still running then, with SIGKILL when it ignores SIGTERM, and
+  -- gives the exit status 124. The time a machine sleeps counts too.
+  local result = vim.system(command, { env = { [CHILD] = "1" }, text = true }):wait(HANGS_MS)
+  local line = result.stdout or ""
+  io.write(line)
+  io.flush()
+  local finished = result.signal == 0 and (result.code == 0 or result.code == SLOW)
+  if finished and vim.startswith(line, vocabulary.name) then
+    if result.code == SLOW then
+      io.stderr:write(("%s, %s: over the limit of %s s\n"):format(vocabulary.name, name, limit))
     end
+    return result.code == 0
+  end
+  local why = ("%s, %s: no result%s (exit status %d, signal %d)\n%s\n"):format(
+    vocabulary.name,
+    name,
+    result.code == 124 and (" in %d s"):format(HANGS_MS / 1000) or "",
+    result.code,
+    result.signal,
+    result.stderr or ""
+  )
+  io.stderr:write(why)
+  return false
+end
+
+local chosen = {}
+for _, vocabulary in ipairs(VOCABULARIES) do
+  if not only or vim.tbl_contains(only, vocabulary.name) then
+    chosen[#chosen + 1] = vocabulary
   end
 end
-os.exit(slow and 1 or 0)
+assert(#chosen == #(only or VOCABULARIES), "unknown vocabulary: " .. tostring(arg[3]))
+assert(not only_scenario or vim.tbl_contains(names, only_scenario), "unknown scenario: " .. tostring(only_scenario))
+
+if vim.env[CHILD] then
+  os.exit(run_scenario(chosen[1], only_scenario) and SLOW or 0)
+end
+local passed = true
+for _, vocabulary in ipairs(chosen) do
+  for _, name in ipairs(only_scenario and { only_scenario } or names) do
+    passed = start_scenario(vocabulary, name) and passed
+  end
+end
+os.exit(passed and 0 or 1)

@@ -27,6 +27,10 @@ local T = MiniTest.new_set({
       vim.cmd("silent! %bwipeout!")
       vim.fn.setreg('"', "")
     end,
+    -- A modified buffer with bufhidden=wipe cannot be left, so the next file must not get one.
+    post_once = function()
+      vim.cmd("silent! %bwipeout!")
+    end,
   },
 })
 

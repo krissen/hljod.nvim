@@ -43,6 +43,10 @@ local T = MiniTest.new_set({
       vim.o.selection, vim.o.virtualedit, vim.o.whichwrap = "inclusive", "", "b,s"
       vim.o.startofline, vim.o.cpoptions = false, ORIGINAL_CPO
     end,
+    -- A modified buffer with bufhidden=wipe cannot be left, so the next file must not get one.
+    post_once = function()
+      vim.cmd("silent! %bwipeout!")
+    end,
   },
 })
 

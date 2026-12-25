@@ -16,6 +16,10 @@ local T = MiniTest.new_set({
       pcall(vim.keymap.del, "n", "w")
       pcall(vim.keymap.del, "n", ")")
     end,
+    -- A modified buffer with bufhidden=wipe cannot be left, so the next file must not get one.
+    post_once = function()
+      vim.cmd("silent! %bwipeout!")
+    end,
   },
 })
 

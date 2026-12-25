@@ -25,6 +25,13 @@ local T = MiniTest.new_set({
       vim.fn.setreg('"', "")
       vim.fn.setreg("q", "")
     end,
+    post_case = function()
+      vim.o.selection = "inclusive"
+    end,
+    -- A modified buffer with bufhidden=wipe cannot be left, so the next file must not get one.
+    post_once = function()
+      vim.cmd("silent! %bwipeout!")
+    end,
   },
 })
 
