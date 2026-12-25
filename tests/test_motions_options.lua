@@ -124,6 +124,9 @@ local function both(text, prefix, col, keys)
   local ours = press(1, #prefix + col, keys)
   ours.col = math.max(ours.col - #prefix, 0)
   ours.lines[1] = ours.lines[1]:sub(#prefix + 1)
+  if ours.register:sub(-1) == "\n" and ours.register:sub(1, #prefix) == prefix then
+    ours.register = ours.register:sub(#prefix + 1) -- `V` takes the line, prefix and all
+  end
   return native, ours
 end
 
@@ -165,7 +168,16 @@ local function matrix(texts, keys, settings, label, skip)
           SETTINGS = vim.tbl_extend("force", vim.deepcopy(DEFAULTS), settings)
           local native, ours = both(text, PREFIX, col, key)
           cells = cells + 1
-          if not same(native, ours) then
+          -- Neovim 0.12 does not delete a forced block of one column that the motion of a mapping
+          -- makes with 'selection' exclusive (its own `d<C-v>l` too): a `d` or `c` that left the
+          -- line as it was is not compared there; a yank works
+          local defect = vim.fn.has("nvim-0.13") == 0
+            and settings.selection == "exclusive"
+            and key:find("<C-v>", 1, true)
+            and vim.fn.strchars(native.register) == 1
+            and key:sub(1, 1) ~= "y"
+            and ours.lines[1] == text
+          if not defect and not same(native, ours) then
             failures[#failures + 1] =
               string.format("%s from col %d of %q: Vim %s, ours %s", key, col, text, show(native), show(ours))
           end
@@ -229,6 +241,10 @@ for _, count in ipairs(COUNTS) do
       "v" .. count .. object .. object .. "d",
       "v" .. count .. object .. object .. "<Esc>",
       "dv" .. count .. object,
+      "dV" .. count .. object,
+      "d<C-v>" .. count .. object,
+      "y<C-v>" .. count .. object,
+      "c<C-v>" .. count .. object .. "<Esc>",
     })
   end
 end
@@ -278,6 +294,22 @@ for _, selection in ipairs({ "exclusive", "old" }) do
       end, SENTENCE_TEXTS)
     end
     matrix(texts, OBJECT_KEYS, { selection = selection }, "objects", { nul = true })
+  end
+end
+
+-- Not through `matrix`, which leaves out a cell that differs with the defaults
+T["a forced linewise yank leaves the cursor where Vim does"] = function()
+  for _, selection in ipairs({ "inclusive", "exclusive", "old" }) do
+    for _, text in ipairs(SENTENCE_TEXTS) do
+      -- a leading space is part of the prefix in ours, so the columns are not Vim's there
+      for _, col in ipairs(text:find("^ ") and {} or sample(char_cols(text))) do
+        for _, key in ipairs({ "yVis", "yVas", "yV3is", "yV3as", "yVw", "yV3w", "yVe", "yV)" }) do
+          SETTINGS = vim.tbl_extend("force", vim.deepcopy(DEFAULTS), { selection = selection })
+          local native, ours = both(text, PREFIX, col, key)
+          eq({ selection, text, col, key, ours }, { selection, text, col, key, native })
+        end
+      end
+    end
   end
 end
 

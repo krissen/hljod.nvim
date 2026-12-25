@@ -803,9 +803,14 @@ local function carry_out(plan)
     end
     local to, kind = plan.to, "v"
     local force = mode:sub(1, 2) == "no" and mode:sub(3, 3) or ""
+    if force == "V" then
+      -- the line, without a Visual area: a yank then leaves the cursor at the start of the object
+      vim.api.nvim_win_set_cursor(0, { plan.row, plan.from })
+      return
+    end
     if force ~= "" then
-      -- as Vim's own objects: `V` takes the line, `v` and CTRL-V take the character after the
-      -- object too, and `v` with none after it leaves the last one out
+      -- as Vim's own objects: `v` and CTRL-V take the character after the object too, and `v`
+      -- with none after it leaves the last one out
       kind = force
       local line = vim.api.nvim_buf_get_lines(0, plan.row - 1, plan.row, false)[1]
       if past(plan.row, to) < #line then
@@ -817,7 +822,9 @@ local function carry_out(plan)
     local marked = keep_visual_marks()
     vim.api.nvim_win_set_cursor(0, { plan.row, plan.from })
     vim.cmd("normal! " .. kind)
-    vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and past(plan.row, to) or to })
+    -- with 'selection' exclusive the end goes one character further, but not for a forced block:
+    -- Vim's own leaves the character under its corner out
+    vim.api.nvim_win_set_cursor(0, { plan.row, exclusive() and force ~= "\22" and past(plan.row, to) or to })
     marked()
     return
   end
