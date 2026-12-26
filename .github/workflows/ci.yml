@@ -23,7 +23,7 @@ jobs:
           nvim --version
 
       - name: Install mpv and ffmpeg
-        uses: krissen/ci-actions/apt-cached@6af0e381c9fe725fa29441f5b62e814c76fc8df5 # v0.1.1
+        uses: krissen/ci-actions/apt-cached@218d68576e7e62a171ace753b07df1cfdfd80529 # v0.1.2
         timeout-minutes: 6
         with:
           packages: mpv ffmpeg
